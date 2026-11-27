@@ -229,6 +229,11 @@ interface ElectronAPI {
   getPhotosDirectory: () => Promise<string>;
   listSavedPhotos: () => Promise<PhotoInfo[]>;
   readPhoto: (filePath: string) => Promise<string | null>;
+  /** Resized JPEG data URL for gallery grids (cheap vs full strip.png). */
+  readPhotoThumb?: (
+    filePath: string,
+    maxDim?: number,
+  ) => Promise<string | null>;
   listSessionFiles?: (
     folder: string,
   ) => Promise<{ name: string; path: string }[]>;

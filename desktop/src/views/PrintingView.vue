@@ -1168,6 +1168,16 @@ async function saveComposite() {
       const highlightPreparePromise: Promise<PreparedClip[]> = (async () => {
         // Keep empty slots so highlight-N matches photo-N (same as strip).
         const alignedStills = store.capturedPhotos.map((p) => p.dataUrl || "");
+        // Last-shot clip can still be finalizing when Printing mounts —
+        // wait briefly so the bottom pose isn't baked as a frozen still.
+        const clipWaitDeadline = Date.now() + 20000;
+        while (Date.now() < clipWaitDeadline) {
+          const missing = alignedStills.some(
+            (still, i) => !!still && !store.highlightClips[i],
+          );
+          if (!missing) break;
+          await new Promise((r) => setTimeout(r, 120));
+        }
         const alignedClips = alignedStills.map(
           (_, i) => store.highlightClips[i] || "",
         );

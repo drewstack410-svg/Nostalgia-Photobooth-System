@@ -92,6 +92,10 @@ try {
       return ipcRenderer.invoke('read-photo', filePath);
     },
 
+    readPhotoThumb: (filePath, maxDim) => {
+      return ipcRenderer.invoke('read-photo-thumb', filePath, maxDim);
+    },
+
     listSessionFiles: (folder) => ipcRenderer.invoke('list-session-files', folder),
     readSessionFile: (relOrAbs) => ipcRenderer.invoke('read-session-file', relOrAbs),
     

@@ -12,8 +12,8 @@
  */
 
 import { Muxer, ArrayBufferTarget } from "mp4-muxer";
-import { isPlayableMp4, remuxToGuestMp4 } from "./guestMp4";
-import { mediaUrlToBytes, objectUrlFromBlob, revokeMediaUrl } from "./mediaBytes";
+import { isPlayableMp4 } from "./guestMp4";
+import { objectUrlFromBlob } from "./mediaBytes";
 import { highlightedViewRect } from "./viewfinderCrop";
 import { flushEncoder, waitEncoderDrain } from "./videoEncoderGuard";
 
@@ -76,12 +76,21 @@ let frameIndex = 0;
 let lastTimestampUs = -1;
 let lastKeyframeUs = -1;
 let encodeError: string | null = null;
+/** True while stopHighlightCapture is padding/muxing/remuxing. */
+let finalizing = false;
 
 export function isHighlightRecording(): boolean {
+  // Do NOT treat `finalizing` as recording. Mid-session clip pad/remux is
+  // fire-and-forget; if this returns true during finalize, CameraView skips
+  // arming the next shot's highlight and can race a second stop().
   if (starting) return true;
   if (!recording) return false;
   if (encoder && encoder.state === "configured") return true;
   return recorder != null && recorder.state !== "inactive";
+}
+
+export function isHighlightFinalizing(): boolean {
+  return finalizing;
 }
 
 export function pickRecorderMime(): string {
@@ -550,13 +559,29 @@ async function startCanvasCapture(opts: HighlightCaptureOpts): Promise<boolean> 
   // often re-encodes the same canvas bitmap on Electron software canvases
   // (looks like a frozen still in the guest GIF tab).
   const recStream = canvas.captureStream(0);
-  // MediaRecorder encodes off the main thread — prefer it during live
-  // shooting so filter bake + countdown stay smooth.
-  const recorderOk = beginRecorder(
-    recStream,
-    `${canvas.width}x${canvas.height}`,
-  );
-  if (!recorderOk && !(await beginMp4Encoder(canvas.width, canvas.height))) {
+  // Canon EVF (getStillImage) → prefer direct MP4 encoder so we skip the
+  // heavy WebM→MP4 remux that was freezing the next posing countdown.
+  // Webcam live stream still prefers MediaRecorder (off-main-thread).
+  const preferEncoder = typeof opts.getStillImage === "function";
+  let started = false;
+  if (preferEncoder) {
+    started = await beginMp4Encoder(canvas.width, canvas.height);
+    if (!started) {
+      started = beginRecorder(
+        recStream,
+        `${canvas.width}x${canvas.height}`,
+      );
+    }
+  } else {
+    started = beginRecorder(
+      recStream,
+      `${canvas.width}x${canvas.height}`,
+    );
+    if (!started) {
+      started = await beginMp4Encoder(canvas.width, canvas.height);
+    }
+  }
+  if (!started) {
     pumping = false;
     canvas.remove();
     canvas = null;
@@ -571,6 +596,9 @@ async function startCanvasCapture(opts: HighlightCaptureOpts): Promise<boolean> 
 export async function startHighlightCapture(
   opts: HighlightCaptureOpts,
 ): Promise<boolean> {
+  // Previous shot may still be padding/muxing on the singleton — caller
+  // (armHighlightRecording) retries until countdown ends.
+  if (finalizing) return false;
   if (recording) return true;
   if (starting) return false;
   starting = true;
@@ -637,6 +665,13 @@ function resetState() {
 }
 
 export function abortHighlightCapture() {
+  // Never wipe an in-flight finalize — CameraView used to unmount into
+  // printing and abort the LAST shot's clip, so the strip video froze
+  // on a still for that pose.
+  if (finalizing) {
+    console.warn("[Highlight] abort skipped — finalize in progress");
+    return;
+  }
   pumping = false;
   if (recorder && recorder.state !== "inactive") {
     try {
@@ -653,10 +688,14 @@ function blobToObjectUrl(blob: Blob): string {
 }
 
 export async function stopHighlightCapture(): Promise<string | null> {
+  // Serialize stops — a second call from the next shutter must not race
+  // MediaRecorder.onstop / encoder flush on the same singleton.
+  if (finalizing) return null;
   if (!recording) {
     abortHighlightCapture();
     return null;
   }
+  finalizing = true;
   // Stop the live pump; this function owns the freeze pad + finalize.
   pumping = false;
   if (!freezeCanvas && canvas) {
@@ -664,99 +703,107 @@ export async function stopHighlightCapture(): Promise<string | null> {
   }
   frozen = true;
 
-  // Pad the frozen tail to ~15s total so MediaRecorder clips are not
-  // cut off the moment review starts (that looked like a still image).
-  const padStep = FRAME_MS;
-  while (performance.now() - startedAt < TARGET_MS) {
-    if (encoder && encoder.state === "configured" && !encodeError) {
-      drawLiveOrFreeze();
-      await encodeCanvasFrame();
-    } else if (recorder && recorder.state === "recording") {
-      drawLiveOrFreeze();
-      requestRecorderFrame();
-    } else {
-      break;
+  try {
+    // Cap freeze pad at the preview tail (~5s). Padding all the way to
+    // TARGET_MS when the lead started late held `recording`/`finalizing`
+    // through the next Canon posing countdown and made shots 2+ look stuck.
+    const padStep = FRAME_MS;
+    const padDeadline = performance.now() + HIGHLIGHT_PREVIEW_MS;
+    while (
+      performance.now() < padDeadline &&
+      performance.now() - startedAt < TARGET_MS
+    ) {
+      if (encoder && encoder.state === "configured" && !encodeError) {
+        drawLiveOrFreeze();
+        await encodeCanvasFrame();
+      } else if (recorder && recorder.state === "recording") {
+        drawLiveOrFreeze();
+        requestRecorderFrame();
+      } else {
+        break;
+      }
+      await sleep(padStep);
     }
-    await sleep(padStep);
-  }
 
-  recording = false;
+    recording = false;
 
-  console.log(
-    `[Highlight] Stopping after ${Math.round(performance.now() - startedAt)}ms (${frameIndex} frames)`,
-  );
+    console.log(
+      `[Highlight] Stopping after ${Math.round(performance.now() - startedAt)}ms (${frameIndex} frames)`,
+    );
 
-  const rec = recorder;
-  const usedEncoder = !!(encoder && muxer);
+    const rec = recorder;
+    const usedEncoder = !!(encoder && muxer);
 
-  if (usedEncoder) {
-    try {
-      if (encoder && encoder.state === "configured") {
-      await flushEncoder(encoder, 4000);
-    }
-    } catch (e) {
-      console.warn("[Highlight] Encoder flush failed:", e);
-    }
-    await sleep(40);
-    try {
-      muxer?.finalize();
-    } catch (e) {
-      console.warn("[Highlight] Mux finalize failed:", e);
-    }
-    const buffer = muxer?.target.buffer;
-    const frames = frameIndex;
-    const err = encodeError;
-    resetState();
-    const bytes = buffer ? new Uint8Array(buffer) : null;
-    if (bytes && frames >= 8 && isPlayableMp4(bytes)) {
-      const blob = new Blob([bytes], { type: "video/mp4" });
-      const url = blobToObjectUrl(blob);
-      console.log(
-        `[Highlight] Clip ready ${Math.round(blob.size / 1024)}KB video/mp4 (${frames} frames)`,
+    if (usedEncoder) {
+      try {
+        if (encoder && encoder.state === "configured") {
+          await flushEncoder(encoder, 4000);
+        }
+      } catch (e) {
+        console.warn("[Highlight] Encoder flush failed:", e);
+      }
+      await sleep(40);
+      try {
+        muxer?.finalize();
+      } catch (e) {
+        console.warn("[Highlight] Mux finalize failed:", e);
+      }
+      const buffer = muxer?.target.buffer;
+      const frames = frameIndex;
+      const err = encodeError;
+      resetState();
+      // Release the singleton before returning so the next shot can arm.
+      finalizing = false;
+      const bytes = buffer ? new Uint8Array(buffer) : null;
+      if (bytes && frames >= 8 && isPlayableMp4(bytes)) {
+        const blob = new Blob([bytes], { type: "video/mp4" });
+        const url = blobToObjectUrl(blob);
+        console.log(
+          `[Highlight] Clip ready ${Math.round(blob.size / 1024)}KB video/mp4 (${frames} frames)`,
+        );
+        return url;
+      }
+      console.warn(
+        "[Highlight] Encoder produced no usable file:",
+        err || "empty mux",
       );
-      return url;
+      return null;
     }
-    console.warn("[Highlight] Encoder produced no usable file:", err || "empty mux");
-    return null;
-  }
 
-  if (!rec || rec.state === "inactive") {
-    abortHighlightCapture();
-    return null;
-  }
-  const blob = await new Promise<Blob | null>((resolve) => {
-    rec.onstop = () => {
-      const type = rec.mimeType || mimeType || "video/webm";
-      const out = new Blob(chunks, { type });
-      resolve(out.size >= 100 ? out : null);
-    };
-    try {
-      rec.requestData?.();
-      rec.stop();
-    } catch {
-      resolve(null);
+    if (!rec || rec.state === "inactive") {
+      finalizing = false;
+      abortHighlightCapture();
+      return null;
     }
-  });
-  const type = blob?.type || mimeType || "video/webm";
-  resetState();
-  if (!blob) {
-    console.warn("[Highlight] Clip empty");
-    return null;
+    const blob = await new Promise<Blob | null>((resolve) => {
+      rec.onstop = () => {
+        const type = rec.mimeType || mimeType || "video/webm";
+        const out = new Blob(chunks, { type });
+        resolve(out.size >= 100 ? out : null);
+      };
+      try {
+        rec.requestData?.();
+        rec.stop();
+      } catch {
+        resolve(null);
+      }
+    });
+    const type = blob?.type || mimeType || "video/webm";
+    resetState();
+    // Do NOT remux here — remuxToGuestMp4 re-encodes on the main thread
+    // and was freezing Canon shots 2+ during the next countdown. Caller
+    // remuxes after the next pose is armed (or awaits on the last shot).
+    finalizing = false;
+    if (!blob) {
+      console.warn("[Highlight] Clip empty");
+      return null;
+    }
+    const rawUrl = blobToObjectUrl(blob);
+    console.log(
+      `[Highlight] Clip ready ${Math.round(blob.size / 1024)}KB ${type}`,
+    );
+    return rawUrl;
+  } finally {
+    finalizing = false;
   }
-  const rawUrl = blobToObjectUrl(blob);
-  console.log(`[Highlight] Clip ready ${Math.round(blob.size / 1024)}KB ${type}`);
-  const parsed = await mediaUrlToBytes(rawUrl);
-  if (parsed && isPlayableMp4(parsed.bytes)) return rawUrl;
-  const remuxed = await remuxToGuestMp4(rawUrl);
-  if (remuxed && remuxed !== rawUrl) {
-    revokeMediaUrl(rawUrl);
-    console.log("[Highlight] Remuxed MediaRecorder clip to guest MP4");
-    return remuxed;
-  }
-  if (!remuxed) {
-    revokeMediaUrl(rawUrl);
-    console.warn("[Highlight] Could not remux clip to a playable MP4");
-    return null;
-  }
-  return rawUrl;
 }

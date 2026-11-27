@@ -30,12 +30,14 @@ import {
   HIGHLIGHT_LEAD_MS,
   abortHighlightCapture,
   freezeHighlightCapture,
+  isHighlightFinalizing,
   isHighlightRecording,
   startHighlightCapture,
   stopHighlightCapture,
   waitForHighlightLead,
 } from "@/utils/highlightRecorder";
-import { mediaUrlToBytes } from "@/utils/mediaBytes";
+import { mediaUrlToBytes, revokeMediaUrl } from "@/utils/mediaBytes";
+import { isPlayableMp4, remuxToGuestMp4 } from "@/utils/guestMp4";
 import {
   openVideoStream as requestVideoStream,
   stopWebcamTracks,
@@ -74,6 +76,8 @@ const stream = ref<MediaStream | null>(null);
 const isCountingDown = ref(false);
 const isCapturing = ref(false);
 const isReviewing = ref(false);
+/** True from Start until the multi-shot chain ends — hides Back, locks idle return. */
+const sequenceActive = ref(false);
 const highlightRecording = ref(false);
 const countdownValue = ref(3);
 /** Last-frame freeze after each shot — also encoded as the last 5s of the highlight. */
@@ -218,18 +222,16 @@ const hasPreviewFilter = computed(
     !!glowSvg.value,
 );
 
-/** Paint the look on a GPU canvas so <video> CSS filters cannot skip it. */
-const lookPreviewActive = computed(() => {
-  const f = selectedFilter.value;
-  if (lutPreviewActive.value || hasPreviewFilter.value) return true;
-  if (!f || f.effectType === "original") return false;
-  return true;
-});
+/** LUT canvas only for cube looks. Matrix/glow use CSS on the live
+ *  video/img — forcing LiveLutCanvas for every filter ran CPU
+ *  getImageData every frame and froze the viewfinder (admin Test Shot
+ *  stayed fine because it bakes once). */
+const lookPreviewActive = computed(() => lutPreviewActive.value);
 
 const livePreviewFilter = computed(() =>
   hasPreviewFilter.value ? `url(#${PREVIEW_FILTER_ID})` : "none",
 );
-/** Raw camera pixels stay unfiltered when the look canvas is drawing. */
+/** Raw camera pixels stay unfiltered when the LUT canvas is drawing. */
 const sourceCssFilter = computed(() =>
   lookPreviewActive.value ? "none" : livePreviewFilter.value,
 );
@@ -516,8 +518,8 @@ async function initCamera() {
   }
 }
 
-async function startLiveView() {
-  if (!window.electronAPI?.canonStartLiveView) return;
+async function startLiveView(): Promise<boolean> {
+  if (!window.electronAPI?.canonStartLiveView) return false;
   try {
     const result = await window.electronAPI.canonStartLiveView();
     if (result.success) {
@@ -530,16 +532,18 @@ async function startLiveView() {
         if (!liveViewFrame.value) liveViewFrame.value = dataUrl;
         paintCanonEvfImages(dataUrl, cameraScreenRef.value);
       });
-    } else {
-      // Latching this silently is why the preview goes black for the rest
-      // of the session after one failed restart — liveViewActive stays
-      // false, so capturePhoto() stops tearing live view down before the
-      // shutter too.
-      liveViewActive.value = false;
-      console.error('[Camera] Live view FAILED to start:', result.error);
+      return true;
     }
+    // Latching this silently is why the preview goes black for the rest
+    // of the session after one failed restart — liveViewActive stays
+    // false, so capturePhoto() stops tearing live view down before the
+    // shutter too.
+    liveViewActive.value = false;
+    console.error('[Camera] Live view FAILED to start:', result.error);
+    return false;
   } catch (err) {
     console.warn('[Camera] Could not start live view:', err);
+    return false;
   }
 }
 
@@ -585,20 +589,21 @@ function startCapture() {
     isCountingDown.value ||
     isCapturing.value ||
     isReviewing.value ||
+    sequenceActive.value ||
     !cameraReady.value ||
     store.hasAllPhotos
   )
     return;
   // Suspend the inactivity clock for the WHOLE multi-shot run.
   shootCancelled = false;
-  sequenceActive = true;
+  sequenceActive.value = true;
   resetInactivityTimer();
   void runCountdownAndCapture();
 }
 
 /** Ends the shoot and lets the inactivity clock run again. */
 function endSequence() {
-  sequenceActive = false;
+  sequenceActive.value = false;
   resetInactivityTimer();
 }
 
@@ -607,8 +612,6 @@ let countdownSleepResolve: (() => void) | null = null;
 let reviewSleepResolve: (() => void) | null = null;
 /** Esc abort — stops the auto-shoot chain without navigating away. */
 let shootCancelled = false;
-/** Locked while a countdown / shutter / freeze chain is running. */
-let sequenceActive = false;
 /** True when EVF was torn down during countdown "2"/"1" and must come back after the shot. */
 let restoreLiveViewAfterShot = false;
 let isUnmounted = false;
@@ -675,9 +678,11 @@ function cancelHighlightLead() {
 }
 
 function applyHighlightLook(ctx: CanvasRenderingContext2D) {
+  // Live highlight pump (~20fps): keep this light. Full glow/media bake
+  // on every frame froze Canon live preview; capture + admin Test Shot
+  // still use the full applyCaptureLook path.
   const f = selectedFilter.value;
-  const media = f?.mediaOverlay;
-  const mediaEl = lookMediaSource();
+  const adj = f ? store.resolvedAdjustments(f) : null;
   applyCaptureLook(ctx, {
     effectType: f?.effectType ?? "original",
     baseFilter: f?.baseFilter,
@@ -690,17 +695,8 @@ function applyHighlightLook(ctx: CanvasRenderingContext2D) {
             opacity: f.overlay.opacity,
           }
         : null,
-    media:
-      media && mediaEl && media.opacity > 0
-        ? {
-            source: mediaEl,
-            blendMode: media.blendMode,
-            opacity: media.opacity,
-          }
-        : null,
-    adjustments: f
-      ? { ...store.resolvedAdjustments(f), grain: 0 }
-      : null,
+    media: null,
+    adjustments: adj ? { ...adj, grain: 0, glow: 0 } : null,
     lrSpatial: f?.lrSpatial,
     skipSpatial: true,
   });
@@ -720,7 +716,16 @@ function armHighlightRecording(countdownSeconds: number) {
   const delay = Math.max(0, countdownSeconds * 1000 - HIGHLIGHT_LEAD_MS);
   const tryStart = () => {
     highlightLeadTimer = null;
-    if (isUnmounted || isHighlightRecording()) return;
+    if (isUnmounted) return;
+    // Previous clip may still be finalizing (pad/remux). Retry — do not
+    // silently give up or shot 2+ never records and the shutter path can
+    // race stopHighlightCapture on the singleton.
+    if (isHighlightRecording() || isHighlightFinalizing()) {
+      if (!isUnmounted && isCountingDown.value) {
+        highlightLeadTimer = setTimeout(tryStart, 200);
+      }
+      return;
+    }
     void (async () => {
       let ok = false;
       try {
@@ -775,23 +780,23 @@ function cancelReviewSleep() {
 
 function isShootInProgress() {
   return (
-    sequenceActive ||
+    sequenceActive.value ||
     isCountingDown.value ||
     isCapturing.value ||
     isReviewing.value
   );
 }
 
-/** Esc during countdown / shutter / freeze — abort and reset to ready. */
+/** Abort an in-progress shoot (countdown / shutter / review). */
 function cancelShoot() {
   if (!isShootInProgress()) return;
-  console.log("[Camera] Shoot cancelled (Esc) — resetting to start");
+  console.log("[Camera] Shoot cancelled — aborting sequence");
   shootCancelled = true;
   abortCanonShotPrep();
   cancelCountdownSleep();
   cancelReviewSleep();
   cancelHighlightLead();
-  abortHighlightCapture();
+  if (!isHighlightFinalizing()) abortHighlightCapture();
   highlightRecording.value = false;
   showFlash.value = false;
   isCountingDown.value = false;
@@ -801,40 +806,53 @@ function cancelShoot() {
   countdownValue.value = 0;
   freezeCountdown.value = store.shootingPreviewCountdownSeconds;
   // Clear any shots already taken this run so the strip / counter
-  // go back to zero and Start can begin a fresh session.
+  // go back to zero.
   store.resetSession();
   endSequence();
   resetInactivityTimer();
   void unfreezeLivePreview();
 }
 
-function onShootHotkey(e: KeyboardEvent) {
-  const el = e.target as HTMLElement | null;
-  if (
-    el &&
-    (el.tagName === "INPUT" ||
-      el.tagName === "TEXTAREA" ||
-      el.tagName === "SELECT" ||
-      el.isContentEditable)
-  ) {
-    return;
-  }
-  if (e.key !== "Escape" && e.code !== "Escape") return;
+/**
+ * Mid-shoot exit is Esc-only (physical or Windows OSK). No Back button
+ * during the sequence — Esc aborts and returns to templates.
+ */
+function escapeBackFromShoot() {
   if (showBackWarning.value) {
-    e.preventDefault();
     cancelGoBack();
     return;
   }
   if (showInactivityWarning.value) {
-    e.preventDefault();
     cancelInactivityWarning();
     return;
   }
   if (showCameraError.value) return;
-  if (!isShootInProgress()) return;
+
+  if (isShootInProgress()) {
+    cancelShoot();
+    usePaymentStore().clearSessionAccess();
+    router.push("/templates");
+    return;
+  }
+  // Idle on camera (before Start): Esc also leaves, same as Back.
+  goBack();
+}
+
+function isEscapeKeyEvent(e: KeyboardEvent) {
+  return (
+    e.key === "Escape" ||
+    e.code === "Escape" ||
+    e.keyCode === 27 ||
+    e.which === 27
+  );
+}
+
+function onShootHotkey(e: KeyboardEvent) {
+  if (!isEscapeKeyEvent(e)) return;
+  // Payment/OSK may focus a field — Esc must still exit the shoot.
   e.preventDefault();
   e.stopPropagation();
-  cancelShoot();
+  escapeBackFromShoot();
 }
 
 function freezeLivePreview() {
@@ -845,8 +863,20 @@ function freezeLivePreview() {
 
 async function unfreezeLivePreview() {
   if (restoreLiveViewAfterReview) {
-    restoreLiveViewAfterReview = false;
-    await startLiveView();
+    // Keep the flag until start succeeds — a failed EVF restart used to
+    // clear it and leave Canon frozen for the rest of the session.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (isUnmounted) return;
+      const ok = await startLiveView();
+      if (ok || liveViewActive.value) {
+        restoreLiveViewAfterReview = false;
+        return;
+      }
+      console.warn(
+        `[Camera] Live view restart failed (attempt ${attempt + 1}/3)`,
+      );
+      await new Promise<void>((r) => setTimeout(r, 400));
+    }
     return;
   }
   try {
@@ -861,29 +891,58 @@ async function unfreezeLivePreview() {
   }
 }
 
-async function finishHighlightClip(shotNumber: number) {
+async function ensureGuestMp4Clip(clipUrl: string): Promise<string> {
+  const parsed = await mediaUrlToBytes(clipUrl);
+  if (parsed && isPlayableMp4(parsed.bytes)) return clipUrl;
+  const remuxed = await remuxToGuestMp4(clipUrl);
+  if (remuxed && remuxed !== clipUrl) {
+    revokeMediaUrl(clipUrl);
+    console.log("[Highlight] Remuxed clip to guest MP4");
+    return remuxed;
+  }
+  return clipUrl;
+}
+
+async function finishHighlightClip(
+  shotNumber: number,
+  opts?: { awaitRemux?: boolean },
+) {
   const shotIndex = Math.max(0, shotNumber - 1);
-  if (!isHighlightRecording()) {
-    highlightRecording.value = false;
+  // Gate on THIS shot's arm flag — not isHighlightRecording()/finalizing,
+  // which can still be true for the previous fire-and-forget clip.
+  if (!highlightRecording.value) {
     // Keep slot alignment even when recording never started.
     store.addHighlightClip("", shotIndex);
     return;
   }
+  highlightRecording.value = false;
   try {
     const clip = await stopHighlightCapture();
-    highlightRecording.value = false;
     if (!clip) {
       console.warn("[Highlight] Stop returned no clip");
       store.addHighlightClip("", shotIndex);
       return;
     }
+    // Park the raw clip immediately so slot alignment is correct.
     store.addHighlightClip(clip, shotIndex);
-    await saveHighlightLocally(clip, shotNumber);
+
+    const finalize = async () => {
+      // Yield so the next Canon countdown / EVF restart can paint first.
+      await new Promise<void>((r) => setTimeout(r, 0));
+      const guest = await ensureGuestMp4Clip(clip);
+      if (guest !== clip) store.addHighlightClip(guest, shotIndex);
+      await saveHighlightLocally(guest, shotNumber);
+    };
+
+    if (opts?.awaitRemux) {
+      await finalize();
+    } else {
+      void finalize();
+    }
   } catch (e) {
-    highlightRecording.value = false;
     console.warn("[Highlight] Stop failed:", e);
     store.addHighlightClip("", shotIndex);
-    abortHighlightCapture();
+    if (!isHighlightFinalizing()) abortHighlightCapture();
   }
 }
 
@@ -964,7 +1023,8 @@ async function runCountdownAndCapture() {
   // feels like the preview is stuck.
   isCountingDown.value = false;
   countdownValue.value = 0;
-  if (isHighlightRecording()) {
+  // Only freeze THIS shot's clip — never the previous shot's finalize.
+  if (highlightRecording.value) {
     await waitForHighlightLead();
     freezeLivePreview();
   }
@@ -981,21 +1041,33 @@ async function runCountdownAndCapture() {
   }
 
   if (success) {
-    // Pad/finalize the clip in parallel with the 5s still review so the
-    // next posing countdown still starts on time.
-    const clipDone = finishHighlightClip(shotNumber);
+    // Pad/finalize the clip in parallel with the still review so the
+    // next posing countdown can start on time — except the LAST shot,
+    // which must fully await finalize before leaving CameraView.
+    // Otherwise unmount aborts the in-flight clip and the strip video
+    // freezes on a still for that pose.
+    const isLastShot = store.hasAllPhotos;
+    // Mid-session: stop() returns quickly; remux runs in background so
+    // the next Canon pose/EVF isn't frozen. Last shot awaits remux.
+    const clipDone = finishHighlightClip(shotNumber, {
+      awaitRemux: isLastShot,
+    });
     await showShotReview();
     if (shootCancelled || isUnmounted) {
       void clipDone;
       if (!isUnmounted) await unfreezeLivePreview();
       return;
     }
-    await Promise.race([clipDone, sleepReview(50)]);
+    if (isLastShot) {
+      await clipDone;
+    } else {
+      await Promise.race([clipDone, sleepReview(50)]);
+      void clipDone;
+    }
     if (!isUnmounted) await unfreezeLivePreview();
-    void clipDone;
   } else {
     cancelHighlightLead();
-    abortHighlightCapture();
+    if (!isHighlightFinalizing()) abortHighlightCapture();
     highlightRecording.value = false;
     if (!isUnmounted) await unfreezeLivePreview();
   }
@@ -1320,7 +1392,7 @@ function resetInactivityTimer() {
 function returnToHome() {
   if (isUnmounted || isOperatorRoute(router.currentRoute.value.name)) return;
   if (
-    sequenceActive ||
+    sequenceActive.value ||
     isCountingDown.value ||
     isCapturing.value ||
     isReviewing.value
@@ -1343,21 +1415,15 @@ function cancelInactivityWarning() {
   resetInactivityTimer();
 }
 
-// Go back to template selection.
-// Locked while a countdown or shutter is in progress: the client runs a
-// no-retake policy, so a guest must not be able to bail out mid-shot
-// ("kapag on going na yung timer hindi nadin dapat maciclick yung back
-// button kasi no retake kami"). The button is also visually disabled.
+// Back button — only before Start. Mid-shoot exit is Esc-only.
 function goBack() {
-  if (isCountingDown.value || isCapturing.value || isReviewing.value) return;
+  if (isShootInProgress()) return;
   resetInactivityTimer();
 
-  // Check if there are captured photos
   if (store.capturedPhotos.length > 0) {
-    // Show custom warning modal
     showBackWarning.value = true;
   } else {
-    // No photos, go back immediately
+    usePaymentStore().clearSessionAccess();
     router.push("/templates");
   }
 }
@@ -1403,21 +1469,13 @@ onMounted(() => {
     router.replace("/bill-acceptor");
     return;
   }
-  // Capture phase so Esc wins over overlays; main process also forwards
-  // Esc via IPC when kiosk mode swallows the key.
+  // Esc (physical + OSK via main IPC). keypress covers soft keyboards
+  // that emit Escape as char/keypress instead of keydown.
   window.addEventListener("keydown", onShootHotkey, true);
+  window.addEventListener("keypress", onShootHotkey, true);
   unsubscribeEscapeHotkey =
     window.electronAPI?.onEscapeHotkey?.(() => {
-      if (showBackWarning.value) {
-        cancelGoBack();
-        return;
-      }
-      if (showInactivityWarning.value) {
-        cancelInactivityWarning();
-        return;
-      }
-      if (showCameraError.value) return;
-      cancelShoot();
+      escapeBackFromShoot();
     }) ?? null;
   initCamera();
   resetInactivityTimer();
@@ -1428,16 +1486,20 @@ onUnmounted(() => {
   // leaves an interval that keeps firing and re-arming the sequence on a
   // component that no longer exists.
   window.removeEventListener("keydown", onShootHotkey, true);
+  window.removeEventListener("keypress", onShootHotkey, true);
   unsubscribeEscapeHotkey?.();
   unsubscribeEscapeHotkey = null;
   isUnmounted = true;
   shootCancelled = true;
-  sequenceActive = false;
+  sequenceActive.value = false;
   abortCanonShotPrep();
   cancelCountdownSleep();
   cancelReviewSleep();
   cancelHighlightLead();
-  abortHighlightCapture();
+  // Keep last-shot finalize alive across navigation to Printing.
+  if (!isHighlightFinalizing()) {
+    abortHighlightCapture();
+  }
   highlightRecording.value = false;
   clearInactivityTimers();
   stopLiveView();
@@ -1525,10 +1587,10 @@ onUnmounted(() => {
       </filter>
     </svg>
 
-    <!-- Back Button — bottom-left, cream/ghost style (v2). -->
+    <!-- Back only before Start. Mid-shoot exit is Esc only. -->
     <button
+      v-if="!sequenceActive && !isCountingDown && !isCapturing && !isReviewing"
       class="ghost-btn kiosk-action-btn back-btn"
-      :disabled="isCountingDown || isCapturing || isReviewing"
       :style="buttonLook('backBtn')"
       @click="goBack"
     >
@@ -1611,6 +1673,7 @@ onUnmounted(() => {
           />
           <LiveLutCanvas
             v-if="lookPreviewActive"
+            :key="'lut-blur-' + (highlightLut?.size || 0)"
             :lut="highlightLut"
             :effect-type="selectedFilter?.effectType"
             :base-filter="selectedFilter?.baseFilter"
@@ -1620,7 +1683,7 @@ onUnmounted(() => {
             :mirror="store.mirrorMode"
             :adjustments="selectedAdjustments"
             :lr-spatial="selectedFilter?.lrSpatial"
-            :max-edge="960"
+            :max-edge="720"
           />
         </div>
         <!-- Blur style: sharp feed in centered window with white border -->
@@ -1653,6 +1716,7 @@ onUnmounted(() => {
               />
               <LiveLutCanvas
                 v-if="lookPreviewActive"
+                :key="'lut-sharp-' + (highlightLut?.size || 0)"
                 :lut="highlightLut"
                 :effect-type="selectedFilter?.effectType"
                 :base-filter="selectedFilter?.baseFilter"
@@ -1662,7 +1726,7 @@ onUnmounted(() => {
                 :mirror="store.mirrorMode"
                 :adjustments="selectedAdjustments"
                 :lr-spatial="selectedFilter?.lrSpatial"
-                :max-edge="960"
+                :max-edge="720"
               />
               <!-- Crop indicator: faded bars marking how much of the
                    3:2 capture the SELECTED template trims off each
@@ -1717,6 +1781,7 @@ onUnmounted(() => {
           />
           <LiveLutCanvas
             v-if="lookPreviewActive"
+            :key="'lut-main-' + (highlightLut?.size || 0)"
             :lut="highlightLut"
             :effect-type="selectedFilter?.effectType"
             :base-filter="selectedFilter?.baseFilter"
@@ -1726,7 +1791,7 @@ onUnmounted(() => {
             :mirror="store.mirrorMode"
             :adjustments="selectedAdjustments"
             :lr-spatial="selectedFilter?.lrSpatial"
-            :max-edge="960"
+            :max-edge="720"
           />
           <div v-if="!stream && !liveViewFrame" class="liveview-placeholder">
             <div class="liveview-placeholder-text">{{ !store.cameraDetectionEnabled ? "Test mode — starting camera..." : cameraReady ? 'Starting preview...' : 'Connecting camera...' }}</div>

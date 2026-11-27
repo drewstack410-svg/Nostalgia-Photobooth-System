@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, session, dialog, shell, desktopCapturer, systemPreferences } = require('electron');
+const { app, BrowserWindow, ipcMain, session, dialog, shell, desktopCapturer, systemPreferences, nativeImage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -335,11 +335,16 @@ function createWindow() {
     if (input.control || input.alt || input.meta) {
       return;
     }
+    // Esc: keyDown + char — Windows On-Screen / Touch Keyboard often
+    // deliver Escape as `char` (same pattern as the U payment bypass).
+    if (
+      (input.type === "keyDown" || input.type === "char") &&
+      (input.key === "Escape" || input.code === "Escape")
+    ) {
+      mainWindow.webContents.send("hotkey:escape");
+      return;
+    }
     if (input.type === "keyDown") {
-      if (input.key === "Escape") {
-        mainWindow.webContents.send("hotkey:escape");
-        return;
-      }
       if (input.key === "f" || input.key === "F") {
         mainWindow.webContents.send("hotkey:f");
         return;
@@ -1632,6 +1637,21 @@ ipcMain.handle("save-highlight-video", async (_event, { bytes, filename }) => {
   }
 });
 
+/** Prefer folder date (MM-DD-YY) over per-file statSync — gallery open was
+ *  freezing booths by stat'ing every image under Events/. */
+function createdFromPhotoRel(rel) {
+  const m = /(\d{2})-(\d{2})-(\d{2})(?:\/|\\)Session\s+\d+/i.exec(rel);
+  if (m) {
+    const mm = Number(m[1]);
+    const dd = Number(m[2]);
+    const yy = Number(m[3]);
+    const year = yy < 70 ? 2000 + yy : 1900 + yy;
+    const t = new Date(year, mm - 1, dd).getTime();
+    if (!Number.isNaN(t)) return t;
+  }
+  return 0;
+}
+
 ipcMain.handle("list-saved-photos", async () => {
   try {
     const photosDir = path.join(app.getPath("pictures"), "NostalgiaPhotobooth");
@@ -1639,18 +1659,27 @@ ipcMain.handle("list-saved-photos", async () => {
       return [];
     }
 
-    // Photos now live in <date>/<session>/ subfolders, so this has to walk
-    // the tree — a flat readdir would report an empty gallery. `name` keeps
-    // the relative path so the admin gallery can still show provenance.
+    // Photos live in Events/<name>/<MM-DD-YY>/Session N/ — walk the tree.
+    // Skip birthtime statSync (was blocking the UI thread on large libraries).
     const files = [];
     const walk = (dir, prefix) => {
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
         const abs = path.join(dir, entry.name);
         const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
         if (entry.isDirectory()) {
           walk(abs, rel);
         } else if (/\.(png|jpg|jpeg)$/i.test(entry.name)) {
-          files.push({ name: rel, path: abs, created: fs.statSync(abs).birthtime });
+          files.push({
+            name: rel,
+            path: abs,
+            created: createdFromPhotoRel(rel),
+          });
         }
       }
     };
@@ -1681,6 +1710,26 @@ ipcMain.handle("read-photo", async (event, filePath) => {
     return `data:${mime};base64,${base64}`;
   } catch (error) {
     console.error("Error reading photo:", error);
+    return null;
+  }
+});
+
+/** Small JPEG thumb for gallery grid — never ship full strip.png base64. */
+ipcMain.handle("read-photo-thumb", async (_event, filePath, maxDim = 480) => {
+  try {
+    const dim = Math.max(64, Math.min(1200, Number(maxDim) || 480));
+    const img = nativeImage.createFromPath(filePath);
+    if (img.isEmpty()) return null;
+    const { width, height } = img.getSize();
+    const longest = Math.max(width, height) || 1;
+    const scale = Math.min(1, dim / longest);
+    const w = Math.max(1, Math.round(width * scale));
+    const h = Math.max(1, Math.round(height * scale));
+    const resized = scale < 1 ? img.resize({ width: w, height: h, quality: "better" }) : img;
+    const jpeg = resized.toJPEG(72);
+    return `data:image/jpeg;base64,${jpeg.toString("base64")}`;
+  } catch (error) {
+    console.error("Error reading photo thumb:", error);
     return null;
   }
 });

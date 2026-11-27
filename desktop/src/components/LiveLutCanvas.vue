@@ -1,7 +1,8 @@
 <script setup lang="ts">
 /**
  * Live camera feed with the capture LUT / tone. GPU atlas when possible
- * so the viewfinder can stay near 60fps; CPU applyCaptureLook otherwise.
+ * so the viewfinder can stay near 60fps; CPU path is a throttled fallback
+ * that never runs glow (that froze the shoot screen on some filters).
  */
 import { onMounted, onUnmounted, ref, watch } from "vue";
 import type { ParsedLut } from "@/utils/lut";
@@ -26,7 +27,7 @@ const props = withDefaults(
     lrSpatial?: LrSpatialLook | null;
     maxEdge?: number;
   }>(),
-  { cssFilter: "none", mirror: false, maxEdge: 960, effectType: "original" },
+  { cssFilter: "none", mirror: false, maxEdge: 720, effectType: "original" },
 );
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
@@ -38,6 +39,9 @@ let gpu: LiveLutGl | null = null;
 let gpuTried = false;
 const gpuReady = ref(false);
 let ctx2d: CanvasRenderingContext2D | null = null;
+/** Cap CPU LUT paints — full getImageData every rAF froze Canon live view. */
+let lastCpuPaintAt = 0;
+const CPU_MIN_INTERVAL_MS = 1000 / 12;
 
 watch(
   () => props.frameSrc,
@@ -45,6 +49,18 @@ watch(
     if (!src) return;
     const img = frameImg.value;
     if (img && img.src !== src) img.src = src;
+  },
+);
+
+watch(
+  () => (props.lut ? props.lut.size : 0),
+  () => {
+    // LUT arrived after a blit-only mount — retry WebGL on a fresh attempt.
+    if (ctx2d) return;
+    gpuTried = false;
+    gpu?.destroy();
+    gpu = null;
+    gpuReady.value = false;
   },
 );
 
@@ -74,7 +90,7 @@ function destSize(canvas: HTMLCanvasElement): { w: number; h: number } {
   const dpr = Math.min(1.25, window.devicePixelRatio || 1);
   let w = Math.max(2, Math.round(rect.width * dpr));
   let h = Math.max(2, Math.round(rect.height * dpr));
-  const cap = props.maxEdge ?? 960;
+  const cap = props.maxEdge ?? 720;
   const edge = Math.max(w, h);
   if (edge > cap) {
     const s = cap / edge;
@@ -87,18 +103,47 @@ function destSize(canvas: HTMLCanvasElement): { w: number; h: number } {
 function ensureGpu(canvas: HTMLCanvasElement): LiveLutGl | null {
   if (gpu) return gpu;
   if (gpuTried) return null;
+  // A 2D context permanently blocks WebGL on this canvas.
+  if (ctx2d) return null;
   gpuTried = true;
   gpu = createLiveLutGl(canvas);
   gpuReady.value = !!gpu;
   return gpu;
 }
 
-function paintCpu(
+function blitOnly(
   canvas: HTMLCanvasElement,
   src: { media: CanvasImageSource; w: number; h: number },
   w: number,
   h: number,
 ) {
+  if (!ctx2d) {
+    // Blit-only — do NOT set willReadFrequently (keeps GPU option if we
+    // remount). Once getImageData is needed we create a readback context.
+    ctx2d = canvas.getContext("2d", { alpha: false });
+  }
+  if (!ctx2d) return;
+  if (canvas.width !== w) canvas.width = w;
+  if (canvas.height !== h) canvas.height = h;
+  ctx2d.save();
+  if (props.mirror) {
+    ctx2d.translate(w, 0);
+    ctx2d.scale(-1, 1);
+  }
+  drawCoverMedia(ctx2d, src.media, w, h);
+  ctx2d.restore();
+}
+
+function paintCpuLut(
+  canvas: HTMLCanvasElement,
+  src: { media: CanvasImageSource; w: number; h: number },
+  w: number,
+  h: number,
+) {
+  const now = performance.now();
+  if (now - lastCpuPaintAt < CPU_MIN_INTERVAL_MS) return;
+  lastCpuPaintAt = now;
+
   if (!ctx2d) {
     ctx2d = canvas.getContext("2d", { alpha: false, willReadFrequently: true });
   }
@@ -113,12 +158,13 @@ function paintCpu(
   drawCoverMedia(ctx2d, src.media, w, h);
   ctx2d.restore();
   const adj = props.adjustments;
+  // Live view: never bake glow (stackblur). SVG cssFilter handles glow.
   applyCaptureLook(ctx2d, {
     effectType: props.effectType || "original",
     baseFilter: props.baseFilter,
     lut: props.lut,
     overlay: null,
-    adjustments: adj ? { ...adj, grain: 0 } : null,
+    adjustments: adj ? { ...adj, grain: 0, glow: 0 } : null,
     lrSpatial: props.lrSpatial,
     skipSpatial: true,
   });
@@ -135,24 +181,34 @@ function tick() {
   drawing = true;
   try {
     const useLut = !!(props.lut && props.lut.size > 1);
-    const gl = useLut && !ctx2d ? ensureGpu(canvas) : null;
-    if (gl) {
-      const ok = gl.draw(
-        src.media as TexImageSource,
-        src.w,
-        src.h,
-        w,
-        h,
-        useLut ? props.lut : null,
-        !!props.mirror,
-      );
-      if (ok) {
-        gpuReady.value = true;
-        return;
+
+    // Always try WebGL BEFORE creating any 2D context.
+    if (useLut && !ctx2d) {
+      const gl = ensureGpu(canvas);
+      if (gl) {
+        const ok = gl.draw(
+          src.media as TexImageSource,
+          src.w,
+          src.h,
+          w,
+          h,
+          props.lut,
+          !!props.mirror,
+        );
+        if (ok) {
+          gpuReady.value = true;
+          return;
+        }
+        gpuReady.value = false;
       }
-      gpuReady.value = false;
     }
-    paintCpu(canvas, src, w, h);
+
+    if (useLut) {
+      paintCpuLut(canvas, src, w, h);
+    } else {
+      // Waiting for cube data — blit only, keep the feed moving.
+      blitOnly(canvas, src, w, h);
+    }
   } finally {
     drawing = false;
   }

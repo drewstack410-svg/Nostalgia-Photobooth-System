@@ -111,12 +111,9 @@ const liveFilter = computed(() =>
   hasPreviewFilter.value ? `url(#${FILTER_ID})` : "none",
 );
 
-const lookPreviewActive = computed(() => {
-  const f = props.filter;
-  if (lutPreviewActive.value || hasPreviewFilter.value) return true;
-  if (!f || f.effectType === "original") return false;
-  return true;
-});
+/** Cube LUT needs the GPU canvas; matrix/glow stay on CSS so live
+ *  preview doesn't freeze (same fix as CameraView). */
+const lookPreviewActive = computed(() => lutPreviewActive.value);
 
 const overlayStyle = computed(() => {
   const o = props.filter?.overlay;
@@ -584,6 +581,7 @@ defineExpose({
       />
       <LiveLutCanvas
         v-if="lookPreviewActive"
+        :key="'admin-lut-' + (parsedLut?.size || 0)"
         ref="lutCanvasRef"
         :lut="parsedLut"
         :effect-type="filter?.effectType"
@@ -594,7 +592,7 @@ defineExpose({
         :mirror="store.mirrorMode"
         :adjustments="adj"
         :lr-spatial="filter?.lrSpatial"
-        :max-edge="960"
+        :max-edge="720"
       />
       <p v-if="!liveViewFrame && !stream" class="flp-placeholder">
         {{ cameraError || "Opening camera…" }}
