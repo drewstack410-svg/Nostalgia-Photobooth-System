@@ -122,20 +122,45 @@ function sanitizeEventFolderName(name: string): string {
  * saved under that event's disk folder (Events/<name>/…). Disk is the
  * durable index — photoIds alone disappear when recentStrips rotate.
  */
+interface EventMatcher {
+  id: string;
+  ids: Set<string>;
+  folder: string;
+}
+
+/** Built once per event edit — Set lookups, not photoIds.includes on every row. */
+const eventMatchers = computed((): EventMatcher[] =>
+  eventsStore.events.map((event) => ({
+    id: event.id,
+    ids: new Set(event.photoIds),
+    folder: sanitizeEventFolderName(event.name).toLowerCase(),
+  })),
+);
+
+function photoMatchesMatcher(photo: GalleryPhoto, matcher: EventMatcher): boolean {
+  if (matcher.ids.has(photo.id)) return true;
+  if (photo.path && matcher.ids.has(photo.path)) return true;
+  if (!matcher.folder) return false;
+  const norm = normalizePath(photo.path);
+  if (!norm) return false;
+  return (
+    norm.includes(`/events/${matcher.folder}/`) ||
+    norm.startsWith(`events/${matcher.folder}/`)
+  );
+}
+
 function photoBelongsToEvent(
   photo: GalleryPhoto,
-  event: { name: string; photoIds: string[] },
+  event: { id: string; name: string; photoIds: string[] },
 ): boolean {
-  const ids = event.photoIds;
-  if (ids.includes(photo.id)) return true;
-  if (photo.path && ids.includes(photo.path)) return true;
-  const folder = sanitizeEventFolderName(event.name).toLowerCase();
-  const norm = normalizePath(photo.path);
-  if (!norm || !folder) return false;
-  return (
-    norm.includes(`/events/${folder}/`) ||
-    norm.startsWith(`events/${folder}/`)
-  );
+  const matcher =
+    eventMatchers.value.find((m) => m.id === event.id) ??
+    ({
+      id: event.id,
+      ids: new Set(event.photoIds),
+      folder: sanitizeEventFolderName(event.name).toLowerCase(),
+    } satisfies EventMatcher);
+  return photoMatchesMatcher(photo, matcher);
 }
 
 function fileNameOf(filePath?: string): string {
@@ -216,7 +241,7 @@ const allPhotos = computed(() => {
       if (key) used.add(key);
       return {
         id: p.id,
-        src: p.dataUrl || (key ? localPreviewByPath.value[key] : "") || "",
+        src: p.dataUrl || "",
         name: p.isComposite
           ? "Printed strip"
           : p.isOriginal
@@ -288,18 +313,35 @@ const catalogPhotos = computed(() => {
   return photos;
 });
 
+/**
+ * One pass over the filtered catalog. Sidebar counts and the open event
+ * both read this, so a thumb arriving does not rescan every event.
+ */
+const photosByEventId = computed(() => {
+  const buckets = new Map<string, GalleryPhoto[]>();
+  const matchers = eventMatchers.value;
+  for (const matcher of matchers) buckets.set(matcher.id, []);
+  for (const photo of catalogPhotos.value) {
+    for (const matcher of matchers) {
+      if (photoMatchesMatcher(photo, matcher)) buckets.get(matcher.id)!.push(photo);
+    }
+  }
+  return buckets;
+});
+
 /** Event photos only — never the full catalog. */
 const displayPhotos = computed(() => {
-  const event = eventsStore.selectedEvent;
-  if (!event) return [];
-  return catalogPhotos.value.filter((p) => photoBelongsToEvent(p, event));
+  const id = eventsStore.selectedEventId;
+  if (!id) return [];
+  return photosByEventId.value.get(id) ?? [];
 });
 
 /** Full gallery — only while picking existing shots to add. */
 const addablePhotos = computed(() => {
-  const event = eventsStore.selectedEvent;
-  if (!event) return [];
-  return catalogPhotos.value.filter((p) => !photoBelongsToEvent(p, event));
+  const id = eventsStore.selectedEventId;
+  if (!id) return [];
+  const inEvent = new Set((photosByEventId.value.get(id) ?? []).map((p) => p.id));
+  return catalogPhotos.value.filter((p) => !inEvent.has(p.id));
 });
 
 const gridPhotos = computed(() =>
@@ -321,9 +363,8 @@ function orderPhotosInSession(photos: GalleryPhoto[]): GalleryPhoto[] {
 
 function pickSessionThumb(photos: GalleryPhoto[]): GalleryPhoto {
   return (
-    photos.find((p) => p.isComposite && p.src) ||
-    photos.find((p) => !p.isOriginal && p.src) ||
-    photos.find((p) => p.src) ||
+    photos.find((p) => p.isComposite) ||
+    photos.find((p) => !p.isOriginal) ||
     photos[0]!
   );
 }
@@ -356,6 +397,44 @@ const gridSessions = computed((): GallerySessionCard[] => {
 });
 
 const isAddingExisting = computed(() => selectionMode.value === "add-to-event");
+
+/** Mount a page at a time so a 400-photo event does not build the whole grid. */
+const GRID_PAGE = 36;
+const visibleGridCount = ref(GRID_PAGE);
+
+watch(
+  () =>
+    [
+      eventsStore.selectedEventId,
+      filterDate.value,
+      filterSession.value,
+      selectionMode.value,
+      viewMode.value,
+    ].join("|"),
+  () => {
+    visibleGridCount.value = GRID_PAGE;
+  },
+);
+
+const visibleSessions = computed(() =>
+  gridSessions.value.slice(0, visibleGridCount.value),
+);
+const visibleGridPhotos = computed(() =>
+  gridPhotos.value.slice(0, visibleGridCount.value),
+);
+const gridHasMore = computed(() =>
+  selectionMode.value
+    ? visibleGridCount.value < gridPhotos.value.length
+    : visibleGridCount.value < gridSessions.value.length,
+);
+
+function loadMoreGrid() {
+  if (!gridHasMore.value) return;
+  visibleGridCount.value += GRID_PAGE;
+  requestAnimationFrame(() => {
+    if (gridHasMore.value && sentinelInView()) loadMoreGrid();
+  });
+}
 
 function focusDefaultEvent() {
   if (eventsStore.selectedEventId) {
@@ -484,14 +563,9 @@ function applyRemoveFromEvent() {
 
 /** One pass over the catalog — template used to re-filter for every event. */
 const eventCountById = computed(() => {
-  const photos = catalogPhotos.value;
   const map: Record<string, number> = {};
-  for (const event of eventsStore.events) {
-    let n = 0;
-    for (const p of photos) {
-      if (photoBelongsToEvent(p, event)) n += 1;
-    }
-    map[event.id] = n;
+  for (const [id, photos] of photosByEventId.value) {
+    map[id] = photos.length;
   }
   return map;
 });
@@ -572,20 +646,6 @@ async function loadSavedPhotos() {
         shareUrl: sib?.shareableUrl || "",
       };
     });
-    // Progressive thumbs (capped concurrency) — don't block the grid.
-    const CONCURRENCY = 3;
-    let i = 0;
-    const loadOne = async () => {
-      while (i < savedPhotos.value.length) {
-        const idx = i++;
-        const photo = savedPhotos.value[idx];
-        if (!photo?.path || photo.src) continue;
-        const src = await loadThumbForPath(photo.path, 480);
-        if (!src) continue;
-        savedPhotos.value[idx] = { ...photo, src };
-      }
-    };
-    void Promise.all(Array.from({ length: CONCURRENCY }, () => loadOne()));
   } catch (err) {
     console.error("Failed to load photos:", err);
   } finally {
@@ -707,15 +767,63 @@ async function loadPreviewForPath(filePath: string): Promise<string> {
   return loadThumbForPath(filePath, 640);
 }
 
-function folderMatchesSelectedEvent(folder: string): boolean {
-  const event = eventsStore.selectedEvent;
-  if (!event) return false;
-  const name = sanitizeEventFolderName(event.name).toLowerCase();
-  if (!name) return false;
-  const norm = normalizePath(folder);
-  return (
-    norm.includes(`/events/${name}/`) || norm.startsWith(`events/${name}/`)
-  );
+let pendingFlush: Record<string, string> = {};
+let flushTimer: ReturnType<typeof setTimeout> | null = null;
+const thumbQueue: string[] = [];
+const thumbQueued = new Set<string>();
+let thumbPumping = false;
+
+function flushPreviews() {
+  flushTimer = null;
+  const batch = pendingFlush;
+  pendingFlush = {};
+  if (!Object.keys(batch).length) return;
+  localPreviewByPath.value = { ...localPreviewByPath.value, ...batch };
+}
+
+function queuePreview(key: string, src: string) {
+  pendingFlush[key] = src;
+  if (flushTimer) return;
+  flushTimer = setTimeout(flushPreviews, 120);
+}
+
+function previewSrc(photo: GalleryPhoto | null | undefined): string {
+  if (!photo) return "";
+  const key = normalizePath(photo.path);
+  const thumb = key ? localPreviewByPath.value[key] : "";
+  return thumb || photo.src || "";
+}
+
+/** Decode thumbs for the cards on screen, not every file in every event. */
+function enqueueThumbs(paths: string[]) {
+  for (const path of paths) {
+    const key = normalizePath(path);
+    if (!path || !key || localPreviewByPath.value[key] || thumbQueued.has(key)) continue;
+    thumbQueued.add(key);
+    thumbQueue.push(path);
+  }
+  void pumpThumbs();
+}
+
+async function pumpThumbs() {
+  if (thumbPumping) return;
+  thumbPumping = true;
+  try {
+    const workers = Array.from({ length: 2 }, async () => {
+      while (thumbQueue.length) {
+        const path = thumbQueue.shift()!;
+        const key = normalizePath(path);
+        thumbQueued.delete(key);
+        if (!key || localPreviewByPath.value[key] || pendingFlush[key]) continue;
+        const src = await fetchThumbDataUrl(path, 320);
+        if (src) queuePreview(key, src);
+      }
+    });
+    await Promise.all(workers);
+  } finally {
+    thumbPumping = false;
+    if (thumbQueue.length) void pumpThumbs();
+  }
 }
 
 let hydrateGeneration = 0;
@@ -730,11 +838,8 @@ async function hydrateSessionFromDisk() {
     const known = new Set(
       store.recentStrips.map((s) => normalizePath(s.path)).filter(Boolean),
     );
-    const previews: Record<string, string> = { ...localPreviewByPath.value };
     const extras: GalleryPhoto[] = [];
     const foldersNeedingMeta = new Set<string>();
-    /** One thumb preview per session folder (strip.png preferred). */
-    const thumbPathByFolder = new Map<string, string>();
 
     for (const photo of listed) {
       if (!isSessionDiskFile(photo.path)) continue;
@@ -742,37 +847,13 @@ async function hydrateSessionFromDisk() {
       const name = fileNameOf(photo.name || photo.path);
       if (!key || isPrintCropName(name) || /^session\.json$/i.test(name)) continue;
 
-      const alreadyListed = known.has(key);
-      const strip = alreadyListed
-        ? store.recentStrips.find((s) => normalizePath(s.path) === key)
-        : undefined;
-      // Still need a disk row when recentStrips kept the path but dropped
-      // the preview (slim localStorage). Don't skip registration.
-      if (alreadyListed && strip?.dataUrl) {
-        // Prefer strip.png as the session card thumb.
-        const folder = sessionFolderOf(photo.path);
-        if (folder && /^strip\.png$/i.test(name) && !thumbPathByFolder.has(folder)) {
-          thumbPathByFolder.set(folder, photo.path);
-        }
-        continue;
-      }
-
-      if (alreadyListed) {
-        // Refresh missing preview later via thumb pass.
-        const folder = sessionFolderOf(photo.path);
-        if (folder && /^strip\.png$/i.test(name)) {
-          thumbPathByFolder.set(folder, photo.path);
-        }
-        continue;
-      }
+      // recentStrips already has this file. Disk rows are only for paths
+      // that never made it into that list (quota / older sessions).
+      if (known.has(key)) continue;
 
       const folder = sessionFolderOf(photo.path);
       if (folder) foldersNeedingMeta.add(folder);
       const isComposite = /^strip\.png$/i.test(name);
-      if (folder && isComposite) thumbPathByFolder.set(folder, photo.path);
-      else if (folder && !thumbPathByFolder.has(folder) && !looksLikeOriginalFile(name)) {
-        thumbPathByFolder.set(folder, photo.path);
-      }
 
       const sib = store.recentStrips.find(
         (s) => normalizePath(s.path) === key || sessionFolderOf(s.path) === folder,
@@ -780,7 +861,7 @@ async function hydrateSessionFromDisk() {
       const diskMeta = folder ? sessionMetaByFolder.value[folder] : undefined;
       extras.push({
         id: photo.path,
-        src: previews[key] || "",
+        src: "",
         name: looksLikeOriginalFile(name)
           ? name.replace(/-original/i, " (original)")
           : isComposite
@@ -799,83 +880,39 @@ async function hydrateSessionFromDisk() {
       known.add(key);
     }
 
-    // Paint the grid immediately with empty thumbs — don't wait for IO.
+    // Paint the grid immediately. Thumbs load only for the visible page.
     diskSessionPhotos.value = extras;
 
-    const thumbEntries = [...thumbPathByFolder.entries()].sort((a, b) => {
-      const aSel = folderMatchesSelectedEvent(a[0]) ? 0 : 1;
-      const bSel = folderMatchesSelectedEvent(b[0]) ? 0 : 1;
-      return aSel - bSel;
-    });
-
-    const CONCURRENCY = 3;
-    let cursor = 0;
-    let pendingFlush: Record<string, string> = {};
-    let flushTimer: ReturnType<typeof setTimeout> | null = null;
-
-    function flushPreviews() {
-      flushTimer = null;
-      if (gen !== hydrateGeneration) return;
-      const batch = pendingFlush;
-      pendingFlush = {};
-      if (!Object.keys(batch).length) return;
-      localPreviewByPath.value = { ...localPreviewByPath.value, ...batch };
-      diskSessionPhotos.value = diskSessionPhotos.value.map((p) => {
-        const k = normalizePath(p.path);
-        const src = (k && batch[k]) || "";
-        return src ? { ...p, src } : p;
-      });
-    }
-
-    function queuePreview(key: string, src: string) {
-      pendingFlush[key] = src;
-      if (flushTimer) return;
-      flushTimer = setTimeout(flushPreviews, 48);
-    }
-
-    async function thumbWorker() {
-      while (cursor < thumbEntries.length) {
-        if (gen !== hydrateGeneration) return;
-        const idx = cursor++;
-        const [, thumbPath] = thumbEntries[idx]!;
-        const key = normalizePath(thumbPath);
-        if (!key || previews[key] || localPreviewByPath.value[key]) continue;
-        const src = await fetchThumbDataUrl(thumbPath, 480);
-        if (!src || gen !== hydrateGeneration) continue;
-        previews[key] = src;
-        queuePreview(key, src);
-      }
-    }
-
-    await Promise.all(
-      Array.from({ length: CONCURRENCY }, () => thumbWorker()),
-    );
-    if (flushTimer) {
-      clearTimeout(flushTimer);
-      flushPreviews();
-    }
-    if (gen !== hydrateGeneration) return;
-
-    // session.json in the background — not needed to browse the grid.
+    // session.json in the background — one write, not one per folder.
     void (async () => {
+      const metaByFolder = new Map<
+        string,
+        { sessionId?: string; templateId?: string }
+      >();
       for (const folder of foldersNeedingMeta) {
         if (gen !== hydrateGeneration) return;
-        const sample = diskSessionPhotos.value.find(
-          (p) => sessionFolderOf(p.path) === folder,
-        );
+        const sample = extras.find((p) => sessionFolderOf(p.path) === folder);
         if (!sample?.path) continue;
         const parent = sample.path.replace(/[/\\][^/\\]+$/, "");
         const meta = await readSessionMeta(parent);
-        if (!meta || gen !== hydrateGeneration) continue;
-        diskSessionPhotos.value = diskSessionPhotos.value.map((p) => {
-          if (sessionFolderOf(p.path) !== folder) return p;
-          return {
-            ...p,
-            sessionId: p.sessionId || meta.sessionId,
-            templateId: p.templateId || meta.templateId,
-          };
-        });
+        if (meta) metaByFolder.set(folder, meta);
       }
+      if (!metaByFolder.size || gen !== hydrateGeneration) return;
+      diskSessionPhotos.value = diskSessionPhotos.value.map((p) => {
+        const meta = metaByFolder.get(sessionFolderOf(p.path));
+        if (!meta) return p;
+        if (
+          (p.sessionId || !meta.sessionId) &&
+          (p.templateId || !meta.templateId)
+        ) {
+          return p;
+        }
+        return {
+          ...p,
+          sessionId: p.sessionId || meta.sessionId,
+          templateId: p.templateId || meta.templateId,
+        };
+      });
     })();
   } catch (err) {
     console.error("Failed to hydrate session photos from disk:", err);
@@ -1707,6 +1744,49 @@ watch(
   },
 );
 
+const galleryMainEl = ref<HTMLElement | null>(null);
+const gridSentinel = ref<HTMLElement | null>(null);
+let gridObserver: IntersectionObserver | null = null;
+
+function sentinelInView(): boolean {
+  const root = galleryMainEl.value;
+  const el = gridSentinel.value;
+  if (!root || !el) return false;
+  const box = root.getBoundingClientRect();
+  const mark = el.getBoundingClientRect();
+  return mark.top < box.bottom + 400 && mark.bottom > box.top;
+}
+
+function bindGridObserver() {
+  gridObserver?.disconnect();
+  gridObserver = null;
+  const root = galleryMainEl.value;
+  const el = gridSentinel.value;
+  if (!root || !el) return;
+  gridObserver = new IntersectionObserver(
+    (entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) loadMoreGrid();
+    },
+    { root, rootMargin: "400px" },
+  );
+  gridObserver.observe(el);
+}
+
+watch([galleryMainEl, gridSentinel], bindGridObserver);
+
+watch(
+  () => {
+    const paths = selectionMode.value
+      ? visibleGridPhotos.value.map((p) => p.path || "")
+      : visibleSessions.value.map((s) => s.thumb.path || "");
+    return paths.filter(Boolean).join("\n");
+  },
+  (joined) => {
+    if (joined) enqueueThumbs(joined.split("\n"));
+  },
+  { immediate: true },
+);
+
 onMounted(() => {
   eventsStore.load();
   focusDefaultEvent();
@@ -1721,6 +1801,10 @@ onMounted(() => {
 
 onUnmounted(() => {
   hydrateGeneration += 1;
+  if (flushTimer) clearTimeout(flushTimer);
+  thumbQueue.length = 0;
+  gridObserver?.disconnect();
+  gridObserver = null;
   window.removeEventListener("online", clearRetryNoticeOnOnline);
   stopQueueWatch?.();
   stopQueueWatch = null;
@@ -1778,7 +1862,7 @@ onUnmounted(() => {
       </p>
     </aside>
 
-    <div class="gallery-main">
+    <div class="gallery-main" ref="galleryMainEl">
     <div class="gallery-header">
       <div class="gallery-header-left">
         <div class="gallery-current">
@@ -2123,14 +2207,14 @@ onUnmounted(() => {
     <!-- Browse: one thumbnail per session -->
     <div v-else-if="!selectionMode" class="photo-grid">
       <div
-        v-for="session in gridSessions"
+        v-for="session in visibleSessions"
         :key="session.key"
         class="photo-card session-card"
         @click="openSession(session)"
       >
         <img
-          v-if="session.thumb.src"
-          :src="session.thumb.src"
+          v-if="previewSrc(session.thumb)"
+          :src="previewSrc(session.thumb)"
           :alt="session.label"
           class="photo-thumb"
           loading="lazy"
@@ -2142,12 +2226,13 @@ onUnmounted(() => {
           <span class="photo-date">{{ session.label }}</span>
         </div>
       </div>
+      <div v-if="gridHasMore" ref="gridSentinel" class="photo-grid-more" />
     </div>
 
     <!-- Selection modes: individual photos (add / remove / reprint / delete) -->
     <div v-else class="photo-grid">
       <div
-        v-for="photo in gridPhotos"
+        v-for="photo in visibleGridPhotos"
         :key="photo.id"
         class="photo-card"
         :class="{
@@ -2163,8 +2248,8 @@ onUnmounted(() => {
           @click.stop="toggleSelected(photo, $event)"
         />
         <img
-          v-if="photo.src"
-          :src="photo.src"
+          v-if="previewSrc(photo)"
+          :src="previewSrc(photo)"
           :alt="photo.name"
           class="photo-thumb"
           loading="lazy"
@@ -2185,6 +2270,7 @@ onUnmounted(() => {
           <span class="photo-date">{{ formatDate(photo.timestamp) }}</span>
         </div>
       </div>
+      <div v-if="gridHasMore" ref="gridSentinel" class="photo-grid-more" />
     </div>
 
     <!-- Session dialog: all photos in that session -->
@@ -2210,7 +2296,7 @@ onUnmounted(() => {
             class="session-photo-tile"
             @click="openPhoto(photo)"
           >
-            <img :src="photo.src" :alt="photo.name" />
+            <img v-if="previewSrc(photo)" :src="previewSrc(photo)" :alt="photo.name" />
             <span
               v-if="photo.isComposite"
               class="photo-badge"
@@ -3038,6 +3124,11 @@ onUnmounted(() => {
   gap: 1rem;
 }
 
+.photo-grid-more {
+  grid-column: 1 / -1;
+  height: 1px;
+}
+
 .photo-card {
   position: relative;
   aspect-ratio: 4/3;
@@ -3045,7 +3136,9 @@ onUnmounted(() => {
   overflow: hidden;
   cursor: pointer;
   border: 3px solid transparent;
-  transition: all 0.2s ease;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
 }
 
 .photo-card:hover {
@@ -3113,19 +3206,7 @@ onUnmounted(() => {
 }
 
 .photo-thumb--placeholder {
-  background:
-    linear-gradient(90deg, #e8dfd0 0%, #f3ebe0 50%, #e8dfd0 100%);
-  background-size: 200% 100%;
-  animation: gallery-thumb-shimmer 1.2s ease-in-out infinite;
-}
-
-@keyframes gallery-thumb-shimmer {
-  0% {
-    background-position: 100% 0;
-  }
-  100% {
-    background-position: -100% 0;
-  }
+  background: #efe4d4;
 }
 
 .photo-overlay {

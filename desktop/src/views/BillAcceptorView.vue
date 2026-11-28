@@ -39,8 +39,7 @@ const router = useRouter();
 const paymentStore = usePaymentStore();
 const photoboothStore = usePhotoboothStore();
 const dashboardStore = useDashboardStore();
-const { laidOut, boxStyle, textOf, textStyle, buttonLabel, buttonLook, buttonArt } =
-  useKioskScreen("payment");
+const { laidOut, boxStyle, textOf, textStyle } = useKioskScreen("payment");
 const { status, amountReceived, amountRequired, remaining, isPaid, currency, lastError } =
   storeToRefs(paymentStore);
 
@@ -235,14 +234,6 @@ function cancelInactivityWarning() {
   resetInactivityTimer();
 }
 
-function goBack() {
-  // Cancelling the sale clears any inserted credit.
-  resetInactivityTimer();
-  paymentStore.reset();
-  void window.electronAPI?.notifyPaymentSession?.({ phase: "reset" });
-  router.push("/templates");
-}
-
 onMounted(() => {
   resetInactivityTimer();
 
@@ -365,21 +356,6 @@ onUnmounted(() => {
         playsinline
       />
     </div>
-
-    <!-- Back Button — bottom-left, cream/ghost style (v2). -->
-    <button
-      class="ghost-btn kiosk-action-btn back-btn"
-      :style="buttonLook('backBtn')"
-      @click="goBack"
-    >
-      <img
-        v-if="buttonArt('backBtn')"
-        :src="buttonArt('backBtn')"
-        alt=""
-        class="kiosk-btn-art"
-      />
-      <template v-else>{{ buttonLabel("backBtn", "Back") }}</template>
-    </button>
 
     <!-- Main Content -->
     <div class="bill-acceptor-content">
@@ -531,8 +507,7 @@ onUnmounted(() => {
 .kiosk-laid-out .pay-wordmark,
 .kiosk-laid-out .pay-instruction,
 .kiosk-laid-out .pay-frame,
-.kiosk-laid-out .payment-progress,
-.kiosk-laid-out .back-btn {
+.kiosk-laid-out .payment-progress {
   position: absolute;
   margin: 0;
 }
@@ -565,20 +540,6 @@ onUnmounted(() => {
   height: 100%;
   object-fit: cover;
   display: block;
-}
-
-/* Placement only — size comes from .kiosk-action-btn (same as editor). */
-.back-btn {
-  position: absolute;
-  /* Inset past the corner ornaments (~170px) so it never overlaps them. */
-  bottom: 3rem;
-  left: 7rem;
-  /* MUST stay above .bill-acceptor-content (z-index:20). That block is
-     `flex: 1`, so it fills the whole screen and overlaps this button —
-     at a lower z-index the click lands on the content div and the Back
-     button silently does nothing even though it looks normal. Other
-     screens use 10 because they have no z-index:20 content block. */
-  z-index: 30;
 }
 
 .bill-acceptor-content {

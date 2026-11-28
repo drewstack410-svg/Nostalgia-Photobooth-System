@@ -372,14 +372,6 @@ export const KIOSK_SCREENS: KioskScreenDef[] = [
         kind: "widget",
         box: { x: 0.28, y: 0.84, w: 0.44, h: 0.07 },
       },
-      {
-        id: "backBtn",
-        label: "Back button",
-        kind: "button",
-        box: kioskActionButtonBox("left"),
-        buttonLabel: "Back",
-        buttonVariant: "ghost",
-      },
     ],
   },
   {
