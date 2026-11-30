@@ -1653,6 +1653,7 @@ function createdFromPhotoRel(rel) {
 }
 
 ipcMain.handle("list-saved-photos", async () => {
+  const started = Date.now();
   try {
     const photosDir = path.join(app.getPath("pictures"), "NostalgiaPhotobooth");
     if (!fs.existsSync(photosDir)) {
@@ -1685,7 +1686,18 @@ ipcMain.handle("list-saved-photos", async () => {
     };
     walk(photosDir, "");
 
-    return files.sort((a, b) => b.created - a.created);
+    const sorted = files.sort((a, b) => b.created - a.created);
+    const ms = Date.now() - started;
+    if (ms >= 3000) {
+      console.error(
+        `[Gallery] list-saved-photos lagged ${ms}ms (${sorted.length} files)`,
+      );
+    } else if (ms >= 1500) {
+      console.warn(
+        `[Gallery] list-saved-photos slow ${ms}ms (${sorted.length} files)`,
+      );
+    }
+    return sorted;
   } catch (error) {
     console.error("Error listing photos:", error);
     return [];
@@ -1716,6 +1728,7 @@ ipcMain.handle("read-photo", async (event, filePath) => {
 
 /** Small JPEG thumb for gallery grid — never ship full strip.png base64. */
 ipcMain.handle("read-photo-thumb", async (_event, filePath, maxDim = 480) => {
+  const started = Date.now();
   try {
     const dim = Math.max(64, Math.min(1200, Number(maxDim) || 480));
     const img = nativeImage.createFromPath(filePath);
@@ -1727,6 +1740,12 @@ ipcMain.handle("read-photo-thumb", async (_event, filePath, maxDim = 480) => {
     const h = Math.max(1, Math.round(height * scale));
     const resized = scale < 1 ? img.resize({ width: w, height: h, quality: "better" }) : img;
     const jpeg = resized.toJPEG(72);
+    const ms = Date.now() - started;
+    if (ms >= 2000) {
+      console.warn(
+        `[Gallery] read-photo-thumb lagged ${ms}ms: ${path.basename(String(filePath || ""))}`,
+      );
+    }
     return `data:image/jpeg;base64,${jpeg.toString("base64")}`;
   } catch (error) {
     console.error("Error reading photo thumb:", error);

@@ -39,7 +39,8 @@ const router = useRouter();
 const paymentStore = usePaymentStore();
 const photoboothStore = usePhotoboothStore();
 const dashboardStore = useDashboardStore();
-const { laidOut, boxStyle, textOf, textStyle } = useKioskScreen("payment");
+const { laidOut, boxStyle, textOf, textStyle, buttonLabel, buttonLook, buttonArt } =
+  useKioskScreen("payment");
 const { status, amountReceived, amountRequired, remaining, isPaid, currency, lastError } =
   storeToRefs(paymentStore);
 
@@ -234,6 +235,14 @@ function cancelInactivityWarning() {
   resetInactivityTimer();
 }
 
+function goBack() {
+  // Cancelling the sale clears any inserted credit.
+  resetInactivityTimer();
+  paymentStore.reset();
+  void window.electronAPI?.notifyPaymentSession?.({ phase: "reset" });
+  router.push("/templates");
+}
+
 onMounted(() => {
   resetInactivityTimer();
 
@@ -356,6 +365,21 @@ onUnmounted(() => {
         playsinline
       />
     </div>
+
+    <!-- Back — return to template select and cancel the sale. -->
+    <button
+      class="ghost-btn kiosk-action-btn back-btn"
+      :style="buttonLook('backBtn')"
+      @click="goBack"
+    >
+      <img
+        v-if="buttonArt('backBtn')"
+        :src="buttonArt('backBtn')"
+        alt=""
+        class="kiosk-btn-art"
+      />
+      <template v-else>{{ buttonLabel("backBtn", "Back") }}</template>
+    </button>
 
     <!-- Main Content -->
     <div class="bill-acceptor-content">
@@ -507,9 +531,17 @@ onUnmounted(() => {
 .kiosk-laid-out .pay-wordmark,
 .kiosk-laid-out .pay-instruction,
 .kiosk-laid-out .pay-frame,
-.kiosk-laid-out .payment-progress {
+.kiosk-laid-out .payment-progress,
+.kiosk-laid-out .back-btn {
   position: absolute;
   margin: 0;
+}
+
+.back-btn {
+  position: absolute;
+  bottom: 3rem;
+  left: 7rem;
+  z-index: 30;
 }
 
 .kiosk-laid-out .pay-instruction {

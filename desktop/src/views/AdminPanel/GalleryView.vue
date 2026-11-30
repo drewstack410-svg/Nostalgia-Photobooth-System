@@ -74,6 +74,9 @@ const savedPhotos = ref<GalleryPhoto[]>([]);
 const diskSessionPhotos = ref<GalleryPhoto[]>([]);
 const localPreviewByPath = ref<Record<string, string>>({});
 const isLoading = ref(false);
+/** Shown when hydrate / thumbs / listing stall or finish slowly. */
+const perfNotice = ref("");
+let perfNoticeClearTimer: ReturnType<typeof setTimeout> | null = null;
 const selectedPhoto = ref<GalleryPhoto | null>(null);
 /** Browse mode: open session dialog (photos listed inside). */
 const selectedSession = ref<GallerySessionCard | null>(null);
@@ -622,32 +625,38 @@ async function loadSavedPhotos() {
 
   isLoading.value = true;
   try {
-    const photos = await window.electronAPI.listSavedPhotos();
+    await timedGalleryOp("list saved photos", 3_000, 8_000, async () => {
+      const photos = await window.electronAPI!.listSavedPhotos();
 
-    // Metadata first — full parallel readPhoto of every file froze the booth.
-    savedPhotos.value = photos.map((photo) => {
-      const folder = sessionFolderOf(photo.path);
-      const sib = store.recentStrips.find(
-        (s) =>
-          !!s.shareableUrl &&
-          (s.path === photo.path || sessionFolderOf(s.path) === folder),
-      );
-      const key = normalizePath(photo.path);
-      return {
-        id: photo.path,
-        src: (key && localPreviewByPath.value[key]) || "",
-        name: looksLikeOriginalFile(photo.name)
-          ? photo.name.replace(/.*\//, "").replace(/-original/i, " (original)")
-          : photo.name,
-        timestamp: new Date(photo.created || Date.now()),
-        path: photo.path,
-        isLocal: false,
-        isOriginal: looksLikeOriginalFile(photo.name) || looksLikeOriginalFile(photo.path),
-        shareUrl: sib?.shareableUrl || "",
-      };
+      // Metadata first — full parallel readPhoto of every file froze the booth.
+      savedPhotos.value = photos.map((photo) => {
+        const folder = sessionFolderOf(photo.path);
+        const sib = store.recentStrips.find(
+          (s) =>
+            !!s.shareableUrl &&
+            (s.path === photo.path || sessionFolderOf(s.path) === folder),
+        );
+        const key = normalizePath(photo.path);
+        return {
+          id: photo.path,
+          src: (key && localPreviewByPath.value[key]) || "",
+          name: looksLikeOriginalFile(photo.name)
+            ? photo.name.replace(/.*\//, "").replace(/-original/i, " (original)")
+            : photo.name,
+          timestamp: new Date(photo.created || Date.now()),
+          path: photo.path,
+          isLocal: false,
+          isOriginal: looksLikeOriginalFile(photo.name) || looksLikeOriginalFile(photo.path),
+          shareUrl: sib?.shareableUrl || "",
+        };
+      });
+      return photos.length;
     });
   } catch (err) {
     console.error("Failed to load photos:", err);
+    reportGalleryPerf("error", "Gallery failed to load saved photos", {
+      error: String(err),
+    });
   } finally {
     isLoading.value = false;
   }
@@ -751,6 +760,57 @@ async function fetchThumbDataUrl(
   }
 }
 
+function reportGalleryPerf(
+  level: "warn" | "error",
+  message: string,
+  detail?: Record<string, unknown>,
+) {
+  const payload = { ...detail, at: new Date().toISOString() };
+  if (level === "error") console.error(`[Gallery] ${message}`, payload);
+  else console.warn(`[Gallery] ${message}`, payload);
+  perfNotice.value = message;
+  if (perfNoticeClearTimer) clearTimeout(perfNoticeClearTimer);
+  perfNoticeClearTimer = setTimeout(() => {
+    if (perfNotice.value === message) perfNotice.value = "";
+  }, 12_000);
+}
+
+/** Soft = hang banner while still waiting; hard = lag after finish. */
+async function timedGalleryOp<T>(
+  name: string,
+  softMs: number,
+  hardMs: number,
+  run: () => Promise<T>,
+): Promise<T> {
+  const started = performance.now();
+  const hangTimer = setTimeout(() => {
+    reportGalleryPerf(
+      "warn",
+      `Gallery hanging on ${name} — still waiting after ${Math.round(softMs / 1000)}s`,
+      { name, elapsedMs: softMs },
+    );
+  }, softMs);
+  try {
+    return await run();
+  } finally {
+    clearTimeout(hangTimer);
+    const ms = Math.round(performance.now() - started);
+    if (ms >= hardMs) {
+      reportGalleryPerf("error", `Gallery lagged on ${name} (${ms}ms)`, {
+        name,
+        elapsedMs: ms,
+      });
+    } else if (ms >= softMs) {
+      reportGalleryPerf("warn", `Gallery slow on ${name} (${ms}ms)`, {
+        name,
+        elapsedMs: ms,
+      });
+    } else {
+      console.debug(`[Gallery] ${name} ok in ${ms}ms`);
+    }
+  }
+}
+
 async function loadThumbForPath(filePath: string, maxDim = 480): Promise<string> {
   const key = normalizePath(filePath);
   if (!key) return "";
@@ -808,6 +868,15 @@ function enqueueThumbs(paths: string[]) {
 async function pumpThumbs() {
   if (thumbPumping) return;
   thumbPumping = true;
+  const started = performance.now();
+  const queuedAtStart = thumbQueue.length;
+  const hangTimer = setTimeout(() => {
+    reportGalleryPerf(
+      "warn",
+      `Gallery hanging on thumb decode — ${thumbQueue.length} still queued after 4s`,
+      { queuedAtStart, remaining: thumbQueue.length },
+    );
+  }, 4_000);
   try {
     const workers = Array.from({ length: 2 }, async () => {
       while (thumbQueue.length) {
@@ -815,12 +884,36 @@ async function pumpThumbs() {
         const key = normalizePath(path);
         thumbQueued.delete(key);
         if (!key || localPreviewByPath.value[key] || pendingFlush[key]) continue;
+        const thumbStarted = performance.now();
         const src = await fetchThumbDataUrl(path, 320);
+        const thumbMs = Math.round(performance.now() - thumbStarted);
+        if (thumbMs >= 2_000) {
+          reportGalleryPerf(
+            "warn",
+            `Gallery laggy thumb (${thumbMs}ms): ${fileNameOf(path)}`,
+            { path, elapsedMs: thumbMs },
+          );
+        }
         if (src) queuePreview(key, src);
       }
     });
     await Promise.all(workers);
   } finally {
+    clearTimeout(hangTimer);
+    const ms = Math.round(performance.now() - started);
+    if (ms >= 6_000) {
+      reportGalleryPerf(
+        "error",
+        `Gallery lagged loading thumbs (${ms}ms for ${queuedAtStart} files)`,
+        { elapsedMs: ms, queuedAtStart },
+      );
+    } else if (ms >= 4_000) {
+      reportGalleryPerf(
+        "warn",
+        `Gallery slow loading thumbs (${ms}ms for ${queuedAtStart} files)`,
+        { elapsedMs: ms, queuedAtStart },
+      );
+    }
     thumbPumping = false;
     if (thumbQueue.length) void pumpThumbs();
   }
@@ -832,7 +925,12 @@ async function hydrateSessionFromDisk() {
   if (!window.electronAPI) return;
   const gen = ++hydrateGeneration;
   try {
-    const listed = await window.electronAPI.listSavedPhotos();
+    const listed = await timedGalleryOp(
+      "hydrate gallery from disk",
+      3_000,
+      8_000,
+      () => window.electronAPI!.listSavedPhotos(),
+    );
     if (gen !== hydrateGeneration) return;
 
     const known = new Set(
@@ -882,9 +980,15 @@ async function hydrateSessionFromDisk() {
 
     // Paint the grid immediately. Thumbs load only for the visible page.
     diskSessionPhotos.value = extras;
+    if (listed.length >= 200) {
+      console.warn(
+        `[Gallery] Large library listed (${listed.length} files, ${extras.length} disk extras)`,
+      );
+    }
 
     // session.json in the background — one write, not one per folder.
     void (async () => {
+      const metaStarted = performance.now();
       const metaByFolder = new Map<
         string,
         { sessionId?: string; templateId?: string }
@@ -896,6 +1000,14 @@ async function hydrateSessionFromDisk() {
         const parent = sample.path.replace(/[/\\][^/\\]+$/, "");
         const meta = await readSessionMeta(parent);
         if (meta) metaByFolder.set(folder, meta);
+      }
+      const metaMs = Math.round(performance.now() - metaStarted);
+      if (metaMs >= 4_000) {
+        reportGalleryPerf(
+          "warn",
+          `Gallery slow reading session metadata (${metaMs}ms, ${foldersNeedingMeta.size} folders)`,
+          { elapsedMs: metaMs, folders: foldersNeedingMeta.size },
+        );
       }
       if (!metaByFolder.size || gen !== hydrateGeneration) return;
       diskSessionPhotos.value = diskSessionPhotos.value.map((p) => {
@@ -916,29 +1028,34 @@ async function hydrateSessionFromDisk() {
     })();
   } catch (err) {
     console.error("Failed to hydrate session photos from disk:", err);
+    reportGalleryPerf("error", "Gallery failed to hydrate from disk", {
+      error: String(err),
+    });
   }
 }
 
 async function ensureSessionPreviews(photos: GalleryPhoto[]) {
-  let loaded = false;
-  for (const photo of photos) {
-    if (photo.src || !photo.path) continue;
-    const src = await loadPreviewForPath(photo.path);
-    if (!src) continue;
-    loaded = true;
-    const disk = diskSessionPhotos.value.find((p) => p.id === photo.id);
-    if (disk) disk.src = src;
-  }
-  if (!loaded || !selectedSession.value) return;
-  // Refresh the open dialog with newly loaded thumbs (computed cards
-  // are plain objects — mutate + replace so Vue re-renders).
-  selectedSession.value = {
-    ...selectedSession.value,
-    photos: selectedSession.value.photos.map((p) => ({
-      ...p,
-      src: localPreviewByPath.value[normalizePath(p.path)] || p.src,
-    })),
-  };
+  await timedGalleryOp("session preview thumbs", 3_000, 6_000, async () => {
+    let loaded = false;
+    for (const photo of photos) {
+      if (photo.src || !photo.path) continue;
+      const src = await loadPreviewForPath(photo.path);
+      if (!src) continue;
+      loaded = true;
+      const disk = diskSessionPhotos.value.find((p) => p.id === photo.id);
+      if (disk) disk.src = src;
+    }
+    if (!loaded || !selectedSession.value) return;
+    // Refresh the open dialog with newly loaded thumbs (computed cards
+    // are plain objects — mutate + replace so Vue re-renders).
+    selectedSession.value = {
+      ...selectedSession.value,
+      photos: selectedSession.value.photos.map((p) => ({
+        ...p,
+        src: localPreviewByPath.value[normalizePath(p.path)] || p.src,
+      })),
+    };
+  });
 }
 
 function resolveShareUrl(photo: GalleryPhoto): string {
@@ -1802,6 +1919,7 @@ onMounted(() => {
 onUnmounted(() => {
   hydrateGeneration += 1;
   if (flushTimer) clearTimeout(flushTimer);
+  if (perfNoticeClearTimer) clearTimeout(perfNoticeClearTimer);
   thumbQueue.length = 0;
   gridObserver?.disconnect();
   gridObserver = null;
@@ -2148,6 +2266,13 @@ onUnmounted(() => {
       role="status"
     >
       {{ retryNotice }}
+    </p>
+    <p
+      v-if="perfNotice"
+      class="gallery-retry-notice gallery-perf-notice"
+      role="alert"
+    >
+      {{ perfNotice }}
     </p>
 
     <!-- Loading State (only while browsing the full catalog to add) -->
@@ -3021,6 +3146,14 @@ onUnmounted(() => {
   color: #8a2b2b;
   font-size: 0.95rem;
   font-weight: 600;
+}
+
+.gallery-perf-notice {
+  color: #7a4a12;
+  background: rgba(196, 140, 48, 0.12);
+  border: 1px solid rgba(196, 140, 48, 0.35);
+  border-radius: 8px;
+  padding: 0.55rem 0.75rem;
 }
 
 .gallery-retry-notice--modal {
