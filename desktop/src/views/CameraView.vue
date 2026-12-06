@@ -4,6 +4,7 @@ import { storeToRefs } from "pinia";
 import { useRouter } from "vue-router";
 import { usePhotoboothStore } from "@/stores/photobooth";
 import type { CameraFilter } from "@/stores/photobooth";
+import { filterMediaOverlays } from "@/stores/photobooth";
 import { usePaymentStore } from "@/stores/payment";
 import { loadLut } from "@/utils/lut";
 import type { ParsedLut } from "@/utils/lut";
@@ -14,13 +15,13 @@ import {
   SEPIA_MATRIX,
   buildAdjustmentTable,
   glowPreviewSvg,
-  grainPreviewOpacity,
+  grainPreviewStyle,
   saturationPreviewAmount,
   vignettePreviewStyle,
 } from "@/utils/filterPreview";
 import {
-  cropBarPercentForTemplate,
   highlightedViewRect,
+  shotFramingForTemplate,
 } from "@/utils/viewfinderCrop";
 import { onCanonLiveViewFrames, paintCanonEvfImages } from "@/utils/liveViewFrames";
 import TemplateLivePreview from "@/components/TemplateLivePreview.vue";
@@ -60,13 +61,25 @@ const effectiveFrameStyle = computed(() =>
 );
 
 // ── Live-preview crop bars ─────────────────────────────────────────
-// The faded bars mark how much of the camera's 3:2 capture gets
-// trimmed for the SELECTED template, so the guest poses inside what
-// actually prints. The cropped still is what prints; the full frame
-// is saved for the gallery download row.
-const cropBarPercent = computed(() =>
-  cropBarPercentForTemplate(store.sessionTemplate ?? store.selectedTemplate),
+// The faded bars mark the cell shape. Zoom, across, and down then move
+// the live picture inside that window — the same placement the strip
+// and the print use — and follow whichever shot is about to be taken.
+const shotFraming = computed(() =>
+  shotFramingForTemplate(
+    store.sessionTemplate ?? store.selectedTemplate,
+    store.capturedPhotos.length,
+  ),
 );
+const cropBarPercent = computed(() => shotFraming.value.cropBarPercent);
+const shotFrameStyle = computed(() => {
+  const f = shotFraming.value;
+  const cellW = Math.max(0.05, 1 - (2 * f.cropBarPercent) / 100);
+  return {
+    "--shot-x": `${f.offsetX * cellW}%`,
+    "--shot-y": `${f.offsetY}%`,
+    "--shot-zoom": String(f.zoom),
+  };
+});
 
 const videoRef = ref<HTMLVideoElement | null>(null);
 const videoBlurRef = ref<HTMLVideoElement | null>(null);
@@ -76,7 +89,7 @@ const stream = ref<MediaStream | null>(null);
 const isCountingDown = ref(false);
 const isCapturing = ref(false);
 const isReviewing = ref(false);
-/** True from Start until the multi-shot chain ends — hides Back, locks idle return. */
+/** True from Start until the multi-shot chain ends — locks idle return. */
 const sequenceActive = ref(false);
 const highlightRecording = ref(false);
 const countdownValue = ref(3);
@@ -283,57 +296,57 @@ const overlayStyle = computed(() => {
   } as Record<string, string>;
 });
 
-const selectedMediaRuntime = computed(() => {
-  const id = selectedFilter.value?.id;
-  if (!id) return null;
-  return store.overlayMediaRuntime[id] ?? null;
-});
-
-const mediaOverlayStyle = computed(() => {
-  const o = selectedFilter.value?.mediaOverlay;
-  if (!o || !selectedMediaRuntime.value || o.opacity <= 0) return null;
-  return {
-    mixBlendMode: o.blendMode,
-    opacity: String(o.opacity),
-  } as Record<string, string>;
+const selectedMediaLayers = computed(() => {
+  const filter = selectedFilter.value;
+  if (!filter) return [];
+  return filterMediaOverlays(filter).flatMap((layer) => {
+    const runtime = store.overlayMediaFor(filter.id, layer.id);
+    if (!runtime || layer.opacity <= 0) return [];
+    return [
+      {
+        id: layer.id,
+        url: runtime.url,
+        kind: runtime.type,
+        style: {
+          mixBlendMode: layer.blendMode,
+          opacity: String(layer.opacity),
+        } as Record<string, string>,
+      },
+    ];
+  });
 });
 
 const overlayLayersRef = ref<{
   mediaEl: HTMLImageElement | HTMLVideoElement | null;
+  mediaElements: () => (HTMLImageElement | HTMLVideoElement)[];
 } | null>(null);
 
-const overlayDecodeRef = ref<HTMLImageElement | HTMLVideoElement | null>(null);
-
-function lookMediaSource(): CanvasImageSource | null {
-  const decode = overlayDecodeRef.value;
-  if (decode instanceof HTMLVideoElement && decode.readyState >= 2) {
-    return decode;
-  }
-  if (
-    decode instanceof HTMLImageElement &&
-    decode.complete &&
-    decode.naturalWidth >= 2
-  ) {
-    return decode;
-  }
-  return overlayLayersRef.value?.mediaEl ?? null;
+function lookMediaLayers() {
+  const filter = selectedFilter.value;
+  if (!filter) return [];
+  const layers = filterMediaOverlays(filter).filter(
+    (layer) => layer.opacity > 0 && store.overlayMediaFor(filter.id, layer.id),
+  );
+  const els = overlayLayersRef.value?.mediaElements() ?? [];
+  const out: { source: CanvasImageSource; blendMode: string; opacity: number }[] = [];
+  layers.forEach((layer, i) => {
+    const el = els[i];
+    if (el instanceof HTMLVideoElement && el.readyState >= 2) {
+      out.push({ source: el, blendMode: layer.blendMode, opacity: layer.opacity });
+    } else if (
+      el instanceof HTMLImageElement &&
+      el.complete &&
+      el.naturalWidth >= 2
+    ) {
+      out.push({ source: el, blendMode: layer.blendMode, opacity: layer.opacity });
+    }
+  });
+  return out;
 }
 
-watch(selectedMediaRuntime, async () => {
-  await nextTick();
-  const el = overlayDecodeRef.value;
-  if (el instanceof HTMLVideoElement) {
-    el.muted = true;
-    el.loop = true;
-    await el.play().catch(() => {});
-  }
-});
-
-const grainOverlayStyle = computed(() => {
-  const opacity = grainPreviewOpacity(selectedAdjustments.value.grain);
-  if (opacity <= 0) return null;
-  return { opacity: String(opacity) };
-});
+const grainOverlayStyle = computed(() =>
+  grainPreviewStyle(selectedAdjustments.value.grain),
+);
 
 const vignetteOverlayStyle = computed(() =>
   vignettePreviewStyle(selectedAdjustments.value.vignette),
@@ -814,8 +827,9 @@ function cancelShoot() {
 }
 
 /**
- * Mid-shoot exit is Esc-only (physical or Windows OSK). No Back button
- * during the sequence — Esc aborts and returns to templates.
+ * Exit is Esc-only (physical or Windows OSK). There is no Back button
+ * on the live shooting screen. During the sequence, Esc aborts and
+ * returns to templates.
  */
 function escapeBackFromShoot() {
   if (showBackWarning.value) {
@@ -1264,16 +1278,8 @@ async function capturePhotoInner(hadLiveView: boolean) {
                   opacity: filter.overlay.opacity,
                 }
               : null,
-          media:
-            filter?.mediaOverlay &&
-            lookMediaSource() &&
-            filter.mediaOverlay.opacity > 0
-              ? {
-                  source: lookMediaSource()!,
-                  blendMode: filter.mediaOverlay.blendMode,
-                  opacity: filter.mediaOverlay.opacity,
-                }
-              : null,
+          media: null,
+          mediaLayers: lookMediaLayers(),
           adjustments: adj,
           lrSpatial: filter?.lrSpatial,
         });
@@ -1415,7 +1421,7 @@ function cancelInactivityWarning() {
   resetInactivityTimer();
 }
 
-// Back button — only before Start. Mid-shoot exit is Esc-only.
+// Esc leaves the shooting screen. There is no Back button here.
 function goBack() {
   if (isShootInProgress()) return;
   resetInactivityTimer();
@@ -1587,22 +1593,6 @@ onUnmounted(() => {
       </filter>
     </svg>
 
-    <!-- Back only before Start. Mid-shoot exit is Esc only. -->
-    <button
-      v-if="!sequenceActive && !isCountingDown && !isCapturing && !isReviewing"
-      class="ghost-btn kiosk-action-btn back-btn"
-      :style="buttonLook('backBtn')"
-      @click="goBack"
-    >
-      <img
-        v-if="buttonArt('backBtn')"
-        :src="buttonArt('backBtn')"
-        alt=""
-        class="kiosk-btn-art"
-      />
-      <template v-else>{{ buttonLabel("backBtn", "Back") }}</template>
-    </button>
-
     <!-- Left: live preview of the ACTUAL selected template — real paper
          aspect, real cell grid and frame artwork, filling in as each
          shot lands (same geometry the print composite uses). -->
@@ -1632,13 +1622,14 @@ onUnmounted(() => {
             'camera-frame--svg': effectiveFrameStyle === 'svg',
             'camera-frame--none': effectiveFrameStyle === 'none',
           }"
-          :style="
+          :style="[
+            shotFrameStyle,
             effectiveFrameStyle === 'color'
               ? { '--camera-frame-color': cameraFrameColor }
               : effectiveFrameStyle === 'svg' && cameraFrameSvgUrl
                 ? { '--camera-frame-bg-image': `url(${cameraFrameSvgUrl})` }
-                : {}
-          "
+                : {},
+          ]"
         >
         <!-- Blur style: full-size blurred layer (Canon live view).
              Tone/LUT lives on the feed pixels only so the PNG/MOV overlay
@@ -1744,9 +1735,7 @@ onUnmounted(() => {
               <FilterOverlayLayers
                 ref="overlayLayersRef"
                 :overlay-style="overlayStyle"
-                :media-url="selectedMediaRuntime?.url"
-                :media-kind="selectedMediaRuntime?.type"
-                :media-style="mediaOverlayStyle"
+                :medias="selectedMediaLayers"
                 :vignette-style="vignetteOverlayStyle"
                 :grain-style="grainOverlayStyle"
               />
@@ -1811,33 +1800,11 @@ onUnmounted(() => {
           <FilterOverlayLayers
             ref="overlayLayersRef"
             :overlay-style="overlayStyle"
-            :media-url="selectedMediaRuntime?.url"
-            :media-kind="selectedMediaRuntime?.type"
-            :media-style="mediaOverlayStyle"
+            :medias="selectedMediaLayers"
             :vignette-style="vignetteOverlayStyle"
             :grain-style="grainOverlayStyle"
           />
         </div>
-
-        <!-- Decodes the overlay file so capture/highlight can sample it
-             even if the visible layer has not painted yet. -->
-        <video
-          v-if="selectedMediaRuntime?.type === 'video'"
-          ref="overlayDecodeRef"
-          class="overlay-media-decode"
-          :src="selectedMediaRuntime.url"
-          autoplay
-          muted
-          loop
-          playsinline
-        />
-        <img
-          v-else-if="selectedMediaRuntime?.type === 'image'"
-          ref="overlayDecodeRef"
-          class="overlay-media-decode"
-          :src="selectedMediaRuntime.url"
-          alt=""
-        />
 
         <!-- Hidden canvas for capture -->
         <canvas ref="canvasRef" class="capture-canvas"></canvas>
@@ -2311,6 +2278,9 @@ onUnmounted(() => {
   height: 100%;
   object-fit: cover;
   display: block;
+  transform: translate(var(--shot-x, 0%), var(--shot-y, 0%))
+    scale(var(--shot-zoom, 1));
+  transform-origin: center center;
 }
 
 /* Mirror the live preview to match what gets baked into the capture
@@ -2318,7 +2288,8 @@ onUnmounted(() => {
    toggle visibly does nothing while the saved/printed/QR photo still
    flips, which is the exact mismatch this was fixed for. */
 .liveview-img.mirror {
-  transform: scaleX(-1);
+  transform: translate(var(--shot-x, 0%), var(--shot-y, 0%))
+    scale(var(--shot-zoom, 1)) scaleX(-1);
 }
 
 .liveview-source-hidden {
@@ -2327,8 +2298,21 @@ onUnmounted(() => {
 }
 
 /* Blur background layer keeps its extra bleed scale alongside the flip. */
+.camera-feed-blur .liveview-img {
+  transform: translate(var(--shot-x, 0%), var(--shot-y, 0%))
+    scale(calc(var(--shot-zoom, 1) * 1.08));
+}
+
 .camera-feed-blur .liveview-img.mirror {
-  transform: scale(1.08) scaleX(-1);
+  transform: translate(var(--shot-x, 0%), var(--shot-y, 0%))
+    scale(calc(var(--shot-zoom, 1) * 1.08)) scaleX(-1);
+}
+
+/* Filtered live canvas follows the same zoom and pan as the raw feed. */
+.camera-feed :deep(.live-lut-wrap) {
+  transform: translate(var(--shot-x, 0%), var(--shot-y, 0%))
+    scale(var(--shot-zoom, 1));
+  transform-origin: center center;
 }
 
 .liveview-placeholder {
@@ -2398,27 +2382,16 @@ onUnmounted(() => {
   );
 }
 
-/* Film-grain preview: a tiled fractal-noise texture, blended over the
- * live feed so what the guest sees roughly matches the grain baked
- * into the actual capture. Static (no animation) — a kiosk preview
- * doesn't need moving grain, and it keeps this cheap on modest hardware. */
+/* Unused stand-in. The live grain layer is .filter-stack-grain, painted
+ * from a 512px bitmap at 256px so display scaling cannot enlarge specks. */
 .film-grain-overlay {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  /* Bumped up from 0.22 — plain fractalNoise at low opacity read as
-   * basically invisible. feColorMatrix (saturate=0) desaturates the
-   * turbulence into true monochrome grain instead of colour static;
-   * the visible strength comes from THIS opacity + overlay blend, not
-   * from stretching the filter's own contrast (a fancier
-   * feComponentTransfer contrast curve rendered inconsistently
-   * outside real browser engines when spot-checked, so kept this to
-   * the standard, well-supported recipe). Tune visibility by moving
-   * this opacity value. */
-  opacity: 0.55;
   mix-blend-mode: overlay;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  background-size: 140px 140px;
+  background-size: 256px 256px;
+  background-repeat: repeat;
+  image-rendering: auto;
 }
 
 .capture-canvas {

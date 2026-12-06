@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { ref } from "vue";
+import { ref, watch } from "vue";
 
 interface Props {
   modelValue: string;
   inputType?: "text" | "password";
   placeholder?: string;
+  /** Open on the number row. Used for number fields. */
+  numeric?: boolean;
 }
 
 interface Emits {
@@ -15,6 +17,7 @@ interface Emits {
 const props = withDefaults(defineProps<Props>(), {
   inputType: "text",
   placeholder: "",
+  numeric: false,
 });
 
 const emit = defineEmits<Emits>();
@@ -30,7 +33,14 @@ const rows = [
 
 const numbers = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"];
 const symbols = ["!", "@", "#", "$", "%", "^", "&", "*", "(", ")"];
-const showNumbers = ref(false);
+const showNumbers = ref(props.numeric);
+
+watch(
+  () => props.numeric,
+  (on) => {
+    showNumbers.value = on;
+  },
+);
 
 /**
  * Handles key press
@@ -109,6 +119,7 @@ function getDisplayChar(key: string): string {
       <div v-if="showNumbers" class="keyboard-row">
         <button
           type="button"
+          tabindex="-1"
           v-for="num in numbers"
           :key="num"
           class="key"
@@ -121,6 +132,15 @@ function getDisplayChar(key: string): string {
         </button>
         <button
           type="button"
+          tabindex="-1"
+          class="key key-special"
+          @click="handleKeyPress('backspace')"
+        >
+          ⌫
+        </button>
+        <button
+          type="button"
+          tabindex="-1"
           class="key key-special"
           @click="showNumbers = false"
         >
@@ -137,6 +157,7 @@ function getDisplayChar(key: string): string {
         >
           <button
             type="button"
+          tabindex="-1"
             v-for="key in row"
             :key="key"
             class="key"
@@ -146,6 +167,7 @@ function getDisplayChar(key: string): string {
           </button>
           <button
             type="button"
+          tabindex="-1"
             v-if="rowIndex === 0"
             class="key key-special"
             @click="handleKeyPress('backspace')"
@@ -159,6 +181,7 @@ function getDisplayChar(key: string): string {
       <div class="keyboard-row">
         <button
           type="button"
+          tabindex="-1"
           class="key key-special key-wide"
           @click="handleKeyPress('caps')"
           :class="{ active: isCapsLock }"
@@ -167,6 +190,7 @@ function getDisplayChar(key: string): string {
         </button>
         <button
           type="button"
+          tabindex="-1"
           class="key key-special"
           @click="handleKeyPress('shift')"
           :class="{ active: isShift }"
@@ -174,7 +198,17 @@ function getDisplayChar(key: string): string {
           ⇧ Shift
         </button>
         <button
+          v-if="numeric"
           type="button"
+          tabindex="-1"
+          class="key key-special"
+          @click="handleKeyPress('.')"
+        >
+          .
+        </button>
+        <button
+          type="button"
+          tabindex="-1"
           class="key key-special key-space"
           @click="handleKeyPress('space')"
         >
@@ -182,6 +216,7 @@ function getDisplayChar(key: string): string {
         </button>
         <button
           type="button"
+          tabindex="-1"
           class="key key-special"
           @click="handleKeyPress('numbers')"
           :class="{ active: showNumbers }"
@@ -190,6 +225,7 @@ function getDisplayChar(key: string): string {
         </button>
         <button
           type="button"
+          tabindex="-1"
           class="key key-special key-enter"
           @click="handleKeyPress('enter')"
         >

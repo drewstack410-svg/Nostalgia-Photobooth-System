@@ -8,54 +8,85 @@
 import { nextTick, ref, watch } from "vue";
 import type { OverlayMediaKind } from "@/stores/photobooth";
 
+export type StackedMedia = {
+  id: string;
+  url: string;
+  kind: OverlayMediaKind;
+  style: Record<string, string>;
+};
+
 const props = defineProps<{
   overlayStyle?: Record<string, string> | null;
   mediaUrl?: string | null;
   mediaKind?: OverlayMediaKind | null;
   mediaStyle?: Record<string, string> | null;
+  /** Several overlays, painted bottom to top. Replaces the single media props. */
+  medias?: StackedMedia[] | null;
   vignetteStyle?: Record<string, string> | null;
   grainStyle?: Record<string, string> | null;
 }>();
 
+const rootEl = ref<HTMLElement | null>(null);
 const mediaEl = ref<HTMLImageElement | HTMLVideoElement | null>(null);
 
 function bindMediaEl(el: Element | null) {
   mediaEl.value = el as HTMLImageElement | HTMLVideoElement | null;
 }
 
-async function playOverlayVideo() {
-  await nextTick();
-  const el = mediaEl.value;
-  if (!(el instanceof HTMLVideoElement)) return;
-  el.muted = true;
-  el.defaultMuted = true;
-  el.loop = true;
-  el.playsInline = true;
-  el.setAttribute("playsinline", "");
-  el.setAttribute("webkit-playsinline", "");
-  try {
-    await el.play();
-  } catch {
-    const retry = () => {
-      el.play().catch(() => {});
-    };
-    el.addEventListener("canplay", retry, { once: true });
-    el.addEventListener("loadeddata", retry, { once: true });
-  }
+function mediaElements(): (HTMLImageElement | HTMLVideoElement)[] {
+  const root = rootEl.value;
+  if (!root) return mediaEl.value ? [mediaEl.value] : [];
+  return [
+    ...root.querySelectorAll<HTMLImageElement | HTMLVideoElement>(
+      "img.filter-stack-media, video.filter-stack-media",
+    ),
+  ];
 }
 
 watch(
-  () => [props.mediaUrl, props.mediaKind] as const,
+  () =>
+    [
+      props.mediaUrl,
+      props.mediaKind,
+      ...(props.medias ?? []).map((layer) => layer.url),
+    ] as const,
   () => {
     void playOverlayVideo();
   },
   { immediate: true },
 );
 
-defineExpose({ mediaEl });
+async function playOverlayVideo() {
+  await nextTick();
+  const videos = mediaElements().filter(
+    (el): el is HTMLVideoElement => el instanceof HTMLVideoElement,
+  );
+  const single =
+    mediaEl.value instanceof HTMLVideoElement ? [mediaEl.value] : [];
+  for (const el of videos.length ? videos : single) {
+    el.muted = true;
+    el.defaultMuted = true;
+    el.loop = true;
+    el.playsInline = true;
+    el.setAttribute("playsinline", "");
+    el.setAttribute("webkit-playsinline", "");
+    try {
+      await el.play();
+    } catch {
+      const retry = () => {
+        el.play().catch(() => {});
+      };
+      el.addEventListener("canplay", retry, { once: true });
+      el.addEventListener("loadeddata", retry, { once: true });
+    }
+  }
+}
+
+defineExpose({ mediaEl, mediaElements });
 </script>
 
 <template>
+  <div ref="rootEl" class="filter-stack-root">
   <div
     v-if="overlayStyle"
     class="filter-stack-color"
@@ -63,7 +94,7 @@ defineExpose({ mediaEl });
     aria-hidden="true"
   />
   <img
-    v-if="mediaUrl && mediaKind === 'image' && mediaStyle"
+    v-if="!medias?.length && mediaUrl && mediaKind === 'image' && mediaStyle"
     :ref="bindMediaEl"
     class="filter-stack-media"
     :src="mediaUrl"
@@ -72,7 +103,7 @@ defineExpose({ mediaEl });
     aria-hidden="true"
   />
   <video
-    v-else-if="mediaUrl && mediaKind === 'video' && mediaStyle"
+    v-else-if="!medias?.length && mediaUrl && mediaKind === 'video' && mediaStyle"
     :ref="bindMediaEl"
     class="filter-stack-media"
     :src="mediaUrl"
@@ -86,6 +117,30 @@ defineExpose({ mediaEl });
     @canplay="playOverlayVideo"
     aria-hidden="true"
   />
+  <template v-for="layer in medias" :key="layer.id">
+    <img
+      v-if="layer.kind === 'image'"
+      class="filter-stack-media"
+      :src="layer.url"
+      :style="layer.style"
+      alt=""
+      aria-hidden="true"
+    />
+    <video
+      v-else
+      class="filter-stack-media"
+      :src="layer.url"
+      :style="layer.style"
+      autoplay
+      muted
+      loop
+      playsinline
+      preload="auto"
+      @loadeddata="playOverlayVideo"
+      @canplay="playOverlayVideo"
+      aria-hidden="true"
+    />
+  </template>
   <div
     v-if="vignetteStyle"
     class="filter-stack-vignette"
@@ -98,9 +153,16 @@ defineExpose({ mediaEl });
     :style="grainStyle"
     aria-hidden="true"
   />
+  </div>
 </template>
 
 <style scoped>
+.filter-stack-root {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
 .filter-stack-color,
 .filter-stack-media,
 .filter-stack-vignette,
@@ -120,7 +182,11 @@ defineExpose({ mediaEl });
 
 .filter-stack-grain {
   mix-blend-mode: overlay;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='96' height='96'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='1.35' numOctaves='4' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
-  background-size: 96px 96px;
+  /* The bitmap is 512px and painted at 256px, so display scaling
+     shrinks it instead of enlarging each speck into a square.
+     The image itself is set from the grain style. */
+  background-size: 256px 256px;
+  background-repeat: repeat;
+  image-rendering: auto;
 }
 </style>

@@ -36,6 +36,8 @@ export type CaptureLook = {
   lut: ParsedLut | null;
   overlay: LookOverlay | null;
   media?: LookMedia | null;
+  /** Extra image/video layers, painted bottom to top after `media`. */
+  mediaLayers?: LookMedia[] | null;
   adjustments: FilterAdjustments | null;
   lrSpatial?: LrSpatialLook | null;
   /** Skip neighbourhood tools (texture/sharpen/NR/lens) — live preview. */
@@ -175,12 +177,17 @@ export function applyCaptureLook(
     ctx.restore();
   }
 
-  if (look.media && look.media.opacity > 0) {
+  const layers = [
+    ...(look.media && look.media.opacity > 0 ? [look.media] : []),
+    ...(look.mediaLayers ?? []),
+  ];
+  for (const layer of layers) {
+    if (!layer || layer.opacity <= 0) continue;
     drawLookMedia(
       ctx,
-      look.media.source,
-      look.media.blendMode || "normal",
-      look.media.opacity,
+      layer.source,
+      layer.blendMode || "normal",
+      layer.opacity,
     );
   }
 

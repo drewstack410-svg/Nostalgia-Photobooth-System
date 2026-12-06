@@ -36,6 +36,7 @@ import {
   type KioskScreenId,
 } from "@/utils/kioskLayout";
 import FontFamilyPicker from "@/components/FontFamilyPicker.vue";
+import { confirmDelete } from "@/composables/useConfirmDialog";
 import {
   FONT_FILE_ACCEPT,
   isFontFile,
@@ -200,7 +201,14 @@ function fitPreview() {
   applyScale(thumbScale, scaleToBox(asEl(thumbRef.value)));
 }
 
-function clearTitleBackground() {
+async function clearTitleBackground() {
+  const ok = await confirmDelete({
+    title: "Remove background?",
+    message:
+      "Remove this screen's background? The default background will be used instead.",
+    confirmLabel: "Remove",
+  });
+  if (!ok) return;
   if (kioskId.value) {
     store.clearKioskBackground(kioskId.value);
     store.setKioskBackgroundFill(kioskId.value, "theme");
@@ -288,7 +296,14 @@ async function onDropFiles(payload: { files: File[]; layer: string }) {
   await addAssetFile(file);
 }
 
-function resetLayout() {
+async function resetLayout() {
+  const ok = await confirmDelete({
+    title: "Reset this screen?",
+    message:
+      "Reset this screen to the default layout? Custom text, images, and positions on this screen will be removed.",
+    confirmLabel: "Reset",
+  });
+  if (!ok) return;
   checkpoint();
   if (kioskId.value) store.resetKioskLayout(kioskId.value);
   else store.resetWelcomeLayout();
@@ -357,7 +372,14 @@ async function onFontInput(event: Event) {
   applyFontFamily(cssFontFamilyForImported(font.family));
 }
 
-function removeImportedFont(id: string) {
+async function removeImportedFont(id: string) {
+  const font = store.importedFonts.find((item) => item.id === id);
+  const ok = await confirmDelete({
+    title: "Remove font?",
+    message: `Remove “${font?.family ?? "this font"}”? Text using it will fall back to a default font.`,
+    confirmLabel: "Remove",
+  });
+  if (!ok) return;
   checkpoint();
   store.removeImportedFont(id);
 }
@@ -458,8 +480,16 @@ function patchSelectedText(patch: Partial<WelcomeTextStyle>) {
   updateAssetText(selectedLayer.value, patch);
 }
 
-function deleteSelectedAsset() {
+async function deleteSelectedAsset() {
   if (!isAssetId(selectedLayer.value)) return;
+  const key = selectedLayer.value.slice("asset:".length);
+  const asset = activeAssets().find((item) => item.id === key);
+  const label = asset?.name || "this item";
+  const ok = await confirmDelete({
+    title: "Delete this item?",
+    message: `Remove “${label}” from the screen?`,
+  });
+  if (!ok) return;
   checkpoint();
   removeAsset(selectedLayer.value);
   selectedLayer.value = "background";
@@ -1097,7 +1127,13 @@ function onLogoChange(event: Event) {
   reader.readAsDataURL(file);
   input.value = "";
 }
-function clearLogo() {
+async function clearLogo() {
+  const ok = await confirmDelete({
+    title: "Remove logo?",
+    message: "Remove the custom logo? The default logo will be used instead.",
+    confirmLabel: "Remove",
+  });
+  if (!ok) return;
   checkpoint();
   store.clearCustomLogo();
 }
@@ -1116,7 +1152,13 @@ function onStartBtnChange(event: Event) {
   reader.readAsDataURL(file);
   input.value = "";
 }
-function clearStartButton() {
+async function clearStartButton() {
+  const ok = await confirmDelete({
+    title: "Remove start button?",
+    message: "Remove the custom start button image?",
+    confirmLabel: "Remove",
+  });
+  if (!ok) return;
   checkpoint();
   store.clearCustomStartButton();
 }
@@ -1143,7 +1185,14 @@ function patchStartButton(patch: Partial<WelcomeStartButtonStyle>) {
   }
   store.setStartButtonStyle(patch);
 }
-function resetStartButtonLook() {
+async function resetStartButtonLook() {
+  const ok = await confirmDelete({
+    title: "Reset start button?",
+    message:
+      "Reset the start button to its default look? Custom label, colors, and type will be removed.",
+    confirmLabel: "Reset",
+  });
+  if (!ok) return;
   checkpoint();
   store.resetStartButtonStyle();
 }
@@ -1170,7 +1219,13 @@ function onKioskBtnChange(event: Event) {
   input.value = "";
 }
 
-function clearKioskButtonImage() {
+async function clearKioskButtonImage() {
+  const ok = await confirmDelete({
+    title: "Remove button image?",
+    message: "Remove this button's image?",
+    confirmLabel: "Remove",
+  });
+  if (!ok) return;
   checkpoint();
   patchKioskButton({ imageSrc: undefined });
 }
@@ -1184,8 +1239,15 @@ function updateKioskBtnScale(e: Event) {
   );
 }
 
-function resetKioskButtonLook() {
+async function resetKioskButtonLook() {
   if (!kioskId.value) return;
+  const ok = await confirmDelete({
+    title: "Reset this button?",
+    message:
+      "Reset this button to its default look? Custom label, colors, and image will be removed.",
+    confirmLabel: "Reset",
+  });
+  if (!ok) return;
   checkpoint();
   store.resetKioskButton(kioskId.value, selectedLayer.value);
 }

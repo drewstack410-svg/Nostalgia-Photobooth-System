@@ -17,12 +17,21 @@ function lazyTab(loader: () => Promise<unknown>) {
   });
 }
 
-type AdminTab = "settings" | "dashboard" | "gallery" | "screens";
+type AdminTab = "settings" | "dashboard" | "gallery" | "screens" | "vouchers";
+
+const TAB_TITLES: Record<AdminTab, string> = {
+  dashboard: "Dashboard",
+  gallery: "Gallery",
+  vouchers: "Vouchers",
+  screens: "Screen Editor",
+  settings: "Settings",
+};
 
 const SettingsView = lazyTab(() => import("./SettingsView.vue"));
 const DashboardView = lazyTab(() => import("./DashboardView.vue"));
 const GalleryView = lazyTab(() => import("./GalleryView.vue"));
 const ScreenEditorView = lazyTab(() => import("./ScreenEditorView.vue"));
+const VouchersView = lazyTab(() => import("./VouchersView.vue"));
 
 const route = useRoute();
 const router = useRouter();
@@ -30,7 +39,13 @@ const dashboardStore = useDashboardStore();
 
 function tabFromQuery(raw: unknown): AdminTab {
   const t = String(raw || "");
-  if (t === "settings" || t === "dashboard" || t === "gallery" || t === "screens") {
+  if (
+    t === "settings" ||
+    t === "dashboard" ||
+    t === "gallery" ||
+    t === "screens" ||
+    t === "vouchers"
+  ) {
     return t;
   }
   return "dashboard";
@@ -107,6 +122,14 @@ onMounted(async () => {
         <button
           type="button"
           class="admin-sidebar__item"
+          :class="{ active: activeTab === 'vouchers' }"
+          @click="setTab('vouchers')"
+        >
+          Vouchers
+        </button>
+        <button
+          type="button"
+          class="admin-sidebar__item"
           :class="{ active: activeTab === 'screens' }"
           @click="setTab('screens')"
         >
@@ -129,23 +152,14 @@ onMounted(async () => {
     <main class="admin-main">
       <header class="admin-main__header">
         <h1 class="admin-main__title">
-          {{
-            activeTab === "dashboard"
-              ? "Dashboard"
-              : activeTab === "settings"
-                ? "Settings"
-                : activeTab === "screens"
-                  ? "Screen Editor"
-                  : activeTab === "gallery"
-                    ? "Gallery"
-                    : "Admin"
-          }}
+          {{ TAB_TITLES[activeTab] }}
         </h1>
       </header>
 
       <DashboardView v-if="activeTab === 'dashboard'" />
       <SettingsView v-else-if="activeTab === 'settings'" />
       <GalleryView v-else-if="activeTab === 'gallery'" />
+      <VouchersView v-else-if="activeTab === 'vouchers'" />
       <ScreenEditorView v-else-if="activeTab === 'screens'" />
     </main>
   </div>

@@ -5,6 +5,7 @@ import { storeToRefs } from "pinia";
 import { usePaymentStore } from "@/stores/payment";
 import { usePhotoboothStore } from "@/stores/photobooth";
 import { useDashboardStore } from "@/stores/dashboard";
+import { useVoucherStore, voucherLabel } from "@/stores/vouchers";
 import {
   createBillAcceptorAdapter,
   type BillAcceptorAdapter,
@@ -39,6 +40,7 @@ const router = useRouter();
 const paymentStore = usePaymentStore();
 const photoboothStore = usePhotoboothStore();
 const dashboardStore = useDashboardStore();
+const voucherStore = useVoucherStore();
 const { laidOut, boxStyle, textOf, textStyle, buttonLabel, buttonLook, buttonArt } =
   useKioskScreen("payment");
 const { status, amountReceived, amountRequired, remaining, isPaid, currency, lastError } =
@@ -81,10 +83,10 @@ function simulateBill(amount: number) {
   paymentStore.addCredit(amount);
 }
 
-// ── "U" operator bypass ──────────────────────────────────────────
-// Pressing U on this screen must always advance to shooting (trial /
-// operator skip). Do not rely only on isPaid + watch — if credit
-// already flipped paid but navigation failed, U must still proceed.
+// ── "U" cash payment ─────────────────────────────────────────────
+// Pressing U records this sitting as cash and advances to shooting.
+// Do not rely only on isPaid + watch — if credit already flipped
+// paid but navigation failed, U must still proceed.
 let lastUBypassAt = 0;
 let advancingPaid = false;
 
@@ -94,6 +96,8 @@ function goToCameraAfterPay() {
   // leave U looking "dead" after credit already applied).
   if (isUnmounted || advancingPaid) return;
   advancingPaid = true;
+  const applied = paymentStore.appliedVoucher;
+  if (applied) voucherStore.commitUse(applied.id);
   resetInactivityTimer();
   paymentStore.grantSessionAccess();
   paymentStore.consume();
@@ -103,7 +107,7 @@ function goToCameraAfterPay() {
   });
 }
 
-function skipPaymentBypass() {
+function takeCashPayment() {
   if (isUnmounted) return;
   const now = Date.now();
   if (now - lastUBypassAt < 400) return;
@@ -115,11 +119,13 @@ function skipPaymentBypass() {
       amountRequired.value,
       1,
     );
-    console.log("[Payment] 'U' bypass — crediting", credit);
+    console.log("[Payment] Cash payment — crediting", credit);
     paymentStore.addCredit(credit);
   } else {
-    console.log("[Payment] 'U' bypass — already paid, forcing camera");
+    console.log("[Payment] Cash payment — already paid, forcing camera");
   }
+  // After addCredit, so a fresh beginSession inside it cannot clear this.
+  paymentStore.markCashPayment();
   // Always grant + navigate (watch alone can miss if consume races isPaid).
   goToCameraAfterPay();
 }
@@ -138,12 +144,18 @@ function isUKeyEvent(e: KeyboardEvent) {
 
 function onBypassKey(e: KeyboardEvent) {
   if (!isUKeyEvent(e)) return;
-  // Payment screen has no guest text fields. Never ignore U just because
-  // a virtual keyboard focused an input / contenteditable elsewhere —
-  // that was swallowing OSK taps.
+  // A voucher code can contain U. Don't treat that as a cash payment.
+  const target = e.target;
+  if (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    (target instanceof HTMLElement && target.isContentEditable)
+  ) {
+    return;
+  }
   e.preventDefault();
   e.stopPropagation();
-  skipPaymentBypass();
+  takeCashPayment();
 }
 
 // Auto-advance once paid (real bill / QR / U credit).
@@ -235,6 +247,48 @@ function cancelInactivityWarning() {
   resetInactivityTimer();
 }
 
+const voucherCode = ref("");
+const voucherMessage = ref("");
+
+function publishDue(due: number) {
+  const templateId = photoboothStore.selectedTemplate?.id ?? null;
+  // A free sitting should not leave a payment intent open. A lower
+  // price replaces the intent so the QR matches what the guest owes.
+  if (due <= 0 || paymentStore.amountReceived >= due) {
+    void window.electronAPI?.notifyPaymentSession?.({ phase: "reset" });
+  } else {
+    void window.electronAPI?.notifyPaymentSession?.({
+      phase: "begin",
+      required: due,
+      templateId,
+    });
+  }
+  paymentStore.setDue(due);
+}
+
+function applyVoucherCode() {
+  const result = voucherStore.quote(voucherCode.value, paymentStore.listPrice);
+  if (!result.ok) {
+    voucherMessage.value = result.message;
+    return;
+  }
+  const label = voucherLabel(result.voucher, paymentStore.currency);
+  paymentStore.setAppliedVoucher({
+    id: result.voucher.id,
+    code: result.voucher.code,
+    label,
+  });
+  voucherCode.value = "";
+  voucherMessage.value = "";
+  publishDue(result.due);
+}
+
+function clearVoucher() {
+  paymentStore.setAppliedVoucher(null);
+  voucherMessage.value = "";
+  publishDue(paymentStore.listPrice);
+}
+
 function goBack() {
   // Cancelling the sale clears any inserted credit.
   resetInactivityTimer();
@@ -292,7 +346,7 @@ onMounted(() => {
   window.addEventListener("keydown", onBypassKey, true);
   window.addEventListener("keypress", onBypassKey, true);
   unsubscribeUHotkey =
-    window.electronAPI?.onUHotkey?.(skipPaymentBypass) ?? null;
+    window.electronAPI?.onUHotkey?.(takeCashPayment) ?? null;
   if (!window.electronAPI?.onUHotkey) {
     console.warn(
       "[Payment] onUHotkey missing — U relies on window keydown only",
@@ -405,6 +459,34 @@ onUnmounted(() => {
           or Scan the QR Code for Online Payment
         </template>
       </h1>
+
+      <form
+        v-if="!isPaid && status !== 'error'"
+        class="voucher-entry"
+        @submit.prevent="applyVoucherCode"
+      >
+        <template v-if="paymentStore.appliedVoucher">
+          <p class="voucher-applied">
+            {{ paymentStore.appliedVoucher.code }} · {{ paymentStore.appliedVoucher.label }}
+          </p>
+          <button type="button" class="voucher-apply" @click="clearVoucher">
+            Remove
+          </button>
+        </template>
+        <template v-else>
+          <input
+            v-model="voucherCode"
+            class="voucher-input"
+            type="text"
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="Voucher code"
+            aria-label="Voucher code"
+          />
+          <button type="submit" class="voucher-apply">Apply</button>
+        </template>
+        <p v-if="voucherMessage" class="voucher-message">{{ voucherMessage }}</p>
+      </form>
 
       <div
         class="pay-frame"
@@ -532,9 +614,17 @@ onUnmounted(() => {
 .kiosk-laid-out .pay-instruction,
 .kiosk-laid-out .pay-frame,
 .kiosk-laid-out .payment-progress,
+.kiosk-laid-out .voucher-entry,
 .kiosk-laid-out .back-btn {
   position: absolute;
   margin: 0;
+}
+
+.kiosk-laid-out .voucher-entry {
+  left: 50%;
+  top: 22%;
+  transform: translateX(-50%);
+  z-index: 40;
 }
 
 .back-btn {
@@ -602,6 +692,55 @@ onUnmounted(() => {
   line-height: 1.35;
   color: var(--color-brown-dark);
   margin: 0;
+}
+
+.voucher-entry {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  z-index: 40;
+}
+
+.voucher-input,
+.voucher-apply {
+  height: 44px;
+  border: 2px solid var(--color-brown-light);
+  border-radius: 8px;
+  font-family: var(--font-body);
+  font-size: 1rem;
+}
+
+.voucher-input {
+  width: 180px;
+  padding: 0 0.75rem;
+  background: white;
+  color: var(--color-brown-dark);
+  text-transform: uppercase;
+}
+
+.voucher-apply {
+  padding: 0 0.9rem;
+  background: var(--color-brown-dark);
+  color: var(--color-cream);
+  font-family: var(--font-display);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.voucher-applied,
+.voucher-message {
+  margin: 0;
+  font-family: var(--font-body);
+  color: var(--color-brown-dark);
+}
+
+.voucher-message {
+  flex-basis: 100%;
+  text-align: center;
+  color: #8b2e2e;
 }
 
 /* Wooden picture-frame (matches the thick, rounded QR frame in the

@@ -31,6 +31,16 @@ export type PaymentStatus =
   | "paid" // enough credit received — flow may proceed
   | "error"; // acceptor reported a fault
 
+/** How this sitting was paid. Cash is the operator U key. QR is the middleware. */
+export type SessionTender = "cash" | "qr";
+
+/** A voucher the guest has applied to the current sale. */
+export interface AppliedVoucher {
+  id: string;
+  code: string;
+  label: string;
+}
+
 // Default price (in whole currency units) for one photo session.
 // Override via VITE_SESSION_PRICE in .env; admins can later get a UI
 // for this. Kept as a number of whole units (e.g. PHP 100) — the
@@ -58,6 +68,16 @@ export const usePaymentStore = defineStore("payment", () => {
    * so guests cannot hash-navigate to /camera and skip the till.
    */
   const paidForSession = ref(false);
+  /**
+   * Tender for the sitting that just cleared payment. Survives consume()
+   * so the printed session can be filed as cash or QR. Cleared when the
+   * next sale starts or the guest leaves.
+   */
+  const sessionTender = ref<SessionTender | null>(null);
+  /** Price before any voucher. Used to recompute a discount. */
+  const listPrice = ref(0);
+  /** Voucher accepted for this sale. Cleared when the sale ends. */
+  const appliedVoucher = ref<AppliedVoucher | null>(null);
 
   /** True once enough money is in to cover the price. */
   const isPaid = computed(
@@ -88,10 +108,13 @@ export const usePaymentStore = defineStore("payment", () => {
         ? priceRequired
         : DEFAULT_SESSION_PRICE;
     amountRequired.value = Math.max(0, price);
+    listPrice.value = amountRequired.value;
+    appliedVoucher.value = null;
     amountReceived.value = 0;
     lastError.value = "";
     sessionStartedAt.value = new Date().toISOString();
     paidForSession.value = false;
+    sessionTender.value = null;
     // A zero price means "free mode" — instantly satisfied so the
     // operator can disable payment without ripping this screen out.
     status.value = amountRequired.value === 0 ? "paid" : "awaiting";
@@ -116,6 +139,24 @@ export const usePaymentStore = defineStore("payment", () => {
     } else if (status.value !== "error") {
       status.value = "awaiting";
     }
+  }
+
+  /** Change what this sale still costs, after a voucher. */
+  function setDue(amount: number) {
+    const next =
+      typeof amount === "number" && Number.isFinite(amount)
+        ? Math.max(0, amount)
+        : amountRequired.value;
+    amountRequired.value = next;
+    if (amountReceived.value >= amountRequired.value) {
+      status.value = "paid";
+    } else if (status.value !== "error") {
+      status.value = "awaiting";
+    }
+  }
+
+  function setAppliedVoucher(voucher: AppliedVoucher | null) {
+    appliedVoucher.value = voucher;
   }
 
   /** Acceptor fault (jam, validation failure, comms loss, …). */
@@ -145,6 +186,20 @@ export const usePaymentStore = defineStore("payment", () => {
     lastError.value = "";
     sessionStartedAt.value = null;
     paidForSession.value = false;
+    sessionTender.value = null;
+    appliedVoucher.value = null;
+  }
+
+  /** Operator took cash (the U key) instead of waiting on the middleware. */
+  function markCashPayment() {
+    if (sessionTender.value === "qr") return;
+    sessionTender.value = "cash";
+  }
+
+  /** Middleware reported a completed QR payment. */
+  function markQrPayment() {
+    if (sessionTender.value === "cash") return;
+    sessionTender.value = "qr";
   }
 
   /** Mark the next camera visit as authorized (free booth / after pay). */
@@ -154,6 +209,8 @@ export const usePaymentStore = defineStore("payment", () => {
 
   function clearSessionAccess() {
     paidForSession.value = false;
+    sessionTender.value = null;
+    appliedVoucher.value = null;
   }
 
   return {
@@ -165,6 +222,9 @@ export const usePaymentStore = defineStore("payment", () => {
     sessionStartedAt,
     currency,
     paidForSession,
+    sessionTender,
+    listPrice,
+    appliedVoucher,
     // derived
     isPaid,
     remaining,
@@ -177,5 +237,9 @@ export const usePaymentStore = defineStore("payment", () => {
     reset,
     grantSessionAccess,
     clearSessionAccess,
+    markCashPayment,
+    markQrPayment,
+    setDue,
+    setAppliedVoucher,
   };
 });

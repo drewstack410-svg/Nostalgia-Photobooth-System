@@ -6,9 +6,9 @@
 
 import {
   resolveTemplatePaper,
-  occupancyFill,
   type TemplateLayoutSpec,
 } from "./printLayout";
+import { cellCaptureIndex, templateShotCount } from "./photoLayoutFile";
 
 /** 3:2 — the photobooth capture / live-view box. */
 export const VIEW_ASPECT = 3 / 2;
@@ -79,17 +79,61 @@ export function cropDataUrlToHighlightedView(
   });
 }
 
-/** Percent cropped off each side of the 3:2 view for this template. */
-export function cropBarPercentForTemplate(
-  t: TemplateLayoutSpec | null | undefined,
-): number {
-  if (!t) return 16.6667;
+/** How the current shot is framed: cell shape, plus that slot's zoom and pan. */
+export interface ShotFraming {
+  /** Side-bar width, percent of the 3:2 view. Aspect only — zoom is separate. */
+  cropBarPercent: number;
+  zoom: number;
+  offsetX: number;
+  offsetY: number;
+}
+
+type FramingCell = {
+  w: number;
+  h: number;
+  shot?: number;
+  zoom?: number;
+  offsetX?: number;
+  offsetY?: number;
+};
+
+/**
+ * Framing for one capture. The side bars match that shot's cell shape.
+ * Zoom, across, and down are the same values the print composite applies
+ * inside the cell, so the guest poses in the picture that will print.
+ */
+export function shotFramingForTemplate(
+  t:
+    | (TemplateLayoutSpec & {
+        cellOffsetX?: number;
+        cellOffsetY?: number;
+        cells?: FramingCell[] | null;
+      })
+    | null
+    | undefined,
+  shotIndex = 0,
+): ShotFraming {
+  const neutral: ShotFraming = {
+    cropBarPercent: 16.6667,
+    zoom: 1,
+    offsetX: 0,
+    offsetY: 0,
+  };
+  if (!t) return neutral;
+
   const sheet = resolveTemplatePaper(t);
+  const cells = t.cells ?? [];
+  const shots = templateShotCount(t);
+  const shot = Math.max(0, shotIndex);
+  const cell =
+    cells.find((c, i) => cellCaptureIndex(c, i, shots) === shot % Math.max(1, shots)) ??
+    cells[shot];
+
   let cellW: number;
   let cellH: number;
-  if (t.cells?.[0]) {
-    cellW = t.cells[0].w * sheet.width;
-    cellH = t.cells[0].h * sheet.height;
+  if (cell && cell.w > 0 && cell.h > 0) {
+    cellW = cell.w * sheet.width;
+    cellH = cell.h * sheet.height;
   } else {
     const cols = Math.max(1, t.frameCols ?? 1);
     const rows = Math.max(1, t.frameRows ?? 1);
@@ -98,8 +142,28 @@ export function cropBarPercentForTemplate(
     cellW = (sheet.width - margin * 2 - gap * (cols - 1)) / cols;
     cellH = (sheet.height - margin * 2 - gap * (rows - 1)) / rows;
   }
-  if (cellW <= 0 || cellH <= 0) return 16.6667;
-  const { zoom } = occupancyFill(t, (t.cells?.length ?? 0) > 0);
-  const visibleW = Math.min(1, cellW / cellH / (PHOTO_ASPECT * zoom));
-  return Math.max(0, (1 - visibleW) / 2) * 100;
+  const ownZoom = cell?.zoom;
+  const zoom =
+    typeof ownZoom === "number" && ownZoom > 0
+      ? ownZoom
+      : Math.max(0.1, t.cellZoom ?? 1);
+  const offsetX =
+    typeof cell?.offsetX === "number" ? cell.offsetX : (t.cellOffsetX ?? 0);
+  const offsetY =
+    typeof cell?.offsetY === "number" ? cell.offsetY : (t.cellOffsetY ?? 0);
+
+  let cropBarPercent = neutral.cropBarPercent;
+  if (cellW > 0 && cellH > 0) {
+    const visibleW = Math.min(1, cellW / cellH / PHOTO_ASPECT);
+    cropBarPercent = Math.max(0, (1 - visibleW) / 2) * 100;
+  }
+  return { cropBarPercent, zoom, offsetX, offsetY };
+}
+
+/** Percent cropped off each side of the 3:2 view for this template. */
+export function cropBarPercentForTemplate(
+  t: TemplateLayoutSpec | null | undefined,
+  shotIndex = 0,
+): number {
+  return shotFramingForTemplate(t, shotIndex).cropBarPercent;
 }

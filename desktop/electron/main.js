@@ -1292,19 +1292,44 @@ function overlayMediaTypeFromExt(ext) {
   return ["mp4", "webm", "ogg", "ogv", "mov", "m4v"].includes(e) ? "video" : "image";
 }
 
-function overlayFilesForFilter(dir, filterId) {
-  const prefix = `${safeFilterOverlayId(filterId)}.`;
+function overlayNamesIn(dir) {
   if (!fs.existsSync(dir)) return [];
-  return fs.readdirSync(dir).filter((name) => name.startsWith(prefix));
+  return fs.readdirSync(dir);
 }
 
-ipcMain.handle("save-filter-overlay-media", async (_event, { filterId, bytes, mime, filename }) => {
+/** Legacy single file: `filterId.ext`, not `filterId__overlayId.ext`. */
+function legacyOverlayFiles(dir, filterId) {
+  const fid = safeFilterOverlayId(filterId);
+  return overlayNamesIn(dir).filter(
+    (name) => name.startsWith(`${fid}.`) && !name.startsWith(`${fid}__`),
+  );
+}
+
+function overlayFilesForId(dir, filterId, overlayId) {
+  const prefix = `${safeFilterOverlayId(filterId)}__${safeFilterOverlayId(overlayId)}.`;
+  return overlayNamesIn(dir).filter((name) => name.startsWith(prefix));
+}
+
+function allOverlayFilesForFilter(dir, filterId) {
+  const fid = safeFilterOverlayId(filterId);
+  return overlayNamesIn(dir).filter(
+    (name) => name.startsWith(`${fid}.`) || name.startsWith(`${fid}__`),
+  );
+}
+
+ipcMain.handle("save-filter-overlay-media", async (_event, { filterId, overlayId, bytes, mime, filename }) => {
   try {
     if (!filterId || !bytes) return { success: false, error: "Missing filterId or bytes" };
     const dir = filterOverlayMediaDir();
     if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-    for (const name of overlayFilesForFilter(dir, filterId)) {
-      fs.unlinkSync(path.join(dir, name));
+    const replace = overlayId
+      ? overlayFilesForId(dir, filterId, overlayId)
+      : allOverlayFilesForFilter(dir, filterId);
+    for (const name of replace) fs.unlinkSync(path.join(dir, name));
+    if (overlayId === "main") {
+      for (const name of legacyOverlayFiles(dir, filterId)) {
+        fs.unlinkSync(path.join(dir, name));
+      }
     }
     let ext = overlayExtFromMimeOrName(mime, filename);
     let buf = r2.toNodeBuffer(bytes);
@@ -1312,7 +1337,10 @@ ipcMain.handle("save-filter-overlay-media", async (_event, { filterId, bytes, mi
       buf = normalizeQuicktimeToMp4(buf);
       if (ext !== "webm") ext = "mp4";
     }
-    const filePath = path.join(dir, `${safeFilterOverlayId(filterId)}.${ext}`);
+    const base = overlayId
+      ? `${safeFilterOverlayId(filterId)}__${safeFilterOverlayId(overlayId)}`
+      : safeFilterOverlayId(filterId);
+    const filePath = path.join(dir, `${base}.${ext}`);
     fs.writeFileSync(filePath, buf);
     console.log(`[Main] Filter overlay media saved (${buf.length} bytes):`, filePath);
     return { success: true, path: filePath };
@@ -1322,12 +1350,13 @@ ipcMain.handle("save-filter-overlay-media", async (_event, { filterId, bytes, mi
   }
 });
 
-ipcMain.handle("get-filter-overlay-media", async (_event, { filterId }) => {
+ipcMain.handle("get-filter-overlay-media", async (_event, { filterId, overlayId }) => {
   const empty = { success: true, bytes: null, mime: null, mediaType: null, filename: null };
   try {
     if (!filterId) return empty;
     const dir = filterOverlayMediaDir();
-    const files = overlayFilesForFilter(dir, filterId);
+    let files = overlayId ? overlayFilesForId(dir, filterId, overlayId) : legacyOverlayFiles(dir, filterId);
+    if (overlayId === "main" && files.length === 0) files = legacyOverlayFiles(dir, filterId);
     if (files.length === 0) return empty;
     const filePath = path.join(dir, files[0]);
     const buffer = fs.readFileSync(filePath);
@@ -1348,13 +1377,17 @@ ipcMain.handle("get-filter-overlay-media", async (_event, { filterId }) => {
   }
 });
 
-ipcMain.handle("clear-filter-overlay-media", async (_event, { filterId }) => {
+ipcMain.handle("clear-filter-overlay-media", async (_event, { filterId, overlayId }) => {
   try {
     if (!filterId) return { success: true };
     const dir = filterOverlayMediaDir();
-    for (const name of overlayFilesForFilter(dir, filterId)) {
-      fs.unlinkSync(path.join(dir, name));
-    }
+    const files = overlayId
+      ? [
+          ...overlayFilesForId(dir, filterId, overlayId),
+          ...(overlayId === "main" ? legacyOverlayFiles(dir, filterId) : []),
+        ]
+      : allOverlayFilesForFilter(dir, filterId);
+    for (const name of files) fs.unlinkSync(path.join(dir, name));
     return { success: true };
   } catch (error) {
     console.error("[Main] Error clearing filter overlay media:", error);

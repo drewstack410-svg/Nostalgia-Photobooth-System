@@ -6,6 +6,7 @@
  */
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import type { CameraFilter } from "@/stores/photobooth";
+import { overlayPreviewLayers, readyOverlaySources } from "@/utils/mediaOverlayStack";
 import { usePhotoboothStore } from "@/stores/photobooth";
 import {
   openVideoStream,
@@ -25,7 +26,7 @@ import {
   SEPIA_MATRIX,
   buildAdjustmentTable,
   glowPreviewSvg,
-  grainPreviewOpacity,
+  grainPreviewStyle,
   saturationPreviewAmount,
   vignettePreviewStyle,
 } from "@/utils/filterPreview";
@@ -57,6 +58,7 @@ const countdownValue = ref(0);
 const freezeCountdown = ref(0);
 const overlayLayersRef = ref<{
   mediaEl: HTMLImageElement | HTMLVideoElement | null;
+  mediaElements: () => (HTMLImageElement | HTMLVideoElement)[];
 } | null>(null);
 const liveImgRef = ref<HTMLImageElement | null>(null);
 const lutCanvasRef = ref<{ pushFrame: (src: string) => void } | null>(null);
@@ -125,26 +127,13 @@ const overlayStyle = computed(() => {
   } as Record<string, string>;
 });
 
-const mediaRuntime = computed(() => {
-  const id = props.filter?.id;
-  if (!id) return null;
-  return store.overlayMediaRuntime[id] ?? null;
-});
+const mediaLayers = computed(() =>
+  overlayPreviewLayers(props.filter, (overlayId) =>
+    props.filter ? store.overlayMediaFor(props.filter.id, overlayId) : null,
+  ),
+);
 
-const mediaStyle = computed(() => {
-  const o = props.filter?.mediaOverlay;
-  if (!o || !mediaRuntime.value || o.opacity <= 0) return null;
-  return {
-    mixBlendMode: o.blendMode,
-    opacity: String(o.opacity),
-  } as Record<string, string>;
-});
-
-const grainStyle = computed(() => {
-  const opacity = grainPreviewOpacity(adj.value.grain);
-  if (opacity <= 0) return null;
-  return { opacity: String(opacity) };
-});
+const grainStyle = computed(() => grainPreviewStyle(adj.value.grain));
 
 const vignetteStyle = computed(() =>
   vignettePreviewStyle(adj.value.vignette),
@@ -310,13 +299,13 @@ function captureSource(): CanvasImageSource | null {
   return null;
 }
 
-function lookMediaSource(): CanvasImageSource | null {
-  const el = overlayLayersRef.value?.mediaEl;
-  if (el instanceof HTMLVideoElement && el.readyState >= 2) return el;
-  if (el instanceof HTMLImageElement && el.complete && el.naturalWidth >= 2) {
-    return el;
-  }
-  return null;
+function lookMediaLayers() {
+  return readyOverlaySources(
+    props.filter,
+    (overlayId) =>
+      props.filter ? store.overlayMediaFor(props.filter.id, overlayId) : null,
+    overlayLayersRef.value?.mediaElements() ?? [],
+  );
 }
 
 async function loadImage(src: string): Promise<HTMLImageElement> {
@@ -360,8 +349,6 @@ async function bakeTestStill(src: CanvasImageSource): Promise<string | null> {
   drawCoverMedia(ctx, src, w, h);
   ctx.setTransform(1, 0, 0, 1, 0, 0);
   const f = props.filter;
-  const media = f?.mediaOverlay;
-  const mediaEl = lookMediaSource();
   applyCaptureLook(ctx, {
     effectType: f?.effectType ?? "original",
     baseFilter: f?.baseFilter,
@@ -374,14 +361,8 @@ async function bakeTestStill(src: CanvasImageSource): Promise<string | null> {
             opacity: f.overlay.opacity,
           }
         : null,
-    media:
-      media && mediaEl && media.opacity > 0
-        ? {
-            source: mediaEl,
-            blendMode: media.blendMode,
-            opacity: media.opacity,
-          }
-        : null,
+    media: null,
+    mediaLayers: lookMediaLayers(),
     adjustments: f ? store.resolvedAdjustments(f) : null,
     lrSpatial: f?.lrSpatial,
   });
@@ -600,9 +581,7 @@ defineExpose({
       <FilterOverlayLayers
         ref="overlayLayersRef"
         :overlay-style="isReviewing ? null : overlayStyle"
-        :media-url="isReviewing ? null : mediaRuntime?.url"
-        :media-kind="mediaRuntime?.type"
-        :media-style="isReviewing ? null : mediaStyle"
+        :medias="isReviewing ? [] : mediaLayers"
         :vignette-style="isReviewing ? null : vignetteStyle"
         :grain-style="isReviewing ? null : grainStyle"
       />

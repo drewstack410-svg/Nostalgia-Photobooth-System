@@ -119,6 +119,143 @@ function goToNext() {
   currentIndex.value = (currentIndex.value + 1) % templates.value.length;
 }
 
+const carouselEl = ref<HTMLElement | null>(null);
+const dragX = ref(0);
+const dragging = ref(false);
+const settling = ref(false);
+let swipeStartX = 0;
+let swipeStartY = 0;
+let swipeAxis: "h" | "v" | null = null;
+let suppressClick = false;
+let settleToken = 0;
+let settleTimer = 0;
+let settleDir: -1 | 0 | 1 = 0;
+
+const SWIPE_START_PX = 10;
+const SWIPE_COMMIT_PX = 48;
+const SWIPE_MS = 340;
+
+const carouselDragStyle = computed(() => {
+  if (!dragX.value && !settling.value && !dragging.value) return undefined;
+  return { transform: `translate3d(${dragX.value}px, 0, 0)` };
+});
+
+function clearSettleTimer() {
+  if (!settleTimer) return;
+  window.clearTimeout(settleTimer);
+  settleTimer = 0;
+}
+
+function detachSwipeListeners() {
+  window.removeEventListener("pointermove", onCarouselPointerMove);
+  window.removeEventListener("pointerup", onCarouselPointerUp);
+  window.removeEventListener("pointercancel", onCarouselPointerCancel);
+}
+
+function finishSettle(token: number) {
+  if (token !== settleToken || isUnmounted) return;
+  const dir = settleDir;
+  settleToken += 1;
+  settleDir = 0;
+  clearSettleTimer();
+  settling.value = false;
+  dragX.value = 0;
+  if (dir < 0) goToNext();
+  else if (dir > 0) goToPrev();
+}
+
+function beginSettle(dir: -1 | 0 | 1, fromX: number) {
+  const width = carouselEl.value?.clientWidth ?? 0;
+  const distance = Math.max(180, Math.round(width * 0.36));
+  const token = ++settleToken;
+  settleDir = dir;
+  dragging.value = false;
+  if (dir !== 0 && Math.abs(fromX) >= distance) {
+    finishSettle(token);
+    return;
+  }
+  settling.value = true;
+  dragX.value = fromX;
+  const target = dir < 0 ? -distance : dir > 0 ? distance : 0;
+  // Let the finger position paint with the ease turned on, then glide
+  // the rest of the way. A skipped frame must still finish the slide.
+  window.setTimeout(() => {
+    if (token !== settleToken) return;
+    dragX.value = target;
+    clearSettleTimer();
+    settleTimer = window.setTimeout(() => finishSettle(token), SWIPE_MS + 50);
+  }, 32);
+}
+
+function onCarouselPointerDown(e: PointerEvent) {
+  if (!hasMultipleTemplates.value || e.button !== 0) return;
+  if (settling.value) {
+    settleToken += 1;
+    clearSettleTimer();
+    settling.value = false;
+    dragX.value = 0;
+    settleDir = 0;
+  }
+  swipeStartX = e.clientX;
+  swipeStartY = e.clientY;
+  swipeAxis = null;
+  dragging.value = true;
+  dragX.value = 0;
+  window.addEventListener("pointermove", onCarouselPointerMove);
+  window.addEventListener("pointerup", onCarouselPointerUp);
+  window.addEventListener("pointercancel", onCarouselPointerCancel);
+}
+
+function onCarouselPointerMove(e: PointerEvent) {
+  if (!dragging.value) return;
+  const dx = e.clientX - swipeStartX;
+  const dy = e.clientY - swipeStartY;
+  if (!swipeAxis) {
+    if (Math.abs(dx) < SWIPE_START_PX && Math.abs(dy) < SWIPE_START_PX) return;
+    swipeAxis = Math.abs(dx) >= Math.abs(dy) ? "h" : "v";
+  }
+  if (swipeAxis !== "h") return;
+  dragX.value = dx;
+}
+
+function onCarouselPointerUp(e: PointerEvent) {
+  if (!dragging.value) return;
+  detachSwipeListeners();
+  const dx = e.clientX - swipeStartX;
+  const swiped = swipeAxis === "h" && Math.abs(dx) >= SWIPE_COMMIT_PX;
+  swipeAxis = null;
+  dragging.value = false;
+  if (!swiped) {
+    if (dragX.value !== 0) beginSettle(0, dragX.value);
+    return;
+  }
+  suppressClick = true;
+  beginSettle(dx < 0 ? -1 : 1, dx);
+}
+
+function onCarouselPointerCancel() {
+  if (!dragging.value) return;
+  detachSwipeListeners();
+  const x = dragX.value;
+  swipeAxis = null;
+  dragging.value = false;
+  if (x !== 0) beginSettle(0, x);
+  else dragX.value = 0;
+}
+
+function onCarouselTransitionEnd(e: TransitionEvent) {
+  if (e.target !== carouselEl.value) return;
+  if (e.propertyName !== "transform" || !settling.value) return;
+  finishSettle(settleToken);
+}
+
+function onCarouselClickCapture(e: MouseEvent) {
+  if (!suppressClick) return;
+  suppressClick = false;
+  e.preventDefault();
+  e.stopPropagation();
+}
+
 function selectTemplate() {
   // Clear all timers before navigating
   resetInactivityTimer();
@@ -170,6 +307,9 @@ onMounted(() => {
 
 onUnmounted(() => {
   isUnmounted = true;
+  settleToken += 1;
+  clearSettleTimer();
+  detachSwipeListeners();
   // Clear all timers immediately
   if (inactivityTimer) {
     clearTimeout(inactivityTimer);
@@ -235,8 +375,18 @@ onUnmounted(() => {
 
       <div
         v-else
+        ref="carouselEl"
         class="template-carousel"
-        :class="{ 'single-template': !hasMultipleTemplates }"
+        :class="{
+          'single-template': !hasMultipleTemplates,
+          'template-carousel--dragging': dragging,
+          'template-carousel--settle': settling,
+        }"
+        :style="carouselDragStyle"
+        @pointerdown="onCarouselPointerDown"
+        @dragstart.prevent
+        @transitionend="onCarouselTransitionEnd"
+        @click.capture="onCarouselClickCapture"
       >
         <!-- Previous Template (Left) - Only show if multiple templates -->
         <div
@@ -421,6 +571,7 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: stretch;
   justify-content: center;
+  overflow: hidden;
 }
 
 .template-screen--empty .template-content {
@@ -518,6 +669,29 @@ onUnmounted(() => {
   width: 100%;
   height: 100%;
   min-height: 0;
+  touch-action: pan-y;
+  user-select: none;
+}
+
+.template-carousel--settle {
+  transition: transform 0.34s cubic-bezier(0.22, 0.82, 0.24, 1);
+}
+
+.template-carousel--dragging {
+  cursor: grabbing;
+  transition: none;
+}
+
+/* The picture sits on top of the row. Its image drag was swallowing the
+   swipe, and touch-action does not inherit, so the finger on the photo
+   never moved the carousel. Events fall through to the row instead. */
+.template-carousel :deep(.template-preview-root) {
+  pointer-events: none;
+}
+
+.template-carousel :deep(img) {
+  -webkit-user-drag: none;
+  user-select: none;
 }
 
 .template-carousel.single-template {
@@ -531,6 +705,7 @@ onUnmounted(() => {
   min-width: 0;
   min-height: 0;
   cursor: pointer;
+  touch-action: pan-y;
   transition: opacity 0.3s ease;
 }
 
@@ -571,6 +746,7 @@ onUnmounted(() => {
   margin-top: 0.75rem;
   text-align: center;
   flex-shrink: 0;
+  touch-action: pan-y;
 }
 
 .template-name-center {
@@ -581,6 +757,7 @@ onUnmounted(() => {
   margin-top: 0.85rem;
   text-align: center;
   flex-shrink: 0;
+  touch-action: pan-y;
 }
 
 /* Navigation Arrows */
@@ -595,8 +772,8 @@ onUnmounted(() => {
   background: transparent;
   color: var(--color-brown-light);
   cursor: pointer;
-  transition: all 0.2s ease;
-  touch-action: manipulation;
+  transition: color 0.2s ease;
+  touch-action: pan-y;
 }
 
 .nav-arrow:active {

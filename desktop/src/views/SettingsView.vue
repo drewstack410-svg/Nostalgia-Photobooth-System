@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { usePhotoboothStore } from '@/stores/photobooth'
+import { confirmDelete } from '@/composables/useConfirmDialog'
 
 const store = usePhotoboothStore()
 
@@ -20,24 +21,31 @@ function updateSetting<K extends keyof typeof store.settings>(key: K, value: typ
   store.updateSettings({ [key]: value })
 }
 
-function resetSettings() {
-  if (confirm('Reset all settings to defaults?')) {
-    store.updateSettings({
-      countdownSeconds: 3,
-      flashEffect: true,
-      autoSave: true,
-      photoFormat: 'png',
-      photoQuality: 0.95,
-      filterName: 'none',
-      mirrorMode: true
-    })
-  }
+async function resetSettings() {
+  const ok = await confirmDelete({
+    title: 'Reset settings?',
+    message: 'Reset all settings to their defaults?',
+    confirmLabel: 'Reset',
+  })
+  if (!ok) return
+  store.updateSettings({
+    countdownSeconds: 3,
+    flashEffect: true,
+    autoSave: true,
+    photoFormat: 'png',
+    photoQuality: 0.95,
+    filterName: 'none',
+    mirrorMode: true
+  })
 }
 
-function clearSession() {
-  if (confirm('Clear all session photos? This cannot be undone.')) {
-    store.clearSessionPhotos()
-  }
+async function clearSession() {
+  const ok = await confirmDelete({
+    title: 'Clear session photos?',
+    message: 'Clear all session photos? This cannot be undone.',
+  })
+  if (!ok) return
+  store.clearSessionPhotos()
 }
 </script>
 

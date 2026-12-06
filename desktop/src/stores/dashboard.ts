@@ -44,6 +44,15 @@ export interface ItemSaleRow {
   total: number;
 }
 
+/** Cash is the operator U key. QR is a middleware payment. */
+export type SaleTender = "cash" | "qr";
+
+/** Pieces of one template on one day, split by how the guest paid. */
+export interface TenderCount {
+  cash: number;
+  qr: number;
+}
+
 /** Custom sellable item (id, name, price). */
 export interface CustomItem {
   id: string;
@@ -56,6 +65,7 @@ export interface CustomItem {
 // -----------------------------------------------------------------------------
 
 const DASHBOARD_SALES_KEY = "nostalgia-dashboard-sales";
+const DASHBOARD_TENDER_KEY = "nostalgia-dashboard-sales-by-tender";
 const DASHBOARD_PRICES_KEY = "nostalgia-dashboard-prices";
 const DASHBOARD_REPRINT_KEY = "nostalgia-dashboard-reprint";
 const DASHBOARD_REPRINT_TOTALS_KEY = "nostalgia-dashboard-reprint-totals";
@@ -74,29 +84,19 @@ function dateKey(year: number, month: number, day: number): string {
   return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
 }
 
-/**
- * Sums values from a by-date map for the given period.
- * - If day/month/year all set: returns value for that single date.
- * - If only month/year: returns sum of all days in that month.
- * - Otherwise: returns sum over all dates.
- */
-function getValueForPeriod(
+/** Sums a by-date map for keys inside an inclusive YYYY-MM-DD range. */
+function sumInRange(
   byDate: Record<string, number>,
-  day: number | null,
-  month: number | null,
-  year: number | null,
+  from: string,
+  to: string,
 ): number {
-  if (day != null && month != null && year != null) {
-    return byDate[dateKey(year, month, day)] ?? 0;
+  let sum = 0;
+  for (const [k, v] of Object.entries(byDate)) {
+    if (from && k < from) continue;
+    if (to && k > to) continue;
+    sum += v;
   }
-  if (month != null && year != null) {
-    const prefix = `${year}-${String(month).padStart(2, "0")}-`;
-    return Object.entries(byDate).reduce(
-      (sum, [k, v]) => sum + (k.startsWith(prefix) ? v : 0),
-      0,
-    );
-  }
-  return Object.values(byDate).reduce((sum, n) => sum + n, 0);
+  return sum;
 }
 
 /**
@@ -126,6 +126,10 @@ export const useDashboardStore = defineStore("dashboard", () => {
   const salesByTemplateIdByMonth = ref<Record<string, Record<string, number>>>(
     {},
   );
+  /** template_id → { dateKey → cash and QR pieces }. Untagged older sales stay in the combined map only. */
+  const salesByTender = ref<
+    Record<string, Record<string, TenderCount>>
+  >({});
   /** template_id → price */
   const priceByTemplateId = ref<Record<string, number>>({});
   /** dateKey → reprint pieces_sold */
@@ -141,10 +145,20 @@ export const useDashboardStore = defineStore("dashboard", () => {
     {},
   );
 
-  /** Selected date filter (null = all). */
+  /** Selected date filter (null = all). Kept in step with the range end so row edits still land on one day. */
   const selectedDay = ref<number | null>(null);
   const selectedMonth = ref<number | null>(null);
   const selectedYear = ref<number | null>(null);
+  /** Inclusive YYYY-MM-DD bounds. Empty string means that side is open. */
+  const rangeFrom = ref("");
+  const rangeTo = ref("");
+  /** all shows every sitting. cash and qr show only sittings tagged with that tender. */
+  const tenderFilter = ref<"all" | SaleTender>("all");
+
+  function todayKey(): string {
+    const now = new Date();
+    return dateKey(now.getFullYear(), now.getMonth() + 1, now.getDate());
+  }
 
   const photobooth = usePhotoboothStore();
 
@@ -276,33 +290,61 @@ export const useDashboardStore = defineStore("dashboard", () => {
   // Computed: sales per template and item summary
   // -------------------------------------------------------------------------
 
-  /** Pieces sold for one template in the selected period (day, month, or all). */
-  function getPiecesForTemplate(
-    templateId: string,
-    day: number | null,
-    month: number | null,
-    year: number | null,
-  ): number {
+  function inSelectedRange(key: string): boolean {
+    if (rangeFrom.value && key < rangeFrom.value) return false;
+    if (rangeTo.value && key > rangeTo.value) return false;
+    return true;
+  }
+
+  /** Pieces sold for one template in the selected date range and tender. */
+  function getPiecesForTemplate(templateId: string): number {
+    const tender = tenderFilter.value;
+    if (tender === "cash" || tender === "qr") {
+      const byDate = salesByTender.value[templateId];
+      if (!byDate) return 0;
+      let sum = 0;
+      for (const [key, bucket] of Object.entries(byDate)) {
+        if (!inSelectedRange(key)) continue;
+        sum += bucket?.[tender] ?? 0;
+      }
+      return sum;
+    }
     const byDate = salesByTemplateIdByMonth.value[templateId];
     if (!byDate) return 0;
-    return getValueForPeriod(byDate, day, month, year);
+    return sumInRange(byDate, rangeFrom.value, rangeTo.value);
+  }
+
+  function tenderRevenue(tender: SaleTender): { pieces: number; total: number } {
+    const prices = priceByTemplateId.value;
+    let pieces = 0;
+    let total = 0;
+    for (const [templateId, byDate] of Object.entries(salesByTender.value)) {
+      let n = 0;
+      for (const [key, bucket] of Object.entries(byDate)) {
+        if (!inSelectedRange(key)) continue;
+        n += bucket?.[tender] ?? 0;
+      }
+      pieces += n;
+      total += n * (prices[templateId] ?? 0);
+    }
+    return { pieces, total };
   }
 
   /** Template rows for the selected period (loaded templates plus any ids that already have sales). */
   const salesPerTemplate = computed<TemplateSale[]>(() => {
     const templates = photobooth.templates;
     const prices = priceByTemplateId.value;
-    const day = selectedDay.value;
-    const month = selectedMonth.value;
-    const year = selectedYear.value;
     const byId = new Map(templates.map((t) => [t.id, t] as const));
     const ids = [
       ...templates.map((t) => t.id),
       ...Object.keys(salesByTemplateIdByMonth.value).filter((id) => !byId.has(id)),
+      ...Object.keys(salesByTender.value).filter(
+        (id) => !byId.has(id) && !(id in salesByTemplateIdByMonth.value),
+      ),
     ];
     return ids.map((id) => {
       const t = byId.get(id);
-      const pieces = getPiecesForTemplate(id, day, month, year);
+      const pieces = getPiecesForTemplate(id);
       const price = prices[id] ?? 0;
       return {
         templateId: id,
@@ -314,20 +356,9 @@ export const useDashboardStore = defineStore("dashboard", () => {
     });
   });
 
-  function getPiecesForItemByDate(
-    byDate: Record<string, number>,
-    day: number | null,
-    month: number | null,
-    year: number | null,
-  ): number {
-    return getValueForPeriod(byDate, day, month, year);
-  }
-
   /** Combined rows: Photo strip, Reprint, then one row per custom item (for selected period). */
   const itemSalesSummary = computed<ItemSaleRow[]>(() => {
-    const day = selectedDay.value;
-    const month = selectedMonth.value;
-    const year = selectedYear.value;
+    const photoOnly = tenderFilter.value !== "all";
     const photoPieces = salesPerTemplate.value.reduce(
       (sum, row) => sum + row.piecesSold,
       0,
@@ -336,18 +367,12 @@ export const useDashboardStore = defineStore("dashboard", () => {
       (sum, row) => sum + row.total,
       0,
     );
-    const reprintPieces = getPiecesForItemByDate(
-      reprintSalesByMonth.value,
-      day,
-      month,
-      year,
-    );
-    const reprintTotal = getPiecesForItemByDate(
-      reprintTotalByMonth.value,
-      day,
-      month,
-      year,
-    );
+    const reprintPieces = photoOnly
+      ? 0
+      : sumInRange(reprintSalesByMonth.value, rangeFrom.value, rangeTo.value);
+    const reprintTotal = photoOnly
+      ? 0
+      : sumInRange(reprintTotalByMonth.value, rangeFrom.value, rangeTo.value);
     const rows: ItemSaleRow[] = [
       {
         itemType: "photo_strip",
@@ -365,12 +390,13 @@ export const useDashboardStore = defineStore("dashboard", () => {
       },
     ];
     customItems.value.forEach((item) => {
-      const pieces = getPiecesForItemByDate(
-        customItemSalesByMonth.value[item.id] ?? {},
-        day,
-        month,
-        year,
-      );
+      const pieces = photoOnly
+        ? 0
+        : sumInRange(
+            customItemSalesByMonth.value[item.id] ?? {},
+            rangeFrom.value,
+            rangeTo.value,
+          );
       rows.push({
         itemType: "custom",
         itemId: item.id,
@@ -392,6 +418,11 @@ export const useDashboardStore = defineStore("dashboard", () => {
   const totalSales = computed(() =>
     itemSalesSummary.value.reduce((sum, row) => sum + row.total, 0),
   );
+
+  /** Cash photo sales inside the selected dates. Stays visible when the table is showing every tender. */
+  const cashSales = computed(() => tenderRevenue("cash"));
+  /** QR photo sales inside the selected dates. */
+  const qrSales = computed(() => tenderRevenue("qr"));
 
   // -------------------------------------------------------------------------
   // Mutations: template sales and prices
@@ -449,7 +480,11 @@ export const useDashboardStore = defineStore("dashboard", () => {
   const recordedSessionSales = new Set<string>();
 
   /** Increments pieces sold for the template for today. Persists and schedules PB save. */
-  function recordSale(templateId: string, quantity = 1) {
+  function recordSale(
+    templateId: string,
+    quantity = 1,
+    tender?: SaleTender | null,
+  ) {
     const qty = Math.max(1, Math.floor(quantity) || 1);
     const now = new Date();
     const key = dateKey(now.getFullYear(), now.getMonth() + 1, now.getDate());
@@ -460,6 +495,18 @@ export const useDashboardStore = defineStore("dashboard", () => {
       [key]: (next[templateId][key] ?? 0) + qty,
     };
     salesByTemplateIdByMonth.value = next;
+    if (tender === "cash" || tender === "qr") {
+      const byTemplate = { ...salesByTender.value };
+      const byDate = { ...(byTemplate[templateId] ?? {}) };
+      const prev = byDate[key] ?? { cash: 0, qr: 0 };
+      byDate[key] = {
+        cash: prev.cash + (tender === "cash" ? qty : 0),
+        qr: prev.qr + (tender === "qr" ? qty : 0),
+      };
+      byTemplate[templateId] = byDate;
+      salesByTender.value = byTemplate;
+      persistTenderSales();
+    }
     persistSales();
   }
 
@@ -468,10 +515,11 @@ export const useDashboardStore = defineStore("dashboard", () => {
     sessionId: string,
     templateId: string,
     quantity = 1,
+    tender?: SaleTender | null,
   ) {
     if (!sessionId || !templateId || recordedSessionSales.has(sessionId)) return;
     recordedSessionSales.add(sessionId);
-    recordSale(templateId, quantity);
+    recordSale(templateId, quantity, tender);
   }
 
   /**
@@ -677,6 +725,41 @@ export const useDashboardStore = defineStore("dashboard", () => {
     }
   }
 
+  function loadTenderSales() {
+    try {
+      const raw = localStorage.getItem(DASHBOARD_TENDER_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Record<
+        string,
+        Record<string, TenderCount>
+      >;
+      if (!parsed || typeof parsed !== "object") return;
+      const next: Record<string, Record<string, TenderCount>> = {};
+      for (const [id, byDate] of Object.entries(parsed)) {
+        if (!byDate || typeof byDate !== "object") continue;
+        const dates: Record<string, TenderCount> = {};
+        for (const [key, bucket] of Object.entries(byDate)) {
+          if (!bucket || typeof bucket !== "object") continue;
+          dates[key] = {
+            cash: Math.max(0, Number(bucket.cash) || 0),
+            qr: Math.max(0, Number(bucket.qr) || 0),
+          };
+        }
+        next[id] = dates;
+      }
+      salesByTender.value = next;
+    } catch (e) {
+      console.error("Failed to load dashboard tender sales:", e);
+    }
+  }
+
+  function persistTenderSales() {
+    localStorage.setItem(
+      DASHBOARD_TENDER_KEY,
+      JSON.stringify(salesByTender.value),
+    );
+  }
+
   /** Saves template sales to localStorage and schedules PB sync. */
   function persistSales() {
     localStorage.setItem(
@@ -832,6 +915,30 @@ export const useDashboardStore = defineStore("dashboard", () => {
     flushSaveToPb().catch(() => {});
   }
 
+  /** Inclusive date range for the sales summary. Empty string leaves that side open. */
+  function setDateRange(from: string, to: string) {
+    let start = from || "";
+    let end = to || "";
+    if (start && end && start > end) {
+      const swap = start;
+      start = end;
+      end = swap;
+    }
+    rangeFrom.value = start;
+    rangeTo.value = end;
+    const anchor = end || start;
+    if (anchor && /^\d{4}-\d{2}-\d{2}$/.test(anchor)) {
+      const [y, m, d] = anchor.split("-").map(Number);
+      selectedYear.value = y ?? null;
+      selectedMonth.value = m ?? null;
+      selectedDay.value = d ?? null;
+    }
+  }
+
+  function setTenderFilter(tender: "all" | SaleTender) {
+    tenderFilter.value = tender;
+  }
+
   /** Sets the selected period filter (month/year and optionally day). Used by dashboard UI. */
   function setMonthYear(
     month: number | null,
@@ -846,6 +953,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
   /** Clears all dashboard data in memory and localStorage, then deletes all records for this kiosk in PocketBase. */
   async function resetDashboard(): Promise<void> {
     salesByTemplateIdByMonth.value = {};
+    salesByTender.value = {};
     priceByTemplateId.value = {};
     reprintSalesByMonth.value = {};
     reprintTotalByMonth.value = {};
@@ -853,6 +961,7 @@ export const useDashboardStore = defineStore("dashboard", () => {
     customItems.value = [];
     customItemSalesByMonth.value = {};
     persistSales();
+    persistTenderSales();
     persistPrices();
     persistReprint();
     persistReprintTotals();
@@ -883,7 +992,9 @@ export const useDashboardStore = defineStore("dashboard", () => {
 
   // Load from localStorage on store creation (PB load is done by app when logged in).
   loadSales();
+  loadTenderSales();
   loadPrices();
+  setDateRange(todayKey(), todayKey());
   loadReprint();
   loadReprintTotals();
   loadReprintPrice();
@@ -894,6 +1005,11 @@ export const useDashboardStore = defineStore("dashboard", () => {
     selectedDay,
     selectedMonth,
     selectedYear,
+    rangeFrom,
+    rangeTo,
+    tenderFilter,
+    cashSales,
+    qrSales,
     salesByTemplateIdByMonth,
     priceByTemplateId,
     reprintSalesByMonth,
@@ -920,6 +1036,8 @@ export const useDashboardStore = defineStore("dashboard", () => {
     setCustomItemPrice,
     setCustomItemPieces,
     setMonthYear,
+    setDateRange,
+    setTenderFilter,
     loadSales,
     loadPrices,
     initFromPocketBase,

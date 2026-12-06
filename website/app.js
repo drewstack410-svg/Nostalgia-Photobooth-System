@@ -244,12 +244,15 @@
     });
   }
 
-  if (highlightUrls.length || fullHighlightUrls.length) {
+  if (
+    individualToggle &&
+    (highlightUrls.length || fullHighlightUrls.length)
+  ) {
     individualToggle.innerHTML =
       '<span aria-hidden="true">✂</span> save photos & videos';
   }
   let individualPanelBuilt = false;
-  individualToggle.addEventListener("click", () => {
+  if (individualToggle && individualPanel) individualToggle.addEventListener("click", () => {
     const willShow = individualPanel.hidden;
     individualPanel.hidden = !willShow;
     individualToggle.classList.toggle("open", willShow);
@@ -769,7 +772,7 @@
   }
 
   function updateSaveLabel(view) {
-    saveBtnLabel.textContent = "Save to Camera Roll";
+    saveBtnLabel.textContent = "Save all to Camera Roll";
     // Sharing a freshly-composited Grid/GIF would need the same async
     // build as saving it; keeping the share icon scoped to the
     // single-file Template view keeps this simple and fast.
@@ -1451,7 +1454,7 @@
       await saveFiles(files);
     } catch (err) {
       alert(
-        "Couldn't save that — check your connection and try again, or use “save photos & videos” below.",
+        "Couldn't save that — check your connection and try again.",
       );
     } finally {
       if (!pendingIosSaveFiles) setSaveBusy(false);
@@ -1507,7 +1510,7 @@
     saveBtn.disabled = busy;
     saveBtnLabel.textContent = busy
       ? message || "Preparing…"
-      : "Save to Camera Roll";
+      : "Save all to Camera Roll";
   }
 
   // Save a hosted asset by URL — Template / individual captures.

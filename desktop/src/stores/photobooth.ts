@@ -139,6 +139,20 @@ export interface TemplateCell {
    * template. When omitted, compositing uses `index % photoCount`.
    */
   shot?: number;
+  /**
+   * Zoom of the photo inside this slot only. 1 fills the window the
+   * same way as the template-wide `cellZoom`. Omitted slots inherit
+   * that template zoom, so one photo can be tightened without
+   * cropping the others.
+   */
+  zoom?: number;
+  /**
+   * Nudge of the photo inside this slot only, as a percentage of the
+   * window (-50..50). Omitted slots inherit the template-wide
+   * `cellOffsetX` / `cellOffsetY`.
+   */
+  offsetX?: number;
+  offsetY?: number;
 }
 
 export interface Template {
@@ -225,6 +239,12 @@ export interface Template {
    */
   cellGap?: number;
   frameImageUrl?: string;
+  /**
+   * Extra PNG / JPEG / MP4 / MOV layers drawn over the finished sheet,
+   * above the frame. Separate from `frameImageUrl`, which still drives
+   * the photo windows.
+   */
+  mediaOverlays?: FilterMediaOverlay[];
   isActive?: boolean;
   thumbnailDefaultUrl?: string;
   thumbnailActiveUrl?: string;
@@ -416,11 +436,35 @@ export type OverlayMediaKind = "image" | "video";
  * object) — only the layer settings and a filename for the UI live here.
  */
 export interface FilterMediaOverlay {
+  /** Stable id so each file can be edited or removed on its own. */
+  id: string;
   blendMode: BlendMode;
   /** 0..1, matching Photoshop's Opacity field. */
   opacity: number;
   mediaType: OverlayMediaKind;
   mediaName: string;
+  /**
+   * Inline image for a layout overlay. Filter files stay on disk and
+   * leave this empty. Videos stay on disk too.
+   */
+  src?: string;
+}
+
+/** Layers on a filter, including a saved file from before overlays were a list. */
+export function filterMediaOverlays(
+  filter: { mediaOverlays?: FilterMediaOverlay[]; mediaOverlay?: FilterMediaOverlay } | null | undefined,
+): FilterMediaOverlay[] {
+  if (!filter) return [];
+  if (filter.mediaOverlays?.length) return filter.mediaOverlays;
+  if (filter.mediaOverlay) {
+    return [
+      {
+        ...filter.mediaOverlay,
+        id: filter.mediaOverlay.id || "main",
+      },
+    ];
+  }
+  return [];
 }
 
 export interface CameraFilter {
@@ -430,7 +474,12 @@ export interface CameraFilter {
   isActive: boolean;
   /** Optional colour wash composited over the result. */
   overlay?: FilterOverlay;
-  /** Optional image/video layer composited over the result. */
+  /** Image/video layers composited over the result, bottom to top. */
+  mediaOverlays?: FilterMediaOverlay[];
+  /**
+   * Older saves stored a single layer here. Read via `filterMediaOverlays`
+   * and rewritten into `mediaOverlays` the next time filters are saved.
+   */
   mediaOverlay?: FilterMediaOverlay;
   /** LUT data for .cube filters (when effectType === "cube") */
   cubeData?: string;
@@ -588,13 +637,32 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   // separately here and merged in via `templates` below.
   type BuiltinOverrideMap = Record<
     string,
-    {
-      isActive?: boolean;
-      cells?: TemplateCell[];
-      name?: string;
-      photoCount?: number;
-      printerSlot?: TemplatePrinterSlot;
-    }
+    Partial<
+      Pick<
+        Template,
+        | "isActive"
+        | "cells"
+        | "name"
+        | "photoCount"
+        | "printerSlot"
+        | "layout"
+        | "paperSize"
+        | "paperWidthIn"
+        | "paperHeightIn"
+        | "frameImageUrl"
+        | "mediaOverlays"
+        | "frameRows"
+        | "frameCols"
+        | "cellMargin"
+        | "cellGap"
+        | "cellZoom"
+        | "cellOffsetX"
+        | "cellOffsetY"
+        | "fitMode"
+        | "thumbnailDefaultUrl"
+        | "thumbnailActiveUrl"
+      >
+    >
   >;
   const builtinTemplateOverrides = ref<BuiltinOverrideMap>({});
 
@@ -1919,7 +1987,8 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
               merged.grainEnabled = saved.grainEnabled;
             }
             if (saved.overlay) merged.overlay = saved.overlay;
-            if (saved.mediaOverlay) merged.mediaOverlay = saved.mediaOverlay;
+            const savedLayers = filterMediaOverlays(saved);
+            if (savedLayers.length) merged.mediaOverlays = savedLayers;
             if (saved.adjustments) merged.adjustments = clampAdjustments(saved.adjustments);
             return merged;
           });
@@ -1927,7 +1996,13 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
             .filter((f) => !isDefaultFilter(f.id))
             .map((f) => {
               const spatial = parseLrSpatial(f.lrSpatial);
-              return spatial ? { ...f, lrSpatial: spatial } : { ...f, lrSpatial: undefined };
+              const layers = filterMediaOverlays(f);
+              const next: CameraFilter = spatial
+                ? { ...f, lrSpatial: spatial }
+                : { ...f, lrSpatial: undefined };
+              if (layers.length) next.mediaOverlays = layers;
+              delete next.mediaOverlay;
+              return next;
             });
           filters.value = [...mergedDefaults, ...custom];
         } catch {
@@ -2665,32 +2740,51 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   const overlayMediaRuntime = ref<Record<string, OverlayMediaRuntime>>({});
   const overlayMediaObjectUrls = new Map<string, string>();
 
-  function overlayMediaFor(filterId: string): OverlayMediaRuntime | null {
-    return overlayMediaRuntime.value[filterId] ?? null;
+  function overlayRuntimeKey(filterId: string, overlayId: string): string {
+    return `${filterId}::${overlayId}`;
+  }
+
+  function overlayMediaFor(
+    filterId: string,
+    overlayId = "main",
+  ): OverlayMediaRuntime | null {
+    return (
+      overlayMediaRuntime.value[overlayRuntimeKey(filterId, overlayId)] ??
+      (overlayId === "main" ? overlayMediaRuntime.value[filterId] ?? null : null)
+    );
   }
 
   function setOverlayMediaRuntime(
     filterId: string,
+    overlayId: string,
     type: OverlayMediaKind,
     blob: Blob,
   ) {
-    const prev = overlayMediaObjectUrls.get(filterId);
+    const key = overlayRuntimeKey(filterId, overlayId);
+    const prev = overlayMediaObjectUrls.get(key);
     if (prev) URL.revokeObjectURL(prev);
     const url = URL.createObjectURL(blob);
-    overlayMediaObjectUrls.set(filterId, url);
+    overlayMediaObjectUrls.set(key, url);
     overlayMediaRuntime.value = {
       ...overlayMediaRuntime.value,
-      [filterId]: { url, type },
+      [key]: { url, type },
     };
   }
 
-  function dropOverlayMediaRuntime(filterId: string) {
-    const prev = overlayMediaObjectUrls.get(filterId);
-    if (prev) URL.revokeObjectURL(prev);
-    overlayMediaObjectUrls.delete(filterId);
-    if (!(filterId in overlayMediaRuntime.value)) return;
+  function dropOverlayMediaRuntime(filterId: string, overlayId?: string) {
+    const keys = overlayId
+      ? [overlayRuntimeKey(filterId, overlayId)]
+      : [...overlayMediaObjectUrls.keys()].filter(
+          (key) => key === filterId || key.startsWith(`${filterId}::`),
+        );
+    if (!keys.length) return;
     const next = { ...overlayMediaRuntime.value };
-    delete next[filterId];
+    for (const key of keys) {
+      const prev = overlayMediaObjectUrls.get(key);
+      if (prev) URL.revokeObjectURL(prev);
+      overlayMediaObjectUrls.delete(key);
+      delete next[key];
+    }
     overlayMediaRuntime.value = next;
   }
 
@@ -2698,11 +2792,16 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     return Math.max(0, Math.min(1, value));
   }
 
+  function newOverlayId(): string {
+    return `ovl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
   function sanitizeMediaOverlay(
     raw: Partial<FilterMediaOverlay> &
       Pick<FilterMediaOverlay, "mediaType" | "mediaName">,
   ): FilterMediaOverlay {
     return {
+      id: (raw.id || "").trim() || newOverlayId(),
       blendMode: isBlendMode(raw.blendMode)
         ? raw.blendMode
         : DEFAULT_MEDIA_OVERLAY.blendMode,
@@ -2716,16 +2815,49 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     };
   }
 
+  function writeFilterMediaOverlays(
+    filterId: string,
+    layers: FilterMediaOverlay[],
+  ) {
+    const f = filters.value.find((x) => x.id === filterId);
+    if (!f) return;
+    if (layers.length) f.mediaOverlays = layers;
+    else delete f.mediaOverlays;
+    delete f.mediaOverlay;
+    saveFilters();
+  }
+
+  function updateFilterMediaOverlay(
+    filterId: string,
+    overlayId: string,
+    patch: Partial<FilterMediaOverlay>,
+  ) {
+    const f = filters.value.find((x) => x.id === filterId);
+    if (!f) return;
+    const layers = filterMediaOverlays(f).map((layer) =>
+      layer.id === overlayId
+        ? sanitizeMediaOverlay({ ...layer, ...patch, id: layer.id })
+        : layer,
+    );
+    writeFilterMediaOverlays(filterId, layers);
+  }
+
   function setFilterMediaOverlay(id: string, overlay: FilterMediaOverlay | null) {
     const f = filters.value.find((x) => x.id === id);
     if (!f) return;
-    if (overlay) {
-      f.mediaOverlay = sanitizeMediaOverlay(overlay);
-    } else {
-      delete f.mediaOverlay;
+    if (!overlay) {
       dropOverlayMediaRuntime(id);
+      writeFilterMediaOverlays(id, []);
+      return;
     }
-    saveFilters();
+    const clean = sanitizeMediaOverlay(overlay);
+    const layers = filterMediaOverlays(f);
+    const idx = layers.findIndex((layer) => layer.id === clean.id);
+    const next =
+      idx >= 0
+        ? layers.map((layer, i) => (i === idx ? clean : layer))
+        : [...layers, clean];
+    writeFilterMediaOverlays(id, next);
   }
 
   function guessOverlayMediaKind(file: File): OverlayMediaKind | null {
@@ -2754,24 +2886,11 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     return "image/jpeg";
   }
 
-  function overlayPlaybackMime(file: File, kind: OverlayMediaKind): string {
-    return overlayMimeFor(file, kind);
-  }
-
-  /**
-   * Upload a PNG/JPEG/MOV (etc.) as the Photoshop-style media layer for a
-   * filter. The file is persisted under userData in Electron; the renderer
-   * only keeps a blob: URL (CSP media-src cannot play a data: video).
-   */
-  async function setFilterMediaOverlayFile(
-    id: string,
+  async function normalizedOverlayBytes(
     file: File,
-  ): Promise<boolean> {
-    const f = filters.value.find((x) => x.id === id);
-    if (!f) return false;
-    const kind = guessOverlayMediaKind(file);
-    if (!kind) return false;
-    const mime = overlayPlaybackMime(file, kind);
+    kind: OverlayMediaKind,
+    mime: string,
+  ): Promise<Uint8Array> {
     const buf = new Uint8Array(await file.arrayBuffer());
     const normalized =
       kind === "video" && mime === "video/mp4"
@@ -2779,22 +2898,60 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
         : buf;
     const copy = new Uint8Array(normalized.byteLength);
     copy.set(normalized);
-    setOverlayMediaRuntime(id, kind, new Blob([copy], { type: mime }));
-    f.mediaOverlay = sanitizeMediaOverlay({
-      blendMode: f.mediaOverlay?.blendMode ?? DEFAULT_MEDIA_OVERLAY.blendMode,
-      opacity: f.mediaOverlay?.opacity ?? DEFAULT_MEDIA_OVERLAY.opacity,
+    return copy;
+  }
+
+  function overlayDiskName(fileName: string, kind: OverlayMediaKind, mime: string) {
+    return kind === "video" && mime === "video/mp4" ? "overlay.mp4" : fileName;
+  }
+
+  async function cacheOverlayFile(ownerId: string, overlayId: string) {
+    if (!window.electronAPI?.getFilterOverlayMedia) return;
+    const result = await window.electronAPI.getFilterOverlayMedia(ownerId, overlayId);
+    if (!result.success || !result.bytes || !result.mediaType) return;
+    let mime =
+      result.mime || (result.mediaType === "video" ? "video/mp4" : "image/png");
+    let blob = blobFromIpcBytes(result.bytes, mime);
+    if (result.mediaType === "video" && mime !== "video/webm") {
+      const raw = new Uint8Array(await blob.arrayBuffer());
+      mime = "video/mp4";
+      blob = blobFromIpcBytes(normalizeQuicktimeToMp4(raw), mime);
+    }
+    setOverlayMediaRuntime(ownerId, overlayId, result.mediaType, blob);
+  }
+
+  /**
+   * Upload a PNG/JPEG/MOV (etc.) as the Photoshop-style media layer for a
+   * filter. The file is persisted under userData in Electron; the renderer
+   * only keeps a blob: URL (CSP media-src cannot play a data: video).
+   */
+  async function addFilterMediaOverlayFile(
+    id: string,
+    file: File,
+  ): Promise<boolean> {
+    const f = filters.value.find((x) => x.id === id);
+    if (!f) return false;
+    const kind = guessOverlayMediaKind(file);
+    if (!kind) return false;
+    const mime = overlayMimeFor(file, kind);
+    const copy = await normalizedOverlayBytes(file, kind, mime);
+    const overlayId = newOverlayId();
+    setOverlayMediaRuntime(id, overlayId, kind, new Blob([copy], { type: mime }));
+    const layer = sanitizeMediaOverlay({
+      id: overlayId,
+      ...DEFAULT_MEDIA_OVERLAY,
       mediaType: kind,
       mediaName: file.name,
     });
-    saveFilters();
+    writeFilterMediaOverlays(id, [...filterMediaOverlays(f), layer]);
 
     if (window.electronAPI?.saveFilterOverlayMedia) {
       const res = await window.electronAPI.saveFilterOverlayMedia({
         filterId: id,
+        overlayId,
         bytes: copy,
         mime,
-        filename:
-          kind === "video" && mime === "video/mp4" ? "overlay.mp4" : file.name,
+        filename: overlayDiskName(file.name, kind, mime),
       });
       if (!res.success) {
         console.error("[Store] Failed to save filter overlay media:", res.error);
@@ -2808,13 +2965,43 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     return true;
   }
 
-  async function clearFilterMediaOverlay(id: string) {
+  async function setFilterMediaOverlayFile(
+    id: string,
+    file: File,
+  ): Promise<boolean> {
+    return addFilterMediaOverlayFile(id, file);
+  }
+
+  async function removeFilterMediaOverlay(id: string, overlayId: string) {
     const f = filters.value.find((x) => x.id === id);
-    if (f) delete f.mediaOverlay;
-    dropOverlayMediaRuntime(id);
-    saveFilters();
+    if (!f) return;
+    writeFilterMediaOverlays(
+      id,
+      filterMediaOverlays(f).filter((layer) => layer.id !== overlayId),
+    );
+    dropOverlayMediaRuntime(id, overlayId);
     if (window.electronAPI?.clearFilterOverlayMedia) {
       try {
+        await window.electronAPI.clearFilterOverlayMedia(id, overlayId);
+      } catch (e) {
+        console.error("[Store] Failed to clear filter overlay media:", e);
+      }
+    }
+  }
+
+  async function clearFilterMediaOverlay(id: string) {
+    const f = filters.value.find((x) => x.id === id);
+    const ids = f ? filterMediaOverlays(f).map((layer) => layer.id) : [];
+    dropOverlayMediaRuntime(id);
+    if (f) writeFilterMediaOverlays(id, []);
+    if (window.electronAPI?.clearFilterOverlayMedia) {
+      try {
+        if (!ids.length) await window.electronAPI.clearFilterOverlayMedia(id);
+        else {
+          for (const overlayId of ids) {
+            await window.electronAPI.clearFilterOverlayMedia(id, overlayId);
+          }
+        }
         await window.electronAPI.clearFilterOverlayMedia(id);
       } catch (e) {
         console.error("[Store] Failed to clear filter overlay media:", e);
@@ -2825,25 +3012,70 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   async function loadFilterOverlayMediaFromDisk() {
     if (!window.electronAPI?.getFilterOverlayMedia) return;
     for (const f of filters.value) {
-      if (!f.mediaOverlay) continue;
-      try {
-        const result = await window.electronAPI.getFilterOverlayMedia(f.id);
-        if (result.success && result.bytes && result.mediaType) {
-          let mime =
-            result.mime ||
-            (result.mediaType === "video" ? "video/mp4" : "image/png");
-          let blob = blobFromIpcBytes(result.bytes, mime);
-          if (result.mediaType === "video" && mime !== "video/webm") {
-            const raw = new Uint8Array(await blob.arrayBuffer());
-            const normalized = normalizeQuicktimeToMp4(raw);
-            mime = "video/mp4";
-            blob = blobFromIpcBytes(normalized, mime);
-          }
-          setOverlayMediaRuntime(f.id, result.mediaType, blob);
+      for (const layer of filterMediaOverlays(f)) {
+        try {
+          await cacheOverlayFile(f.id, layer.id);
+        } catch (e) {
+          console.error(
+            "[Store] Failed to load filter overlay media:",
+            f.id,
+            layer.id,
+            e,
+          );
         }
-      } catch (e) {
-        console.error("[Store] Failed to load filter overlay media:", f.id, e);
       }
+    }
+    for (const t of templates.value) {
+      for (const layer of t.mediaOverlays ?? []) {
+        if (layer.src) continue;
+        try {
+          await cacheOverlayFile(layoutOverlayOwner(t.id), layer.id);
+        } catch (e) {
+          console.error(
+            "[Store] Failed to load layout overlay media:",
+            t.id,
+            layer.id,
+            e,
+          );
+        }
+      }
+    }
+  }
+
+  function layoutOverlayOwner(templateId: string) {
+    return `layout-${templateId}`;
+  }
+
+  async function saveLayoutOverlayFile(
+    templateId: string,
+    overlayId: string,
+    file: File,
+  ): Promise<boolean> {
+    const kind = guessOverlayMediaKind(file);
+    if (!kind) return false;
+    const mime = overlayMimeFor(file, kind);
+    const copy = await normalizedOverlayBytes(file, kind, mime);
+    const owner = layoutOverlayOwner(templateId);
+    setOverlayMediaRuntime(owner, overlayId, kind, new Blob([copy], { type: mime }));
+    if (!window.electronAPI?.saveFilterOverlayMedia) return true;
+    const res = await window.electronAPI.saveFilterOverlayMedia({
+      filterId: owner,
+      overlayId,
+      bytes: copy,
+      mime,
+      filename: overlayDiskName(file.name, kind, mime),
+    });
+    return !!res.success;
+  }
+
+  async function clearLayoutOverlayFile(templateId: string, overlayId?: string) {
+    const owner = layoutOverlayOwner(templateId);
+    dropOverlayMediaRuntime(owner, overlayId);
+    if (!window.electronAPI?.clearFilterOverlayMedia) return;
+    try {
+      await window.electronAPI.clearFilterOverlayMedia(owner, overlayId);
+    } catch (e) {
+      console.error("[Store] Failed to clear layout overlay media:", e);
     }
   }
 
@@ -3039,6 +3271,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
       | "paperWidthIn"
       | "paperHeightIn"
       | "frameImageUrl"
+      | "mediaOverlays"
       | "cells"
       | "layout"
       | "frameRows"
@@ -3068,6 +3301,40 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
         ...(patch.photoCount !== undefined
           ? { photoCount: patch.photoCount }
           : {}),
+        ...(patch.layout !== undefined ? { layout: patch.layout } : {}),
+        ...(patch.paperSize !== undefined ? { paperSize: patch.paperSize } : {}),
+        ...(patch.paperWidthIn !== undefined
+          ? { paperWidthIn: patch.paperWidthIn }
+          : {}),
+        ...(patch.paperHeightIn !== undefined
+          ? { paperHeightIn: patch.paperHeightIn }
+          : {}),
+        ...(patch.frameImageUrl !== undefined
+          ? { frameImageUrl: patch.frameImageUrl }
+          : {}),
+        ...(patch.mediaOverlays !== undefined
+          ? { mediaOverlays: patch.mediaOverlays }
+          : {}),
+        ...(patch.frameRows !== undefined ? { frameRows: patch.frameRows } : {}),
+        ...(patch.frameCols !== undefined ? { frameCols: patch.frameCols } : {}),
+        ...(patch.cellMargin !== undefined
+          ? { cellMargin: patch.cellMargin }
+          : {}),
+        ...(patch.cellGap !== undefined ? { cellGap: patch.cellGap } : {}),
+        ...(patch.cellZoom !== undefined ? { cellZoom: patch.cellZoom } : {}),
+        ...(patch.cellOffsetX !== undefined
+          ? { cellOffsetX: patch.cellOffsetX }
+          : {}),
+        ...(patch.cellOffsetY !== undefined
+          ? { cellOffsetY: patch.cellOffsetY }
+          : {}),
+        ...(patch.fitMode !== undefined ? { fitMode: patch.fitMode } : {}),
+        ...(patch.thumbnailDefaultUrl !== undefined
+          ? { thumbnailDefaultUrl: patch.thumbnailDefaultUrl }
+          : {}),
+        ...(patch.thumbnailActiveUrl !== undefined
+          ? { thumbnailActiveUrl: patch.thumbnailActiveUrl }
+          : {}),
         ...(patch.cells !== undefined ? { cells: patch.cells } : {}),
         ...(patch.printerSlot !== undefined
           ? { printerSlot: patch.printerSlot }
@@ -3092,6 +3359,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   function removeTemplate(id: string) {
     if (isBuiltinTemplate(id)) return; // built-ins cannot be deleted
     customTemplates.value = customTemplates.value.filter((t) => t.id !== id);
+    void clearLayoutOverlayFile(id);
     saveCustomTemplates();
     if (selectedTemplate.value?.id === id) {
       selectedTemplate.value = null;
@@ -3665,9 +3933,15 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     setFilterGrain,
     setFilterOverlay,
     setFilterMediaOverlay,
+    updateFilterMediaOverlay,
+    addFilterMediaOverlayFile,
+    removeFilterMediaOverlay,
     setFilterMediaOverlayFile,
     clearFilterMediaOverlay,
     loadFilterOverlayMediaFromDisk,
+    saveLayoutOverlayFile,
+    clearLayoutOverlayFile,
+    layoutOverlayOwner,
     overlayMediaFor,
     overlayMediaRuntime,
     DEFAULT_MEDIA_OVERLAY,

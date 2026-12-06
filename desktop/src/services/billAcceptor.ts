@@ -130,14 +130,17 @@ export class IpcBillAcceptorAdapter implements BillAcceptorAdapter {
         // sale outright rather than adding a bill amount.
         if (evt.paidInFull) {
           console.log(
-            `[BillAcceptor] (ipc) session paid in full via ${evt.source ?? "middleware"}`,
+            `[BillAcceptor] (ipc) QR payment via ${evt.source ?? "middleware"}`,
           );
           if (s.status === "idle") s.beginSession();
+          s.markQrPayment();
           if (s.remaining > 0) s.addCredit(s.remaining);
           return;
         }
         if (typeof evt.amount === "number" && evt.amount > 0) {
-          console.log(`[BillAcceptor] (ipc) credit +${evt.amount}`);
+          console.log(`[BillAcceptor] (ipc) QR credit +${evt.amount}`);
+          if (s.status === "idle") s.beginSession();
+          s.markQrPayment();
           s.addCredit(evt.amount);
         }
       },

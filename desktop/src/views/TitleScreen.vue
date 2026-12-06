@@ -189,7 +189,8 @@ function redirectToEventPageOnBoot() {
   } catch {
     /* ignore */
   }
-  // Operator picks an event and taps Launch on the gallery page.
+  // Operator picks a booth mode, then an event, then Launch.
+  eventsStore.clearBoothMode();
   void router.replace({ path: "/admin", query: { tab: "gallery" } });
 }
 

@@ -4,8 +4,14 @@ import { useRouter } from "vue-router";
 import { usePhotoboothStore } from "@/stores/photobooth";
 import type { MediaUploadStatus } from "@/stores/photobooth";
 import { useDashboardStore } from "@/stores/dashboard";
-import { useGalleryEventsStore } from "@/stores/galleryEvents";
+import {
+  BOOTH_MODES,
+  boothModeLabel,
+  useGalleryEventsStore,
+  type BoothMode,
+} from "@/stores/galleryEvents";
 import AdminFormModal from "@/components/AdminFormModal.vue";
+import { confirmDelete } from "@/composables/useConfirmDialog";
 import QRCode from "qrcode";
 import { makePreviewDataUrl } from "@/utils/imagePreview";
 import { printCropSiblingPath } from "@/utils/gallerySession";
@@ -440,17 +446,35 @@ function loadMoreGrid() {
 }
 
 function focusDefaultEvent() {
+  if (!eventsStore.selectedBoothMode) {
+    eventsStore.selectEvent(null);
+    return;
+  }
+  const visible = eventsStore.eventsForSelectedMode;
   if (eventsStore.selectedEventId) {
-    if (eventsStore.events.some((e) => e.id === eventsStore.selectedEventId)) {
+    if (visible.some((e) => e.id === eventsStore.selectedEventId)) {
       return;
     }
   }
   const preferred =
     eventsStore.activeEventId &&
-    eventsStore.events.some((e) => e.id === eventsStore.activeEventId)
+    visible.some((e) => e.id === eventsStore.activeEventId)
       ? eventsStore.activeEventId
-      : eventsStore.sortedEvents[0]?.id ?? null;
+      : visible[0]?.id ?? null;
   eventsStore.selectEvent(preferred);
+}
+
+function chooseBoothMode(mode: BoothMode) {
+  eventsStore.selectBoothMode(mode);
+  focusDefaultEvent();
+}
+
+function changeBoothMode() {
+  cancelSelectionMode();
+  closeEventForm();
+  selectedSession.value = null;
+  selectedPhoto.value = null;
+  eventsStore.clearBoothMode();
 }
 
 const allSelected = computed(
@@ -467,6 +491,7 @@ function clearGalleryFilters() {
 }
 
 function openCreateEvent() {
+  if (!eventsStore.selectedBoothMode) return;
   editingEventId.value = null;
   eventFormName.value = "";
   eventFormDate.value = localDateKey(new Date());
@@ -503,12 +528,14 @@ function saveEventForm() {
         name,
         date: eventFormDate.value,
         description: eventFormDescription.value,
+        mode: eventsStore.selectedEvent?.mode || eventsStore.selectedBoothMode || undefined,
       });
     } else {
       eventsStore.createEvent({
         name,
         date: eventFormDate.value,
         description: eventFormDescription.value,
+        mode: eventsStore.selectedBoothMode || undefined,
       });
     }
     closeEventForm();
@@ -557,9 +584,16 @@ function applyAddToEvent() {
   cancelSelectionMode();
 }
 
-function applyRemoveFromEvent() {
+async function applyRemoveFromEvent() {
   const event = eventsStore.selectedEvent;
   if (!event || !selectedIds.value.size) return;
+  const count = selectedIds.value.size;
+  const ok = await confirmDelete({
+    title: "Remove from event?",
+    message: `Remove ${count} photo${count === 1 ? "" : "s"} from “${event.name}”? The files stay on disk — only this event grouping changes.`,
+    confirmLabel: "Remove",
+  });
+  if (!ok) return;
   eventsStore.removePhotos(event.id, [...selectedIds.value]);
   cancelSelectionMode();
 }
@@ -1715,7 +1749,7 @@ async function confirmReprint() {
   router.push("/printing");
 }
 
-async function confirmDelete() {
+async function deleteSelectedPhotos() {
   const photos = getSelectedPhotos();
   const removedIds: string[] = [];
   for (const photo of photos) {
@@ -1855,7 +1889,11 @@ function clearRetryNoticeOnOnline() {
 }
 
 watch(
-  () => eventsStore.sortedEvents.map((e) => e.id).join("|"),
+  () =>
+    [
+      eventsStore.selectedBoothMode ?? "",
+      eventsStore.eventsForSelectedMode.map((e) => e.id).join("|"),
+    ].join(":"),
   () => {
     focusDefaultEvent();
   },
@@ -1931,6 +1969,89 @@ onUnmounted(() => {
 
 <template>
   <div class="gallery-view">
+    <div
+      v-if="!eventsStore.selectedBoothMode"
+      class="booth-mode-picker"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="booth-mode-title"
+    >
+      <div class="booth-mode-picker__bg" aria-hidden="true"></div>
+      <div class="booth-mode-picker__inner">
+        <h2 id="booth-mode-title" class="booth-mode-picker__title">
+          Choose a photobooth mode
+        </h2>
+        <p class="booth-mode-picker__desc">
+          Pick the product for this night. You’ll choose or create the event next.
+        </p>
+        <div class="booth-mode-picker__grid">
+          <button
+            v-for="mode in BOOTH_MODES"
+            :key="mode.id"
+            type="button"
+            class="booth-mode-card"
+            :class="`booth-mode-card--${mode.id}`"
+            @click="chooseBoothMode(mode.id)"
+          >
+            <span class="booth-mode-card__icon" aria-hidden="true">
+              <!-- Enclose: booth cabin -->
+              <svg
+                v-if="mode.id === 'enclose'"
+                viewBox="0 0 64 64"
+                fill="none"
+              >
+                <rect x="10" y="14" width="44" height="40" rx="3" stroke="currentColor" stroke-width="2.5" />
+                <path d="M10 22h44" stroke="currentColor" stroke-width="2.5" />
+                <path d="M22 22v32M42 22v32" stroke="currentColor" stroke-width="2" opacity="0.55" />
+                <path d="M32 14V8" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" />
+                <circle cx="32" cy="6" r="2.5" fill="currentColor" />
+                <rect x="26" y="30" width="12" height="16" rx="1.5" stroke="currentColor" stroke-width="2" />
+              </svg>
+              <!-- Newspaper -->
+              <svg
+                v-else-if="mode.id === 'newspaper'"
+                viewBox="0 0 64 64"
+                fill="none"
+              >
+                <rect x="8" y="12" width="48" height="40" rx="3" stroke="currentColor" stroke-width="2.5" />
+                <path d="M14 22h20M14 28h20M14 34h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+                <rect x="38" y="20" width="12" height="12" rx="1.5" stroke="currentColor" stroke-width="2" />
+                <path d="M14 42h36M14 48h28" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+              </svg>
+              <!-- Receipt -->
+              <svg
+                v-else-if="mode.id === 'receipt'"
+                viewBox="0 0 64 64"
+                fill="none"
+              >
+                <path
+                  d="M20 8h24v44l-4-3-4 3-4-3-4 3-4-3-4 3V8z"
+                  stroke="currentColor"
+                  stroke-width="2.5"
+                  stroke-linejoin="round"
+                />
+                <path d="M26 18h12M26 24h12M26 30h8M26 36h10" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+              </svg>
+              <!-- Polaroid -->
+              <svg
+                v-else
+                viewBox="0 0 64 64"
+                fill="none"
+              >
+                <rect x="14" y="8" width="36" height="48" rx="3" stroke="currentColor" stroke-width="2.5" />
+                <rect x="20" y="14" width="24" height="24" rx="1.5" stroke="currentColor" stroke-width="2" />
+                <circle cx="32" cy="26" r="5" stroke="currentColor" stroke-width="2" />
+                <path d="M24 48h16" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+              </svg>
+            </span>
+            <span class="booth-mode-card__label">{{ mode.label }}</span>
+            <span class="booth-mode-card__blurb">{{ mode.blurb }}</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <template v-else>
     <aside class="gallery-events" aria-label="Gallery events">
       <div class="gallery-events__head">
         <h2 class="gallery-events__title">Events</h2>
@@ -1947,7 +2068,7 @@ onUnmounted(() => {
         </button>
       </div>
       <button
-        v-for="event in eventsStore.sortedEvents"
+        v-for="event in eventsStore.eventsForSelectedMode"
         :key="event.id"
         type="button"
         class="gallery-event-item"
@@ -1975,8 +2096,8 @@ onUnmounted(() => {
         </span>
         <span class="gallery-event-item__count">{{ eventCountLabel(event.id) }}</span>
       </button>
-      <p v-if="!eventsStore.sortedEvents.length" class="gallery-events__empty">
-        Create an event to start organizing captures.
+      <p v-if="!eventsStore.eventsForSelectedMode.length" class="gallery-events__empty">
+        No events for this mode yet — create one to Launch a shoot night.
       </p>
     </aside>
 
@@ -1984,6 +2105,16 @@ onUnmounted(() => {
     <div class="gallery-header">
       <div class="gallery-header-left">
         <div class="gallery-current">
+          <p class="gallery-mode-chip">
+            <span>{{ boothModeLabel(eventsStore.selectedBoothMode) }}</span>
+            <button
+              type="button"
+              class="gallery-mode-chip__change"
+              @click="changeBoothMode"
+            >
+              Change mode
+            </button>
+          </p>
           <h2 class="gallery-current__title">
             <template v-if="isAddingExisting">
               Add to {{ eventsStore.selectedEvent?.name || "event" }}
@@ -2619,7 +2750,7 @@ onUnmounted(() => {
             v-else
             type="button"
             class="btn btn-danger"
-            @click="confirmDelete"
+            @click="deleteSelectedPhotos"
           >
             Delete
           </button>
@@ -2630,7 +2761,12 @@ onUnmounted(() => {
     <AdminFormModal
       v-model:open="showEventForm"
       :title="editingEventId ? 'Edit event' : 'New event'"
-      description="Captures from Launch go here. You can also attach existing Session or Saved photos."
+      :description="
+        (boothModeLabel(eventsStore.selectedBoothMode)
+          ? boothModeLabel(eventsStore.selectedBoothMode) + ' — '
+          : '') +
+        'Captures from Launch go here. You can also attach existing Session or Saved photos.'
+      "
     >
       <div class="event-form">
         <label class="event-form__label">
@@ -2700,6 +2836,7 @@ onUnmounted(() => {
       </div>
     </div>
     </div>
+    </template>
   </div>
 </template>
 
@@ -2717,6 +2854,177 @@ onUnmounted(() => {
   padding: 0;
   overflow: hidden;
   gap: 0;
+}
+
+.booth-mode-picker {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(1.25rem, 3vw, 2.5rem);
+  overflow: auto;
+}
+
+.booth-mode-picker__bg {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse at 12% 8%, rgba(224, 180, 90, 0.28), transparent 42%),
+    radial-gradient(ellipse at 88% 92%, rgba(59, 42, 20, 0.14), transparent 48%),
+    linear-gradient(160deg, #efe2c8 0%, #f7efe3 42%, #e8d7b8 100%);
+}
+
+.booth-mode-picker__inner {
+  position: relative;
+  z-index: 1;
+  width: min(1100px, 100%);
+  min-height: min(720px, 100%);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.booth-mode-picker__title {
+  margin: 0 0 0.55rem;
+  font-family: var(--font-display);
+  font-size: clamp(2.1rem, 4.2vw, 3.25rem);
+  font-weight: 700;
+  color: var(--color-brown-dark, #3b2a14);
+  text-align: center;
+  line-height: 1.1;
+}
+
+.booth-mode-picker__desc {
+  margin: 0 auto 2rem;
+  max-width: 34rem;
+  color: #8a6f4f;
+  font-size: clamp(1rem, 1.5vw, 1.15rem);
+  line-height: 1.45;
+  text-align: center;
+}
+
+.booth-mode-picker__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(0.9rem, 2vw, 1.35rem);
+}
+
+.booth-mode-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  min-height: clamp(11rem, 22vh, 15rem);
+  padding: 1.5rem 1.25rem;
+  text-align: center;
+  border: 2px solid #dcc9ad;
+  border-radius: 18px;
+  background: linear-gradient(180deg, #fffaf2 0%, #f3e6d0 100%);
+  color: #3b2a14;
+  cursor: pointer;
+  transition: border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+
+.booth-mode-card:hover,
+.booth-mode-card:focus-visible {
+  border-color: #c2822e;
+  background: linear-gradient(180deg, #fffdf8 0%, #f7ebda 100%);
+  box-shadow: 0 16px 36px rgba(59, 42, 20, 0.16);
+  transform: translateY(-4px) scale(1.01);
+  outline: none;
+}
+
+.booth-mode-card__icon {
+  display: grid;
+  place-items: center;
+  width: clamp(4.25rem, 8vw, 5.5rem);
+  height: clamp(4.25rem, 8vw, 5.5rem);
+  margin-bottom: 0.25rem;
+  border-radius: 1.15rem;
+  background: rgba(224, 180, 90, 0.18);
+  color: #8a5318;
+}
+
+.booth-mode-card__icon svg {
+  width: 62%;
+  height: 62%;
+}
+
+.booth-mode-card--enclose .booth-mode-card__icon {
+  background: rgba(122, 74, 18, 0.12);
+  color: #6b3f12;
+}
+
+.booth-mode-card--newspaper .booth-mode-card__icon {
+  background: rgba(70, 90, 120, 0.12);
+  color: #3d4f6b;
+}
+
+.booth-mode-card--receipt .booth-mode-card__icon {
+  background: rgba(90, 120, 70, 0.14);
+  color: #456335;
+}
+
+.booth-mode-card--polaroid .booth-mode-card__icon {
+  background: rgba(160, 70, 70, 0.12);
+  color: #8a3a3a;
+}
+
+.booth-mode-card__label {
+  font-family: var(--font-display);
+  font-size: clamp(1.25rem, 2.2vw, 1.65rem);
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.booth-mode-card__blurb {
+  max-width: 16rem;
+  font-size: clamp(0.9rem, 1.3vw, 1rem);
+  color: #8a6f4f;
+  line-height: 1.35;
+}
+
+@media (max-width: 720px) {
+  .booth-mode-picker__grid {
+    grid-template-columns: 1fr;
+  }
+
+  .booth-mode-card {
+    min-height: 9.5rem;
+  }
+}
+
+.gallery-mode-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  margin: 0 0 0.45rem;
+  padding: 0.25rem 0.35rem 0.25rem 0.7rem;
+  border-radius: 999px;
+  background: rgba(224, 180, 90, 0.2);
+  border: 1px solid rgba(194, 130, 46, 0.35);
+  color: #7a4a12;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.gallery-mode-chip__change {
+  border: 0;
+  border-radius: 999px;
+  padding: 0.2rem 0.65rem;
+  background: #fffaf2;
+  color: #3b2a14;
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.gallery-mode-chip__change:hover {
+  background: #fff;
 }
 
 .gallery-events {

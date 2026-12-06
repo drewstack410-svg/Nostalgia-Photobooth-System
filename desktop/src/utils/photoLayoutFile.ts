@@ -55,6 +55,11 @@ function parseCell(raw: unknown): TemplateCell | null {
   const shotRaw = Number(o.shot);
   const shot =
     Number.isFinite(shotRaw) && shotRaw >= 1 ? Math.floor(shotRaw) : undefined;
+  const zoomRaw = Number(o.zoom);
+  const zoom =
+    Number.isFinite(zoomRaw) && zoomRaw > 0
+      ? clamp(zoomRaw, 0.2, 4)
+      : undefined;
   return {
     x: clamp(x, -0.5, 1.5),
     y: clamp(y, -0.5, 1.5),
@@ -62,12 +67,19 @@ function parseCell(raw: unknown): TemplateCell | null {
     h: clamp(h, 0.01, 1),
     rotation: Number.isFinite(rotation) ? rotation : 0,
     ...(shot ? { shot } : {}),
+    ...(zoom !== undefined ? { zoom } : {}),
+    ...(Number.isFinite(Number(o.offsetX))
+      ? { offsetX: clamp(Number(o.offsetX), -50, 50) }
+      : {}),
+    ...(Number.isFinite(Number(o.offsetY))
+      ? { offsetY: clamp(Number(o.offsetY), -50, 50) }
+      : {}),
   };
 }
 
 /** The number painted on a slot — explicit `shot` wins over position. */
 export function cellShotNumber(
-  cell: TemplateCell | undefined,
+  cell: { shot?: number } | undefined,
   index: number,
   photoCount: number,
 ): number {
@@ -77,7 +89,7 @@ export function cellShotNumber(
 
 /** 0-based capture index for compositing / live preview. */
 export function cellCaptureIndex(
-  cell: TemplateCell | undefined,
+  cell: { shot?: number } | undefined,
   index: number,
   photoCount: number,
 ): number {
@@ -234,6 +246,9 @@ export function serializePhotoLayout(input: {
       h: c.h,
       rotation: c.rotation || 0,
       shot: cellShotNumber(c, i, input.photoCount || input.cells.length),
+      ...(typeof c.zoom === "number" && c.zoom > 0 ? { zoom: c.zoom } : {}),
+      ...(typeof c.offsetX === "number" ? { offsetX: c.offsetX } : {}),
+      ...(typeof c.offsetY === "number" ? { offsetY: c.offsetY } : {}),
     })),
   };
 }

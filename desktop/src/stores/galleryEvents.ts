@@ -11,6 +11,51 @@ import { computed, ref } from "vue";
 
 const STORAGE_KEY = "nostalgia-gallery-events";
 const ACTIVE_KEY = "nostalgia-gallery-active-event";
+const MODE_KEY = "nostalgia-gallery-booth-mode";
+
+/** Product modes — pick one before the event list / editor. */
+export type BoothMode = "enclose" | "newspaper" | "receipt" | "polaroid";
+
+export const BOOTH_MODES: ReadonlyArray<{
+  id: BoothMode;
+  label: string;
+  blurb: string;
+}> = [
+  {
+    id: "enclose",
+    label: "Enclose Photobooth",
+    blurb: "Classic enclosed booth strips",
+  },
+  {
+    id: "newspaper",
+    label: "News Paper Photobooth",
+    blurb: "Newspaper-style print layouts",
+  },
+  {
+    id: "receipt",
+    label: "Receipt Photobooth",
+    blurb: "Long receipt-style prints",
+  },
+  {
+    id: "polaroid",
+    label: "Polaroid",
+    blurb: "Instant Polaroid-style frames",
+  },
+];
+
+export function isBoothMode(value: unknown): value is BoothMode {
+  return (
+    value === "enclose" ||
+    value === "newspaper" ||
+    value === "receipt" ||
+    value === "polaroid"
+  );
+}
+
+export function boothModeLabel(mode: BoothMode | null | undefined): string {
+  if (!mode) return "";
+  return BOOTH_MODES.find((m) => m.id === mode)?.label ?? mode;
+}
 
 export interface GalleryEvent {
   id: string;
@@ -18,6 +63,11 @@ export interface GalleryEvent {
   description: string;
   /** Optional calendar day for the event (YYYY-MM-DD). */
   date: string;
+  /**
+   * Which booth product this event belongs to. New events always get a
+   * mode; older events may be empty and still show under every mode.
+   */
+  mode?: BoothMode;
   /** GalleryPhoto.id values (strip id or disk path). */
   photoIds: string[];
   createdAt: string;
@@ -28,6 +78,7 @@ export type GalleryEventInput = {
   name: string;
   description?: string;
   date?: string;
+  mode?: BoothMode;
 };
 
 function newId(): string {
@@ -44,11 +95,13 @@ function normalizeEvent(raw: Partial<GalleryEvent>): GalleryEvent | null {
   const photoIds = Array.isArray(raw.photoIds)
     ? [...new Set(raw.photoIds.map(String).filter(Boolean))]
     : [];
+  const mode = isBoothMode(raw.mode) ? raw.mode : undefined;
   return {
     id: String(raw.id || newId()),
     name,
     description: String(raw.description || "").trim(),
     date: String(raw.date || "").trim(),
+    ...(mode ? { mode } : {}),
     photoIds,
     createdAt: String(raw.createdAt || now),
     updatedAt: String(raw.updatedAt || now),
@@ -64,6 +117,11 @@ export const useGalleryEventsStore = defineStore("galleryEvents", () => {
    * stopped. Survives reloads so an event night stays on target.
    */
   const activeEventId = ref<string | null>(null);
+  /**
+   * Product mode chosen before the event list. Null → show the mode
+   * picker; set → show events for that mode.
+   */
+  const selectedBoothMode = ref<BoothMode | null>(null);
   let loaded = false;
 
   const selectedEvent = computed(() => {
@@ -87,6 +145,13 @@ export const useGalleryEventsStore = defineStore("galleryEvents", () => {
     }),
   );
 
+  /** Events for the active booth mode (legacy untagged events stay visible). */
+  const eventsForSelectedMode = computed(() => {
+    const mode = selectedBoothMode.value;
+    if (!mode) return [];
+    return sortedEvents.value.filter((e) => !e.mode || e.mode === mode);
+  });
+
   function persist() {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(events.value));
@@ -104,6 +169,19 @@ export const useGalleryEventsStore = defineStore("galleryEvents", () => {
       }
     } catch (e) {
       console.warn("[GalleryEvents] Active event persist failed:", e);
+    }
+  }
+
+  function persistBoothMode() {
+    // sessionStorage: pick a mode once per app session, not forever.
+    try {
+      if (selectedBoothMode.value) {
+        sessionStorage.setItem(MODE_KEY, selectedBoothMode.value);
+      } else {
+        sessionStorage.removeItem(MODE_KEY);
+      }
+    } catch (e) {
+      console.warn("[GalleryEvents] Booth mode persist failed:", e);
     }
   }
 
@@ -133,6 +211,31 @@ export const useGalleryEventsStore = defineStore("galleryEvents", () => {
     } catch (e) {
       console.warn("[GalleryEvents] Active event load failed:", e);
     }
+    try {
+      const mode = sessionStorage.getItem(MODE_KEY);
+      selectedBoothMode.value = isBoothMode(mode) ? mode : null;
+    } catch (e) {
+      console.warn("[GalleryEvents] Booth mode load failed:", e);
+    }
+  }
+
+  function selectBoothMode(mode: BoothMode | null) {
+    selectedBoothMode.value = mode && isBoothMode(mode) ? mode : null;
+    persistBoothMode();
+    if (!selectedBoothMode.value) {
+      selectedEventId.value = null;
+      return;
+    }
+    const stillVisible = eventsForSelectedMode.value.some(
+      (e) => e.id === selectedEventId.value,
+    );
+    if (!stillVisible) {
+      selectedEventId.value = eventsForSelectedMode.value[0]?.id ?? null;
+    }
+  }
+
+  function clearBoothMode() {
+    selectBoothMode(null);
   }
 
   function selectEvent(id: string | null) {
@@ -172,11 +275,16 @@ export const useGalleryEventsStore = defineStore("galleryEvents", () => {
 
   function createEvent(input: GalleryEventInput): GalleryEvent {
     const now = new Date().toISOString();
+    const mode =
+      (isBoothMode(input.mode) ? input.mode : null) ||
+      selectedBoothMode.value ||
+      undefined;
     const event = normalizeEvent({
       id: newId(),
       name: input.name,
       description: input.description,
       date: input.date,
+      mode,
       photoIds: [],
       createdAt: now,
       updatedAt: now,
@@ -197,6 +305,7 @@ export const useGalleryEventsStore = defineStore("galleryEvents", () => {
       name: input.name,
       description: input.description ?? prev.description,
       date: input.date ?? prev.date,
+      mode: isBoothMode(input.mode) ? input.mode : prev.mode,
       updatedAt: new Date().toISOString(),
     });
     if (!next) return null;
@@ -258,12 +367,16 @@ export const useGalleryEventsStore = defineStore("galleryEvents", () => {
   return {
     events,
     sortedEvents,
+    eventsForSelectedMode,
     selectedEventId,
     selectedEvent,
     activeEventId,
     activeEvent,
+    selectedBoothMode,
     load,
     selectEvent,
+    selectBoothMode,
+    clearBoothMode,
     launchEvent,
     stopActiveEvent,
     attachToActiveEvent,

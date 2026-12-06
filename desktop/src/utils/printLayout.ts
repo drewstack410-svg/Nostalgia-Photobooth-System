@@ -364,6 +364,63 @@ export function getTemplateCellRects(t: TemplateLayoutSpec): Rect[] {
   return rects;
 }
 
+/**
+ * Pull neighboring photo slots apart until there is at least `gap`
+ * pixels of the sheet between them. Slots that are already farther
+ * apart are left alone, so a frame that has its own gutters is not
+ * inset a second time. Flush detected windows pick up the template
+ * Gap this way.
+ */
+export function enforceMinGap(
+  slots: Array<{ x: number; y: number; width: number; height: number }>,
+  gap: number,
+): void {
+  if (!(gap > 0) || slots.length < 2) return;
+  const overlaps = (a0: number, a1: number, b0: number, b1: number) =>
+    Math.min(a1, b1) - Math.max(a0, b0) >
+    Math.min(a1 - a0, b1 - b0) * 0.35;
+
+  const pull = (
+    ordered: typeof slots,
+    horizontal: boolean,
+  ) => {
+    for (let i = 0; i < ordered.length; i++) {
+      const a = ordered[i];
+      for (let j = i + 1; j < ordered.length; j++) {
+        const b = ordered[j];
+        if (horizontal) {
+          if (b.x >= a.x + a.width + gap) continue;
+          if (!overlaps(a.y, a.y + a.height, b.y, b.y + b.height)) continue;
+          const space = b.x - (a.x + a.width);
+          if (space >= gap) continue;
+          const half = (gap - space) / 2;
+          a.width = Math.max(1, a.width - half);
+          b.x += half;
+          b.width = Math.max(1, b.width - half);
+        } else {
+          if (b.y >= a.y + a.height + gap) continue;
+          if (!overlaps(a.x, a.x + a.width, b.x, b.x + b.width)) continue;
+          const space = b.y - (a.y + a.height);
+          if (space >= gap) continue;
+          const half = (gap - space) / 2;
+          a.height = Math.max(1, a.height - half);
+          b.y += half;
+          b.height = Math.max(1, b.height - half);
+        }
+      }
+    }
+  };
+
+  pull(
+    [...slots].sort((a, b) => a.x - b.x || a.y - b.y),
+    true,
+  );
+  pull(
+    [...slots].sort((a, b) => a.y - b.y || a.x - b.x),
+    false,
+  );
+}
+
 export function getDnpTwoInchCutPanelRects(canvas: Size): Rect[] {
   // Two strip panels SIDE-BY-SIDE (left and right), each 900×1200 px.
   // The DNP cutter slices VERTICALLY at x = canvas.width / 2 so the

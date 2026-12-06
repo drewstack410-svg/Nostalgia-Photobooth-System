@@ -143,21 +143,22 @@ try {
       return ipcRenderer.invoke('clear-title-background', { slot });
     },
 
-    saveFilterOverlayMedia: ({ filterId, bytes, mime, filename }) => {
+    saveFilterOverlayMedia: ({ filterId, overlayId, bytes, mime, filename }) => {
       const payload = cloneBytesForIpc(bytes);
-      console.log(`[Preload] saveFilterOverlayMedia (${filterId}, ${payload?.byteLength ?? payload?.length} bytes, ${mime})`);
+      console.log(`[Preload] saveFilterOverlayMedia (${filterId}, ${overlayId || "legacy"}, ${payload?.byteLength ?? payload?.length} bytes, ${mime})`);
       return ipcRenderer.invoke('save-filter-overlay-media', {
         filterId,
+        overlayId,
         bytes: payload,
         mime,
         filename,
       });
     },
-    getFilterOverlayMedia: (filterId) => {
-      return ipcRenderer.invoke('get-filter-overlay-media', { filterId });
+    getFilterOverlayMedia: (filterId, overlayId) => {
+      return ipcRenderer.invoke('get-filter-overlay-media', { filterId, overlayId });
     },
-    clearFilterOverlayMedia: (filterId) => {
-      return ipcRenderer.invoke('clear-filter-overlay-media', { filterId });
+    clearFilterOverlayMedia: (filterId, overlayId) => {
+      return ipcRenderer.invoke('clear-filter-overlay-media', { filterId, overlayId });
     },
 
     getPrinters: () => {

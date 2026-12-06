@@ -14,7 +14,7 @@ import type {
   FilterAdjustments,
   BlendMode,
 } from "@/stores/photobooth";
-import { BLEND_MODES } from "@/stores/photobooth";
+import { BLEND_MODES, filterMediaOverlays } from "@/stores/photobooth";
 import { applyBoothConfig, saveBoothConfig } from "@/lib/boothConfig";
 import {
   getPaperSizePx,
@@ -33,9 +33,11 @@ import type {
 import { prepareFrameCanvas } from "@/utils/pngAlpha";
 import TemplatePreview from "@/components/TemplatePreview.vue";
 import TemplateLayoutEditor from "@/components/TemplateLayoutEditor.vue";
-import OnScreenKeyboard from "@/components/OnScreenKeyboard.vue";
 import AdminFormModal from "@/components/AdminFormModal.vue";
+import { confirmDelete } from "@/composables/useConfirmDialog";
 import FilterLivePreview from "@/components/FilterLivePreview.vue";
+import MediaOverlayList from "@/components/MediaOverlayList.vue";
+import type { MediaOverlayPatch, MediaOverlayRow } from "@/components/MediaOverlayList.vue";
 import { parseCubeText } from "@/utils/lut";
 import {
   FONT_FILE_ACCEPT,
@@ -141,8 +143,13 @@ function saveAdminPin() {
   showSecurityModal.value = false;
 }
 
-function resetAdminPin() {
-  // There is always a PIN gate — this resets it back to the 1234 default.
+async function resetAdminPin() {
+  const ok = await confirmDelete({
+    title: "Reset admin PIN?",
+    message: "Reset the admin PIN to the default (1234)?",
+    confirmLabel: "Reset",
+  });
+  if (!ok) return;
   store.clearAdminPin();
   showSecurityModal.value = false;
 }
@@ -390,7 +397,13 @@ function onLogoChange(event: Event) {
   reader.readAsDataURL(file);
   input.value = "";
 }
-function clearLogo() {
+async function clearLogo() {
+  const ok = await confirmDelete({
+    title: "Remove logo?",
+    message: "Remove the custom logo? The default logo will be used instead.",
+    confirmLabel: "Remove",
+  });
+  if (!ok) return;
   store.clearCustomLogo();
 }
 
@@ -409,7 +422,13 @@ function onPaymentQrChange(event: Event) {
   reader.readAsDataURL(file);
   input.value = "";
 }
-function clearPaymentQr() {
+async function clearPaymentQr() {
+  const ok = await confirmDelete({
+    title: "Remove payment QR?",
+    message: "Remove the payment QR image?",
+    confirmLabel: "Remove",
+  });
+  if (!ok) return;
   store.clearPaymentQr();
 }
 
@@ -496,10 +515,24 @@ async function onPaymentBgChange(event: Event) {
   }
 }
 
-function clearPaymentBackground() {
+async function clearPaymentBackground() {
+  const ok = await confirmDelete({
+    title: "Remove payment background?",
+    message:
+      "Remove the payment screen background? The default background will be used instead.",
+    confirmLabel: "Remove",
+  });
+  if (!ok) return;
   store.clearPaymentBackground();
 }
-function clearTitleBackground() {
+async function clearTitleBackground() {
+  const ok = await confirmDelete({
+    title: "Remove title background?",
+    message:
+      "Remove the title screen background? The default background will be used instead.",
+    confirmLabel: "Remove",
+  });
+  if (!ok) return;
   store.clearTitleBackground();
 }
 
@@ -567,8 +600,44 @@ function onLibraryFontChange(event: Event) {
   reader.readAsDataURL(file);
 }
 
+async function clearCustomDisplayFont() {
+  const ok = await confirmDelete({
+    title: "Remove display font?",
+    message: "Remove the custom display font? The default font will be used instead.",
+    confirmLabel: "Remove",
+  });
+  if (!ok) return;
+  store.clearCustomDisplayFont();
+}
+
+async function clearCustomBodyFont() {
+  const ok = await confirmDelete({
+    title: "Remove body font?",
+    message: "Remove the custom body font? The default font will be used instead.",
+    confirmLabel: "Remove",
+  });
+  if (!ok) return;
+  store.clearCustomBodyFont();
+}
+
+async function removeImportedFont(font: { id: string; family: string }) {
+  const ok = await confirmDelete({
+    title: "Remove font?",
+    message: `Remove “${font.family}”? Text using it will fall back to a default font.`,
+    confirmLabel: "Remove",
+  });
+  if (!ok) return;
+  store.removeImportedFont(font.id);
+}
+
 // Filters (camera): add via .cube LUT or Lightroom .xmp; toggle On/Off per filter
-function removeFilter(id: string) {
+async function removeFilter(id: string) {
+  const name = store.filters.find((f) => f.id === id)?.name ?? "this filter";
+  const ok = await confirmDelete({
+    title: "Delete filter?",
+    message: `Delete “${name}”? This cannot be undone.`,
+  });
+  if (!ok) return;
   store.removeFilter(id);
 }
 
@@ -594,10 +663,17 @@ const filterMediaInputRef = ref<HTMLInputElement | null>(null);
 const filterMediaError = ref("");
 const filterMediaBusy = ref(false);
 
-const editingMediaRuntime = computed(() => {
-  const id = editingFilter.value?.id;
-  if (!id) return null;
-  return store.overlayMediaRuntime[id] ?? null;
+const editingOverlayRows = computed<MediaOverlayRow[]>(() => {
+  const f = editingFilter.value;
+  if (!f) return [];
+  return filterMediaOverlays(f).map((layer) => ({
+    id: layer.id,
+    name: layer.mediaName,
+    blendMode: layer.blendMode,
+    opacity: layer.opacity,
+    kind: store.overlayMediaFor(f.id, layer.id)?.type ?? layer.mediaType,
+    previewUrl: store.overlayMediaFor(f.id, layer.id)?.url ?? null,
+  }));
 });
 
 function triggerFilterMediaUpload() {
@@ -612,23 +688,25 @@ function onFilterMediaVideoError() {
 
 async function onFilterMediaChange(event: Event) {
   const input = event.target as HTMLInputElement;
-  const file = input.files?.[0];
+  const files = [...(input.files ?? [])];
   input.value = "";
   filterMediaError.value = "";
   const f = editingFilter.value;
-  if (!file || !f) return;
-  const looksRight =
-    file.type.startsWith("image/") ||
-    file.type.startsWith("video/") ||
-    /\.(png|jpe?g|webp|gif|mp4|mov|m4v|webm)$/i.test(file.name);
-  if (!looksRight) {
-    filterMediaError.value = `Use a PNG, JPEG, MP4, or MOV file (${file.name}).`;
-    return;
-  }
+  if (!files.length || !f) return;
   filterMediaBusy.value = true;
   try {
-    const ok = await store.setFilterMediaOverlayFile(f.id, file);
-    if (!ok) filterMediaError.value = "Couldn't save the overlay file.";
+    for (const file of files) {
+      const looksRight =
+        file.type.startsWith("image/") ||
+        file.type.startsWith("video/") ||
+        /\.(png|jpe?g|webp|gif|mp4|mov|m4v|webm)$/i.test(file.name);
+      if (!looksRight) {
+        filterMediaError.value = `Use a PNG, JPEG, MP4, or MOV file (${file.name}).`;
+        continue;
+      }
+      const ok = await store.addFilterMediaOverlayFile(f.id, file);
+      if (!ok) filterMediaError.value = `Couldn't save ${file.name}.`;
+    }
   } catch (e) {
     console.error("[Settings] Filter overlay media upload failed:", e);
     filterMediaError.value = e instanceof Error ? e.message : "Upload failed.";
@@ -639,13 +717,34 @@ async function onFilterMediaChange(event: Event) {
 
 function updateMediaOverlay(
   f: CameraFilter,
+  overlayId: string,
   patch: Partial<FilterMediaOverlay>,
 ) {
-  if (!f.mediaOverlay) return;
-  store.setFilterMediaOverlay(f.id, { ...f.mediaOverlay, ...patch });
+  store.updateFilterMediaOverlay(f.id, overlayId, patch);
 }
 
-function removeFilterMedia(f: CameraFilter) {
+async function removeFilterMedia(f: CameraFilter | null, overlayId: string, name: string) {
+  if (!f) return;
+  const ok = await confirmDelete({
+    title: "Delete overlay?",
+    message: `Delete “${name}” from “${f.name}”?`,
+    confirmLabel: "Delete",
+  });
+  if (!ok) return;
+  filterMediaError.value = "";
+  void store.removeFilterMediaOverlay(f.id, overlayId);
+}
+
+async function removeAllFilterMedia(f: CameraFilter | null) {
+  if (!f) return;
+  const layers = filterMediaOverlays(f);
+  if (!layers.length) return;
+  const ok = await confirmDelete({
+    title: "Delete all overlays?",
+    message: `Delete all ${layers.length} overlays from “${f.name}”?`,
+    confirmLabel: "Delete",
+  });
+  if (!ok) return;
   filterMediaError.value = "";
   void store.clearFilterMediaOverlay(f.id);
 }
@@ -744,13 +843,22 @@ function updateAdjustmentFromInput(
   updateAdjustment(key, clamped);
 }
 
-function updateMediaOpacityFromInput(raw: string) {
+function overlayFieldPatch(patch: MediaOverlayPatch): Partial<FilterMediaOverlay> {
+  return {
+    ...(patch.name !== undefined ? { mediaName: patch.name } : {}),
+    ...(patch.blendMode !== undefined ? { blendMode: patch.blendMode } : {}),
+    ...(patch.opacity !== undefined ? { opacity: patch.opacity } : {}),
+  };
+}
+
+function onEditingOverlayUpdate(id: string, patch: MediaOverlayPatch) {
   const f = editingFilter.value;
   if (!f) return;
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return;
-  const pct = Math.min(100, Math.max(0, Math.round(n)));
-  updateMediaOverlay(f, { opacity: pct / 100 });
+  updateMediaOverlay(f, id, overlayFieldPatch(patch));
+}
+
+function onEditingOverlayDelete(row: MediaOverlayRow) {
+  void removeFilterMedia(editingFilter.value, row.id, row.name);
 }
 
 function adjPct(value: number, min: number, max: number) {
@@ -784,7 +892,13 @@ function onCameraFrameSvgChange(event: Event) {
   };
   reader.readAsDataURL(file);
 }
-function clearCameraFrameSvg() {
+async function clearCameraFrameSvg() {
+  const ok = await confirmDelete({
+    title: "Remove camera frame?",
+    message: "Remove the custom camera frame?",
+    confirmLabel: "Remove",
+  });
+  if (!ok) return;
   store.setCameraFrameSvgUrl(null);
   if (cameraFrameSvgInputRef.value) cameraFrameSvgInputRef.value.value = "";
 }
@@ -940,6 +1054,7 @@ function fillAddTemplateForm(partial: {
   thumbnailActiveUrl?: string;
   cells?: TemplateCell[];
   printerSlot?: TemplatePrinterSlot;
+  mediaOverlays?: FilterMediaOverlay[];
 }) {
   if (partial.name !== undefined) newTemplateName.value = partial.name;
   if (partial.paperSize) {
@@ -962,6 +1077,9 @@ function fillAddTemplateForm(partial: {
   if (partial.price !== undefined) newTemplatePrice.value = partial.price;
   if (partial.frameImageUrl !== undefined) {
     newTemplateFrameImageUrl.value = partial.frameImageUrl;
+  }
+  if (partial.mediaOverlays) {
+    layoutMediaOverlays.value = partial.mediaOverlays.map((layer) => ({ ...layer }));
   }
   if (partial.frameRows) newTemplateFrameRows.value = partial.frameRows;
   if (partial.frameCols) newTemplateFrameCols.value = partial.frameCols;
@@ -1009,6 +1127,7 @@ function openLayoutEditor(t: Template) {
     thumbnailActiveUrl: t.thumbnailActiveUrl || "",
     cells: t.cells || [],
     printerSlot: t.printerSlot === "secondary" ? "secondary" : "primary",
+    mediaOverlays: t.mediaOverlays || [],
   });
 }
 
@@ -1247,14 +1366,182 @@ async function clearLayoutEditor() {
 }
 const newTemplateName = ref("");
 const newTemplateFrameImageUrl = ref("");
+
+type LayoutMediaDraft = FilterMediaOverlay & { previewUrl?: string };
+const layoutMediaOverlays = ref<LayoutMediaDraft[]>([]);
+const layoutMediaInputRef = ref<HTMLInputElement | null>(null);
+const layoutMediaBusy = ref(false);
+const layoutMediaError = ref("");
+const pendingLayoutMediaFiles = new Map<string, File>();
+const removedLayoutMediaIds = new Set<string>();
+
+function resetLayoutMediaDrafts() {
+  for (const layer of layoutMediaOverlays.value) {
+    if (layer.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(layer.previewUrl);
+  }
+  pendingLayoutMediaFiles.clear();
+  removedLayoutMediaIds.clear();
+  layoutMediaOverlays.value = [];
+  layoutMediaError.value = "";
+}
+
+function layoutMediaPayload(): FilterMediaOverlay[] {
+  return layoutMediaOverlays.value.map((layer) => ({
+    id: layer.id,
+    blendMode: layer.blendMode,
+    opacity: layer.opacity,
+    mediaType: layer.mediaType,
+    mediaName: layer.mediaName.trim() || "overlay",
+    ...(layer.src ? { src: layer.src } : {}),
+  }));
+}
+
+async function flushLayoutMediaFiles(templateId: string) {
+  for (const [overlayId, file] of pendingLayoutMediaFiles) {
+    const ok = await store.saveLayoutOverlayFile(templateId, overlayId, file);
+    if (!ok) layoutMediaError.value = `Couldn't save ${file.name}.`;
+  }
+  for (const overlayId of removedLayoutMediaIds) {
+    await store.clearLayoutOverlayFile(templateId, overlayId);
+  }
+  pendingLayoutMediaFiles.clear();
+  removedLayoutMediaIds.clear();
+}
+
+function layoutMediaPreview(layer: LayoutMediaDraft): string {
+  if (layer.previewUrl) return layer.previewUrl;
+  if (layer.src) return layer.src;
+  const id = addTemplateEditId.value;
+  if (!id) return "";
+  return store.overlayMediaFor(store.layoutOverlayOwner(id), layer.id)?.url ?? "";
+}
+
+const layoutOverlayRows = computed<MediaOverlayRow[]>(() =>
+  layoutMediaOverlays.value.map((layer) => ({
+    id: layer.id,
+    name: layer.mediaName,
+    blendMode: layer.blendMode,
+    opacity: layer.opacity,
+    kind: layer.mediaType,
+    previewUrl: layoutMediaPreview(layer) || null,
+  })),
+);
+
+function onLayoutOverlayUpdate(id: string, patch: MediaOverlayPatch) {
+  updateLayoutMedia(id, overlayFieldPatch(patch));
+}
+
+function onLayoutOverlayDelete(row: MediaOverlayRow) {
+  const layer = layoutMediaOverlays.value.find((item) => item.id === row.id);
+  if (layer) void removeLayoutMedia(layer);
+}
+
+function triggerLayoutMediaUpload() {
+  if (layoutMediaBusy.value) return;
+  layoutMediaInputRef.value?.click();
+}
+
+function readFileDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+}
+
+async function onLayoutMediaChange(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const files = [...(input.files ?? [])];
+  input.value = "";
+  layoutMediaError.value = "";
+  if (!files.length) return;
+  layoutMediaBusy.value = true;
+  try {
+    for (const file of files) {
+      const isVideo =
+        file.type.startsWith("video/") ||
+        /\.(mp4|mov|m4v|webm)$/i.test(file.name);
+      const isImage =
+        file.type.startsWith("image/") ||
+        /\.(png|jpe?g|webp|gif)$/i.test(file.name);
+      if (!isVideo && !isImage) {
+        layoutMediaError.value = `Use a PNG, JPEG, MP4, or MOV file (${file.name}).`;
+        continue;
+      }
+      const id = `ovl_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      if (isVideo) {
+        pendingLayoutMediaFiles.set(id, file);
+        layoutMediaOverlays.value.push({
+          id,
+          blendMode: "normal",
+          opacity: 1,
+          mediaType: "video",
+          mediaName: file.name,
+          previewUrl: URL.createObjectURL(file),
+        });
+      } else {
+        const src = await readFileDataUrl(file);
+        layoutMediaOverlays.value.push({
+          id,
+          blendMode: "normal",
+          opacity: 1,
+          mediaType: "image",
+          mediaName: file.name,
+          src,
+          previewUrl: src,
+        });
+      }
+    }
+  } catch (e) {
+    layoutMediaError.value = e instanceof Error ? e.message : "Upload failed.";
+  } finally {
+    layoutMediaBusy.value = false;
+  }
+}
+
+function updateLayoutMedia(id: string, patch: Partial<LayoutMediaDraft>) {
+  layoutMediaOverlays.value = layoutMediaOverlays.value.map((layer) =>
+    layer.id === id ? { ...layer, ...patch } : layer,
+  );
+}
+
+function dropLayoutMediaDraft(layer: LayoutMediaDraft) {
+  const pending = pendingLayoutMediaFiles.get(layer.id);
+  if (pending) pendingLayoutMediaFiles.delete(layer.id);
+  else removedLayoutMediaIds.add(layer.id);
+  if (layer.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(layer.previewUrl);
+}
+
+async function removeLayoutMedia(layer: LayoutMediaDraft) {
+  const ok = await confirmDelete({
+    title: "Delete overlay?",
+    message: `Delete “${layer.mediaName}” from this layout?`,
+    confirmLabel: "Delete",
+  });
+  if (!ok) return;
+  dropLayoutMediaDraft(layer);
+  layoutMediaOverlays.value = layoutMediaOverlays.value.filter(
+    (item) => item.id !== layer.id,
+  );
+}
+
+async function removeAllLayoutMedia() {
+  const layers = [...layoutMediaOverlays.value];
+  if (!layers.length) return;
+  const ok = await confirmDelete({
+    title: "Delete all overlays?",
+    message: `Delete all ${layers.length} overlays from this layout?`,
+    confirmLabel: "Delete",
+  });
+  if (!ok) return;
+  for (const layer of layers) dropLayoutMediaDraft(layer);
+  layoutMediaOverlays.value = [];
+}
 const newTemplateCells = ref<TemplateCell[]>([]);
 const addTemplateEditId = ref<string | null>(null);
 const frameImageInputRef = ref<HTMLInputElement | null>(null);
 
-// Keyboard state for template name input
-const showTemplateNameKeyboard = ref(false);
-const keyboardInputDetected = ref(false);
-let templateNameBlurTimeout: ReturnType<typeof setTimeout> | null = null;
 const newTemplateThumbnailDefaultUrl = ref("");
 const newTemplateThumbnailActiveUrl = ref("");
 const thumbnailDefaultInputRef = ref<HTMLInputElement | null>(null);
@@ -1395,6 +1682,91 @@ const currentTemplatePaperSpec = computed(() =>
 const newTemplateCellMargin = ref<number>(24);
 const newTemplateCellGap = ref<number>(24);
 const newTemplateCellZoom = ref<number>(1);
+/** -1 means Zoom, Across, and Down still apply to every slot that has no value of its own. */
+const slotZoomState = ref({ index: -1, zoom: 1, offsetX: 0, offsetY: 0 });
+const layoutEditorRef = ref<{
+  setSelectedZoom: (zoom: number) => void;
+  setSelectedOffset: (axis: "x" | "y", value: number) => void;
+  beginZoomUndo: () => void;
+  endZoomUndo: () => void;
+} | null>(null);
+
+const templateZoomValue = computed(() =>
+  slotZoomState.value.index >= 0
+    ? slotZoomState.value.zoom
+    : newTemplateCellZoom.value,
+);
+
+const templateZoomLabel = computed(() =>
+  slotZoomState.value.index >= 0
+    ? `Slot ${slotZoomState.value.index + 1} zoom (${templateZoomValue.value.toFixed(2)}×)`
+    : `Zoom all (${newTemplateCellZoom.value.toFixed(2)}×)`,
+);
+
+const templateOffsetXValue = computed(() =>
+  slotZoomState.value.index >= 0
+    ? slotZoomState.value.offsetX
+    : newTemplateOffsetX.value,
+);
+const templateOffsetYValue = computed(() =>
+  slotZoomState.value.index >= 0
+    ? slotZoomState.value.offsetY
+    : newTemplateOffsetY.value,
+);
+
+const templateAcrossLabel = computed(() =>
+  slotZoomState.value.index >= 0
+    ? `Slot ${slotZoomState.value.index + 1} across ${templateOffsetXValue.value}%`
+    : `Across all ${newTemplateOffsetX.value}%`,
+);
+const templateDownLabel = computed(() =>
+  slotZoomState.value.index >= 0
+    ? `Slot ${slotZoomState.value.index + 1} down ${templateOffsetYValue.value}%`
+    : `Down all ${newTemplateOffsetY.value}%`,
+);
+
+function onSlotZoomState(state: {
+  index: number;
+  zoom: number;
+  offsetX: number;
+  offsetY: number;
+}) {
+  slotZoomState.value = state;
+}
+
+function onTemplateZoomPointerDown() {
+  if (slotZoomState.value.index >= 0) layoutEditorRef.value?.beginZoomUndo();
+}
+
+function onTemplateZoomPointerUp() {
+  if (slotZoomState.value.index >= 0) layoutEditorRef.value?.endZoomUndo();
+}
+
+function onTemplateZoomInput(event: Event) {
+  const value = Number((event.target as HTMLInputElement).value);
+  if (!Number.isFinite(value)) return;
+  if (slotZoomState.value.index >= 0) {
+    slotZoomState.value = { ...slotZoomState.value, zoom: value };
+    layoutEditorRef.value?.setSelectedZoom(value);
+    return;
+  }
+  newTemplateCellZoom.value = value;
+}
+
+function onTemplateOffsetInput(axis: "x" | "y", event: Event) {
+  const value = Number((event.target as HTMLInputElement).value);
+  if (!Number.isFinite(value)) return;
+  if (slotZoomState.value.index >= 0) {
+    slotZoomState.value = {
+      ...slotZoomState.value,
+      ...(axis === "x" ? { offsetX: value } : { offsetY: value }),
+    };
+    layoutEditorRef.value?.setSelectedOffset(axis, value);
+    return;
+  }
+  if (axis === "x") newTemplateOffsetX.value = value;
+  else newTemplateOffsetY.value = value;
+}
 const newTemplatePrice = ref<number>(0);
 
 // ── Live preview canvas (the "sandbox, brought into the form") ──────
@@ -1707,6 +2079,7 @@ function openPhotoLayoutFromAddForm() {
 }
 
 function openAddTemplateModal() {
+  resetLayoutMediaDrafts();
   addTemplateEditId.value = null;
   newTemplateName.value = "";
   newTemplateFrameImageUrl.value = "";
@@ -1727,13 +2100,6 @@ function openAddTemplateModal() {
   newTemplateThumbnailActiveUrl.value = "";
   newTemplatePrice.value = 0;
   showAddTemplateModal.value = true;
-  // Reset keyboard state
-  showTemplateNameKeyboard.value = false;
-  keyboardInputDetected.value = false;
-  if (templateNameBlurTimeout) {
-    clearTimeout(templateNameBlurTimeout);
-    templateNameBlurTimeout = null;
-  }
   scheduleTemplatePreviewRedraw();
 }
 
@@ -1748,7 +2114,13 @@ function onFrameImageChange(event: Event) {
   reader.readAsDataURL(file);
 }
 
-function clearFrameImage() {
+async function clearFrameImage() {
+  const ok = await confirmDelete({
+    title: "Remove frame image?",
+    message: "Remove the frame image from this template?",
+    confirmLabel: "Remove",
+  });
+  if (!ok) return;
   newTemplateFrameImageUrl.value = "";
   if (frameImageInputRef.value) frameImageInputRef.value.value = "";
 }
@@ -1783,12 +2155,24 @@ function onThumbnailActiveChange(event: Event) {
   reader.readAsDataURL(file);
 }
 
-function clearThumbnailDefault() {
+async function clearThumbnailDefault() {
+  const ok = await confirmDelete({
+    title: "Remove thumbnail?",
+    message: "Remove the default thumbnail from this template?",
+    confirmLabel: "Remove",
+  });
+  if (!ok) return;
   newTemplateThumbnailDefaultUrl.value = "";
   if (thumbnailDefaultInputRef.value) thumbnailDefaultInputRef.value.value = "";
 }
 
-function clearThumbnailActive() {
+async function clearThumbnailActive() {
+  const ok = await confirmDelete({
+    title: "Remove thumbnail?",
+    message: "Remove the selected thumbnail from this template?",
+    confirmLabel: "Remove",
+  });
+  if (!ok) return;
   newTemplateThumbnailActiveUrl.value = "";
   if (thumbnailActiveInputRef.value) thumbnailActiveInputRef.value.value = "";
 }
@@ -1806,47 +2190,6 @@ function triggerThumbnailActiveInput() {
 function closeAddTemplateModal() {
   showAddTemplateModal.value = false;
   addTemplateEditId.value = null;
-  // Close keyboard when modal closes
-  showTemplateNameKeyboard.value = false;
-  keyboardInputDetected.value = false;
-  if (templateNameBlurTimeout) {
-    clearTimeout(templateNameBlurTimeout);
-    templateNameBlurTimeout = null;
-  }
-}
-
-function handleTemplateNameClick(event: MouseEvent | TouchEvent) {
-  keyboardInputDetected.value = false;
-
-  if (templateNameBlurTimeout) {
-    clearTimeout(templateNameBlurTimeout);
-    templateNameBlurTimeout = null;
-  }
-
-  showTemplateNameKeyboard.value = true;
-
-  const input = event.target as HTMLInputElement;
-  if (input) {
-    input.focus();
-  }
-}
-
-function handleTemplateNameFocus() {
-  if (keyboardInputDetected.value) {
-    keyboardInputDetected.value = false;
-    return;
-  }
-
-  if (templateNameBlurTimeout) {
-    clearTimeout(templateNameBlurTimeout);
-    templateNameBlurTimeout = null;
-  }
-
-  showTemplateNameKeyboard.value = true;
-}
-
-function handleTemplateNameKeyDown(_event: KeyboardEvent) {
-  keyboardInputDetected.value = true;
 }
 
 async function submitAddTemplate() {
@@ -1912,15 +2255,18 @@ async function submitAddTemplate() {
     thumbnailActiveUrl,
     cells,
     printerSlot: newTemplatePrinterSlot.value,
+    mediaOverlays: layoutMediaPayload(),
   };
   const price = Number(newTemplatePrice.value);
   if (addTemplateEditId.value) {
     await store.updateTemplate(addTemplateEditId.value, payload);
+    await flushLayoutMediaFiles(addTemplateEditId.value);
     if (!Number.isNaN(price) && price >= 0) {
       dashboardStore.setPricePerTemplate(addTemplateEditId.value, price);
     }
   } else {
     const template = store.addTemplate({ ...payload, isActive: true });
+    await flushLayoutMediaFiles(template.id);
     if (!Number.isNaN(price) && price >= 0) {
       dashboardStore.setPricePerTemplate(template.id, price);
     }
@@ -1949,11 +2295,12 @@ function isTemplateActive(template: Template): boolean {
   return foundTemplate ? foundTemplate.isActive !== false : true;
 }
 
-function handleDeleteTemplate(template: Template, event?: Event) {
+async function handleDeleteTemplate(template: Template, event?: Event) {
   event?.stopPropagation();
-  const confirmed = confirm(
-    `Delete template "${template.name}"?\n\nThis cannot be undone.`,
-  );
+  const confirmed = await confirmDelete({
+    title: "Delete template?",
+    message: `Delete “${template.name}”? This cannot be undone.`,
+  });
   if (confirmed) {
     store.removeTemplate(template.id);
     if (addTemplateEditId.value === template.id) {
@@ -1981,23 +2328,6 @@ function toggleAddTemplateActive() {
 function deleteAddTemplate() {
   const t = addTemplateEditing.value;
   if (t) handleDeleteTemplate(t);
-}
-
-const showNameKeyboardDialog = computed({
-  get: () => showTemplateNameKeyboard.value,
-  set: (open: boolean) => {
-    if (!open) showTemplateNameKeyboard.value = false;
-  },
-});
-
-const keyboardDialogValue = computed(() => newTemplateName.value);
-
-function updateKeyboardDialogValue(value: string) {
-  newTemplateName.value = value;
-}
-
-function closeNameKeyboardDialog() {
-  showTemplateNameKeyboard.value = false;
 }
 
 function templatePriceLabel(id: string): string {
@@ -2687,7 +3017,7 @@ function templatePriceLabel(id: string): string {
                 type="button"
                 class="upload-card-remove"
                 aria-label="Remove display font"
-                @click.stop="store.clearCustomDisplayFont()"
+                @click.stop="clearCustomDisplayFont"
               >
                 ×
               </button>
@@ -2721,7 +3051,7 @@ function templatePriceLabel(id: string): string {
                 type="button"
                 class="upload-card-remove"
                 aria-label="Remove body font"
-                @click.stop="store.clearCustomBodyFont()"
+                @click.stop="clearCustomBodyFont"
               >
                 ×
               </button>
@@ -2755,7 +3085,7 @@ function templatePriceLabel(id: string): string {
               type="button"
               class="upload-card-remove"
               :aria-label="`Remove ${font.family}`"
-              @click="store.removeImportedFont(font.id)"
+              @click="removeImportedFont(font)"
             >
               ×
             </button>
@@ -3179,11 +3509,11 @@ function templatePriceLabel(id: string): string {
                     </label>
                   </template>
                   <span
-                    v-if="f.mediaOverlay"
+                    v-if="filterMediaOverlays(f).length"
                     class="filter-overlay-media-tag"
-                    :title="f.mediaOverlay.mediaName"
+                    :title="filterMediaOverlays(f).map((layer) => layer.mediaName).join(', ')"
                   >
-                    {{ f.mediaOverlay.mediaType === "video" ? "MOV" : "IMG" }}
+                    {{ filterMediaOverlays(f).length }} overlay{{ filterMediaOverlays(f).length === 1 ? "" : "s" }}
                   </span>
                 </div>
               </td>
@@ -3220,16 +3550,20 @@ function templatePriceLabel(id: string): string {
           </label>
         </div>
         <div v-if="editingFilter" class="filter-adjust">
-          <h3 class="filter-adjust-title">Media overlay</h3>
+          <MediaOverlayList
+            title="Media overlays"
+            :rows="editingOverlayRows"
+            @update="onEditingOverlayUpdate"
+            @delete="onEditingOverlayDelete"
+            @delete-all="removeAllFilterMedia(editingFilter)"
+            @video-error="onFilterMediaVideoError"
+          />
           <div
             class="upload-card upload-card--thumb"
-            :class="{
-              'upload-card--filled': !!editingMediaRuntime,
-              'upload-card--busy': filterMediaBusy,
-            }"
+            :class="{ 'upload-card--busy': filterMediaBusy }"
             role="button"
             tabindex="0"
-            aria-label="Upload PNG, JPEG, MP4, or MOV overlay"
+            aria-label="Add PNG, JPEG, MP4, or MOV overlays"
             @click="triggerFilterMediaUpload"
             @keydown.enter.prevent="triggerFilterMediaUpload"
             @keydown.space.prevent="triggerFilterMediaUpload"
@@ -3237,6 +3571,7 @@ function templatePriceLabel(id: string): string {
             <input
               ref="filterMediaInputRef"
               type="file"
+              multiple
               :accept="FILTER_MEDIA_ACCEPT"
               class="upload-card-input"
               aria-hidden="true"
@@ -3244,88 +3579,11 @@ function templatePriceLabel(id: string): string {
               @change="onFilterMediaChange"
               @click.stop
             />
-            <template v-if="editingMediaRuntime">
-              <video
-                v-if="editingMediaRuntime.type === 'video'"
-                :src="editingMediaRuntime.url"
-                class="upload-card-preview"
-                muted
-                loop
-                autoplay
-                playsinline
-                @error="onFilterMediaVideoError"
-              />
-              <img
-                v-else
-                :src="editingMediaRuntime.url"
-                alt=""
-                class="upload-card-preview"
-              />
-              <button
-                type="button"
-                class="upload-card-remove"
-                aria-label="Remove overlay file"
-                @click.prevent.stop="removeFilterMedia(editingFilter)"
-              >
-                ×
-              </button>
-            </template>
-            <template v-else>
-              <span class="upload-card-text">
-                {{ filterMediaBusy ? "Saving…" : "PNG / JPEG / MP4 / MOV" }}
-              </span>
-            </template>
+            <span class="upload-card-text">
+              {{ filterMediaBusy ? "Saving…" : "PNG / JPEG / MP4 / MOV" }}
+            </span>
           </div>
           <p v-if="filterMediaError" class="booth-warning">{{ filterMediaError }}</p>
-          <p
-            v-else-if="editingFilter.mediaOverlay"
-            class="filter-adjust-hint"
-          >
-            {{ editingFilter.mediaOverlay.mediaName }}
-          </p>
-          <template v-if="editingFilter.mediaOverlay">
-            <label class="filter-media-blend">
-              <span>Blend</span>
-              <select
-                class="filter-overlay-mode"
-                :value="editingFilter.mediaOverlay.blendMode"
-                aria-label="Media overlay blend mode"
-                @change="updateMediaOverlay(editingFilter, { blendMode: ($event.target as HTMLSelectElement).value as BlendMode })"
-              >
-                <option
-                  v-for="m in BLEND_MODES"
-                  :key="m.value"
-                  :value="m.value"
-                >
-                  {{ m.label }}
-                </option>
-              </select>
-            </label>
-            <label class="filter-adjust-row">
-              <span>Opacity</span>
-              <input
-                type="range"
-                min="0"
-                max="100"
-                step="1"
-                :value="Math.round(editingFilter.mediaOverlay.opacity * 100)"
-                :style="{ '--range-pct': `${Math.round(editingFilter.mediaOverlay.opacity * 100)}%` }"
-                aria-label="Media overlay opacity"
-                @input="updateMediaOverlay(editingFilter, { opacity: Number(($event.target as HTMLInputElement).value) / 100 })"
-              />
-              <input
-                type="number"
-                class="filter-adjust-value-input"
-                min="0"
-                max="100"
-                step="1"
-                :value="Math.round(editingFilter.mediaOverlay.opacity * 100)"
-                aria-label="Media overlay opacity value"
-                @change="updateMediaOpacityFromInput(($event.target as HTMLInputElement).value)"
-                @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
-              />
-            </label>
-          </template>
         </div>
         <div v-if="editingFilter" class="filter-adjust">
           <h3 class="filter-adjust-title">Adjustments</h3>
@@ -3842,13 +4100,8 @@ function templatePriceLabel(id: string): string {
                       v-model="newTemplateName"
                       type="text"
                       class="form-input"
-                      :class="{ 'keyboard-active': showTemplateNameKeyboard }"
                       placeholder="e.g. My Strip 5"
                       required
-                      @click="handleTemplateNameClick"
-                      @touchstart="handleTemplateNameClick"
-                      @focus="handleTemplateNameFocus"
-                      @keydown="handleTemplateNameKeyDown"
                     />
                   </div>
                   <div class="form-row-field form-row-field--price">
@@ -4030,39 +4283,51 @@ function templatePriceLabel(id: string): string {
                     />
                   </div>
                   <div class="frame-layout-field frame-layout-field--wide">
-                    <label class="form-sublabel">Zoom ({{ newTemplateCellZoom.toFixed(2) }}×)</label>
+                    <label class="form-sublabel">{{ templateZoomLabel }}</label>
                     <input
-                      v-model.number="newTemplateCellZoom"
+                      :value="templateZoomValue"
                       type="range"
                       class="form-range"
                       min="0.5"
                       max="2"
                       step="0.01"
-                      :style="{ '--range-pct': `${((newTemplateCellZoom - 0.5) / 1.5) * 100}%` }"
+                      :style="{ '--range-pct': `${((templateZoomValue - 0.5) / 1.5) * 100}%` }"
+                      @pointerdown="onTemplateZoomPointerDown"
+                      @pointerup="onTemplateZoomPointerUp"
+                      @pointercancel="onTemplateZoomPointerUp"
+                      @input="onTemplateZoomInput"
                     />
                   </div>
                   <div class="frame-layout-field">
-                    <label class="form-sublabel">Across {{ newTemplateOffsetX }}%</label>
+                    <label class="form-sublabel">{{ templateAcrossLabel }}</label>
                     <input
-                      v-model.number="newTemplateOffsetX"
+                      :value="templateOffsetXValue"
                       type="range"
                       class="form-range"
                       min="-50"
                       max="50"
                       step="1"
-                      :style="{ '--range-pct': `${newTemplateOffsetX + 50}%` }"
+                      :style="{ '--range-pct': `${templateOffsetXValue + 50}%` }"
+                      @pointerdown="onTemplateZoomPointerDown"
+                      @pointerup="onTemplateZoomPointerUp"
+                      @pointercancel="onTemplateZoomPointerUp"
+                      @input="onTemplateOffsetInput('x', $event)"
                     />
                   </div>
                   <div class="frame-layout-field">
-                    <label class="form-sublabel">Down {{ newTemplateOffsetY }}%</label>
+                    <label class="form-sublabel">{{ templateDownLabel }}</label>
                     <input
-                      v-model.number="newTemplateOffsetY"
+                      :value="templateOffsetYValue"
                       type="range"
                       class="form-range"
                       min="-50"
                       max="50"
                       step="1"
-                      :style="{ '--range-pct': `${newTemplateOffsetY + 50}%` }"
+                      :style="{ '--range-pct': `${templateOffsetYValue + 50}%` }"
+                      @pointerdown="onTemplateZoomPointerDown"
+                      @pointerup="onTemplateZoomPointerUp"
+                      @pointercancel="onTemplateZoomPointerUp"
+                      @input="onTemplateOffsetInput('y', $event)"
                     />
                   </div>
                 </div>
@@ -4117,6 +4382,40 @@ function templatePriceLabel(id: string): string {
                     <span class="upload-card-hint">PNG with transparent windows</span>
                   </template>
                 </div>
+
+                <MediaOverlayList
+                  variant="field"
+                  title="Media overlays"
+                  :rows="layoutOverlayRows"
+                  @update="onLayoutOverlayUpdate"
+                  @delete="onLayoutOverlayDelete"
+                  @delete-all="removeAllLayoutMedia"
+                />
+                <div
+                  class="upload-card upload-card--thumb"
+                  :class="{ 'upload-card--busy': layoutMediaBusy }"
+                  role="button"
+                  tabindex="0"
+                  aria-label="Add PNG, JPEG, MP4, or MOV overlays"
+                  @click="triggerLayoutMediaUpload"
+                  @keydown.enter.prevent="triggerLayoutMediaUpload"
+                >
+                  <input
+                    ref="layoutMediaInputRef"
+                    type="file"
+                    multiple
+                    accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm,.png,.jpg,.jpeg,.webp,.gif,.mp4,.mov,.m4v,.webm"
+                    class="upload-card-input"
+                    aria-hidden="true"
+                    tabindex="-1"
+                    @change="onLayoutMediaChange"
+                    @click.stop
+                  />
+                  <span class="upload-card-text">
+                    {{ layoutMediaBusy ? "Saving…" : "PNG / JPEG / MP4 / MOV" }}
+                  </span>
+                </div>
+                <p v-if="layoutMediaError" class="booth-warning">{{ layoutMediaError }}</p>
 
                 <label class="form-label">Thumbnail (selection preview)</label>
                 <div class="upload-cards-row">
@@ -4194,6 +4493,7 @@ function templatePriceLabel(id: string): string {
               <div class="add-template-col add-template-col--preview">
                 <TemplateLayoutEditor
                   :key="addTemplateEditId || 'new-template'"
+                  ref="layoutEditorRef"
                   v-model="newTemplateCells"
                   :photo-count="shotPlan.shots"
                   :frame-image-url="newTemplateFrameImageUrl || undefined"
@@ -4210,6 +4510,7 @@ function templatePriceLabel(id: string): string {
                   :cell-offset-y="newTemplateOffsetY"
                   :fit-mode="newTemplateFitMode"
                   embedded
+                  @slot-zoom-state="onSlotZoomState"
                   @update:frame-image-url="(url) => { newTemplateFrameImageUrl = url; }"
                   @update:paper-size="(size) => { applyPaperSizeToForm(size); }"
                   @update:photo-count="(n) => { newTemplateShots = n; }"
@@ -4256,32 +4557,6 @@ function templatePriceLabel(id: string): string {
       </div>
     </AdminFormModal>
 
-    <AdminFormModal
-      v-model:open="showNameKeyboardDialog"
-      title="Template name"
-      description="Type with the on-screen keys, then Done."
-      size="large"
-      nested
-    >
-      <form class="name-keyboard-dialog" @submit.prevent="closeNameKeyboardDialog">
-        <input
-          :value="keyboardDialogValue"
-          type="text"
-          class="form-input"
-          placeholder="e.g. My Strip 5"
-          @input="updateKeyboardDialogValue(($event.target as HTMLInputElement).value)"
-        />
-        <OnScreenKeyboard
-          :model-value="keyboardDialogValue"
-          input-type="text"
-          @update:model-value="updateKeyboardDialogValue"
-          @enter="closeNameKeyboardDialog"
-        />
-        <div class="modal-actions">
-          <button type="submit" class="btn btn-primary">Done</button>
-        </div>
-      </form>
-    </AdminFormModal>
   </div>
 </template>
 
@@ -5251,19 +5526,6 @@ function templatePriceLabel(id: string): string {
   border-radius: 4px;
   background: var(--color-brown-dark);
   color: var(--color-cream);
-}
-
-.filter-media-blend {
-  display: flex;
-  flex-direction: column;
-  gap: 0.3rem;
-  font-size: 0.8rem;
-  font-weight: 600;
-  color: var(--color-brown-dark);
-}
-
-.filter-media-blend .filter-overlay-mode {
-  width: 100%;
 }
 
 .filters-table-status {

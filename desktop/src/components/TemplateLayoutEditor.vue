@@ -17,6 +17,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { usePhotoboothStore } from "@/stores/photobooth";
+import { confirmDelete } from "@/composables/useConfirmDialog";
 import {
   openVideoStream,
   stopWebcamTracks,
@@ -91,6 +92,10 @@ const emit = defineEmits<{
   (e: "update:paperHeightIn", inches: number): void;
   (e: "update:photoCount", count: number): void;
   (e: "update:layoutName", name: string): void;
+  (
+    e: "slotZoomState",
+    state: { index: number; zoom: number; offsetX: number; offsetY: number },
+  ): void;
 }>();
 
 const stage = ref<HTMLElement | null>(null);
@@ -343,9 +348,16 @@ async function seed() {
   commit();
 }
 
-function resetLayout() {
+async function resetLayout() {
+  const ok = await confirmDelete({
+    title: "Reset layout?",
+    message:
+      "Reset this photo layout? Hand-placed slots will be replaced with the default grid.",
+    confirmLabel: "Reset",
+  });
+  if (!ok) return;
   snapshot();
-  seed();
+  await seed();
 }
 
 async function exportLayout() {
@@ -562,8 +574,13 @@ function duplicateSlot() {
   commit();
 }
 
-function deleteSlot() {
+async function deleteSlot() {
   if (selected.value < 0 || cells.value.length <= 1) return;
+  const ok = await confirmDelete({
+    title: "Delete photo slot?",
+    message: "Remove this photo slot from the layout?",
+  });
+  if (!ok) return;
   snapshot();
   cells.value = cells.value.filter((_, i) => i !== selected.value);
   selected.value = -1;
@@ -876,11 +893,118 @@ function slotStyle(c: TemplateCell) {
   };
 }
 
+const SLOT_ZOOM_MIN = 0.5;
+const SLOT_ZOOM_MAX = 2;
+
+function templateZoom() {
+  return Math.max(0.1, props.cellZoom ?? 1);
+}
+
+/** This slot's zoom, or the sheet-wide zoom when the slot has none. */
+function effectiveSlotZoom(cell: TemplateCell) {
+  const own = cell.zoom;
+  if (typeof own === "number" && own > 0) return Math.max(0.1, own);
+  return templateZoom();
+}
+
+const selectedZoom = computed(() => {
+  const cell = cells.value[selected.value];
+  return cell ? effectiveSlotZoom(cell) : templateZoom();
+});
+
+function setSelectedZoom(raw: number) {
+  const cell = cells.value[selected.value];
+  if (!cell) return;
+  const next = Math.max(SLOT_ZOOM_MIN, Math.min(SLOT_ZOOM_MAX, raw));
+  const rounded = Math.round(next * 100) / 100;
+  if (Math.abs(rounded - templateZoom()) < 0.005) delete cell.zoom;
+  else cell.zoom = rounded;
+  commit();
+}
+
+function templateOffsetX() {
+  return clampPreviewOffset(props.cellOffsetX ?? 0);
+}
+function templateOffsetY() {
+  return clampPreviewOffset(props.cellOffsetY ?? 0);
+}
+
+function effectiveSlotOffsetX(cell: TemplateCell) {
+  if (typeof cell.offsetX === "number") return clampPreviewOffset(cell.offsetX);
+  return templateOffsetX();
+}
+function effectiveSlotOffsetY(cell: TemplateCell) {
+  if (typeof cell.offsetY === "number") return clampPreviewOffset(cell.offsetY);
+  return templateOffsetY();
+}
+
+const selectedOffsetX = computed(() => {
+  const cell = cells.value[selected.value];
+  return cell ? effectiveSlotOffsetX(cell) : templateOffsetX();
+});
+const selectedOffsetY = computed(() => {
+  const cell = cells.value[selected.value];
+  return cell ? effectiveSlotOffsetY(cell) : templateOffsetY();
+});
+
+function setSelectedOffset(axis: "x" | "y", raw: number) {
+  const cell = cells.value[selected.value];
+  if (!cell) return;
+  const rounded = Math.round(clampPreviewOffset(raw));
+  const sheet = axis === "x" ? templateOffsetX() : templateOffsetY();
+  const key = axis === "x" ? "offsetX" : "offsetY";
+  if (Math.abs(rounded - sheet) < 0.5) delete cell[key];
+  else cell[key] = rounded;
+  commit();
+}
+
+watch(
+  [selected, selectedZoom, selectedOffsetX, selectedOffsetY],
+  () => {
+    emit("slotZoomState", {
+      index: selected.value,
+      zoom: selectedZoom.value,
+      offsetX: selectedOffsetX.value,
+      offsetY: selectedOffsetY.value,
+    });
+  },
+  { immediate: true },
+);
+
+let zoomUndoTimer = 0;
+function onSelectedZoomInput(e: Event) {
+  beginZoomUndo();
+  setSelectedZoom(Number((e.target as HTMLInputElement).value));
+  window.clearTimeout(zoomUndoTimer);
+  zoomUndoTimer = window.setTimeout(endZoomUndo, 400);
+}
+
+let zoomUndoOpen = false;
+function beginZoomUndo() {
+  if (zoomUndoOpen) return;
+  zoomUndoOpen = true;
+  snapshot();
+}
+function endZoomUndo() {
+  zoomUndoOpen = false;
+}
+
+function onStageWheel(e: WheelEvent) {
+  if (selected.value < 0) return;
+  e.preventDefault();
+  beginZoomUndo();
+  const step = e.deltaY > 0 ? -0.04 : 0.04;
+  setSelectedZoom(selectedZoom.value + step);
+  window.clearTimeout(zoomUndoTimer);
+  zoomUndoTimer = window.setTimeout(endZoomUndo, 350);
+}
+
 function clampPreviewOffset(n: number) {
   return Math.max(-50, Math.min(50, Number.isFinite(n) ? n : 0));
 }
 
-const previewFillOn = computed(
+/** Sheet-wide preview: Test, camera, or the Zoom all / pan sliders. */
+const sheetPreviewOn = computed(
   () =>
     testShotOn.value ||
     testCameraOn.value ||
@@ -889,16 +1013,24 @@ const previewFillOn = computed(
     (props.cellOffsetY ?? 0) !== 0,
 );
 
-const previewMediaStyle = computed(() => {
-  const zoom = Math.max(0.1, props.cellZoom ?? 1);
-  const ox = clampPreviewOffset(props.cellOffsetX ?? 0);
-  const oy = clampPreviewOffset(props.cellOffsetY ?? 0);
+/** A slot zoom or pan must not fill the other cells with a cropped photo. */
+function cellPreviewOn(index: number, cell: TemplateCell) {
+  if (sheetPreviewOn.value) return true;
+  if (selected.value === index) return true;
+  if (typeof cell.zoom === "number" && cell.zoom > 0) return true;
+  return typeof cell.offsetX === "number" || typeof cell.offsetY === "number";
+}
+
+function slotMediaStyle(cell: TemplateCell) {
+  const zoom = effectiveSlotZoom(cell);
+  const ox = effectiveSlotOffsetX(cell);
+  const oy = effectiveSlotOffsetY(cell);
   return {
     objectFit: (props.fitMode === "cover" ? "cover" : "contain") as const,
     transform: `translate(${ox}%, ${oy}%) scale(${zoom})`,
     transformOrigin: "center center",
   };
-});
+}
 
 const CORNERS: { key: string; sx: -1 | 1; sy: -1 | 1 }[] = [
   { key: "tl", sx: -1, sy: -1 },
@@ -926,9 +1058,11 @@ onMounted(async () => {
   }
   if (!placeholderShotUrl.value) placeholderShotUrl.value = makePlaceholderShot();
   window.addEventListener("keydown", onKey);
+  stage.value?.addEventListener("wheel", onStageWheel, { passive: false });
 });
 
 onBeforeUnmount(() => {
+  stage.value?.removeEventListener("wheel", onStageWheel);
   window.removeEventListener("keydown", onKey);
   window.removeEventListener("pointermove", onDragMove);
   window.removeEventListener("pointerup", onDragEnd);
@@ -1002,6 +1136,13 @@ watch(
     commit();
   },
 );
+
+defineExpose({
+  setSelectedZoom,
+  setSelectedOffset,
+  beginZoomUndo,
+  endZoomUndo,
+});
 </script>
 
 <template>
@@ -1257,25 +1398,26 @@ watch(
               autoplay
               muted
               playsinline
-              :style="previewMediaStyle"
+              :style="slotMediaStyle(cell)"
               :ref="bindCameraVideo"
             />
           </div>
         </template>
-        <template v-else-if="previewFillOn">
-          <div
-            v-for="(cell, i) in cells"
-            :key="`shot-${i}`"
-            class="test-photo"
-            :style="slotStyle(cell)"
-          >
-            <img
-              :src="testShotUrl || placeholderShotUrl"
-              alt=""
-              draggable="false"
-              :style="previewMediaStyle"
-            />
-          </div>
+        <template v-else>
+          <template v-for="(cell, i) in cells" :key="`shot-${i}`">
+            <div
+              v-if="cellPreviewOn(i, cell)"
+              class="test-photo"
+              :style="slotStyle(cell)"
+            >
+              <img
+                :src="testShotUrl || placeholderShotUrl"
+                alt=""
+                draggable="false"
+                :style="slotMediaStyle(cell)"
+              />
+            </div>
+          </template>
         </template>
         <img
           v-if="displayFrameUrl"
@@ -1291,7 +1433,7 @@ watch(
           class="slot"
           :class="{
             'slot--selected': selected === i,
-            'slot--preview': previewFillOn,
+            'slot--preview': cellPreviewOn(i, cell),
           }"
           :style="slotStyle(cell)"
           @pointerdown="beginDrag($event, 'move', i)"
@@ -1323,7 +1465,26 @@ watch(
     </div>
 
     <p v-if="seedNote && !embedded" class="editor-note">{{ seedNote }}</p>
-    <p v-if="selected >= 0" class="editor-readout">
+    <div v-if="selected >= 0 && cells[selected]" class="slot-zoom">
+      <label class="slot-zoom__label" :for="`slot-zoom-${selected}`">
+        Slot {{ selected + 1 }} zoom {{ selectedZoom.toFixed(2) }}×
+      </label>
+      <input
+        :id="`slot-zoom-${selected}`"
+        class="slot-zoom__range"
+        type="range"
+        min="0.5"
+        max="2"
+        step="0.01"
+        :value="selectedZoom"
+        aria-label="Zoom the selected photo"
+        @pointerdown="beginZoomUndo"
+        @pointerup="endZoomUndo"
+        @pointercancel="endZoomUndo"
+        @input="onSelectedZoomInput"
+      />
+    </div>
+    <p v-if="selected >= 0 && cells[selected]" class="editor-readout">
       Slot {{ selected + 1 }} (shot {{ shotFor(selected) }}) —
       x {{ (cells[selected].x * 100).toFixed(1) }}%,
       y {{ (cells[selected].y * 100).toFixed(1) }}%,
@@ -1558,6 +1719,29 @@ watch(
   color: #fff;
   font-size: 13px;
   cursor: grab;
+}
+
+.slot-zoom {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: min(440px, 100%);
+  margin: 0 auto;
+}
+
+.slot-zoom__label {
+  flex: 0 0 auto;
+  font-family: var(--font-display);
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--color-brown-dark);
+  white-space: nowrap;
+}
+
+.slot-zoom__range {
+  flex: 1 1 auto;
+  min-width: 0;
+  accent-color: var(--color-brown);
 }
 
 .editor-note,

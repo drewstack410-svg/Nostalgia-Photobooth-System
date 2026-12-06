@@ -307,11 +307,15 @@ interface ElectronAPI {
    */
   saveFilterOverlayMedia: (payload: {
     filterId: string;
+    overlayId?: string;
     bytes: Uint8Array;
     mime: string;
     filename?: string;
   }) => Promise<SaveResult>;
-  getFilterOverlayMedia: (filterId: string) => Promise<{
+  getFilterOverlayMedia: (
+    filterId: string,
+    overlayId?: string,
+  ) => Promise<{
     success: boolean;
     bytes: Uint8Array | null;
     mime: string | null;
@@ -321,6 +325,7 @@ interface ElectronAPI {
   }>;
   clearFilterOverlayMedia: (
     filterId: string,
+    overlayId?: string,
   ) => Promise<{ success: boolean; error?: string }>;
   getPrinters: () => Promise<PrintersResult>;
   printPhoto: (opts: PrintPhotoOptions) => Promise<PrintPhotoResult>;

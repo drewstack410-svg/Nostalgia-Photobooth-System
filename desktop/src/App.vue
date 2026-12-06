@@ -8,6 +8,8 @@ import { checkR2Connection } from "@/services/r2";
 import { startUploadQueueWatcher } from "@/services/uploadQueue";
 import { useCustomFonts } from "@/composables/useCustomFonts";
 import VintageTheme from "@/components/VintageTheme.vue";
+import ConfirmDialog from "@/components/ConfirmDialog.vue";
+import GlobalOnScreenKeyboard from "@/components/GlobalOnScreenKeyboard.vue";
 
 const route = useRoute();
 const router = useRouter();
@@ -207,6 +209,8 @@ onUnmounted(() => {
       </transition>
     </RouterView>
   </VintageTheme>
+  <ConfirmDialog />
+  <GlobalOnScreenKeyboard />
 </template>
 
 <style scoped>

@@ -3,12 +3,14 @@ import { ref, computed, onMounted, onUnmounted } from "vue";
 import { useRouter } from "vue-router";
 import { usePhotoboothStore } from "@/stores/photobooth";
 import { useDashboardStore } from "@/stores/dashboard";
+import { usePaymentStore } from "@/stores/payment";
 import { useGalleryEventsStore } from "@/stores/galleryEvents";
 // Guest copies go to Cloudflare R2 via the upload queue (pending + retry).
 import {
   getPaperSizePx,
   resolveTemplatePaper,
   getTemplateCellRects,
+  enforceMinGap,
   occupancyFill,
   getTemplateGrid,
 } from "@/utils/printLayout";
@@ -28,6 +30,7 @@ import {
 } from "@/utils/pngAlpha";
 import { makeGalleryShortCode } from "@/utils/gallerySession";
 import { cellCaptureIndex, templateShotCount } from "@/utils/photoLayoutFile";
+import { drawLookMedia } from "@/utils/applyCaptureLook";
 import { submitGalleryUpload } from "@/services/uploadQueue";
 import type { GalleryUploadAsset } from "@/services/uploadQueue";
 import TemplateLivePreview from "@/components/TemplateLivePreview.vue";
@@ -37,6 +40,7 @@ import { useKioskScreen } from "@/composables/useKioskScreen";
 const router = useRouter();
 const store = usePhotoboothStore();
 const dashboardStore = useDashboardStore();
+const paymentStore = usePaymentStore();
 const { laidOut, boxStyle, buttonLabel, buttonLook, buttonArt } = useKioskScreen("printing");
 
 const printTemplate = computed(
@@ -230,6 +234,26 @@ async function galleryLayoutParam(): Promise<{ slots: string; par: string } | nu
   }
 
   if (!rects.length) return null;
+  const gapPx = typeof t.cellGap === "number" ? t.cellGap : 24;
+  if (gapPx > 0 && rects.length > 1) {
+    const px = rects.map((r) => ({
+      x: r.x * sheet.width,
+      y: r.y * sheet.height,
+      width: r.w * sheet.width,
+      height: r.h * sheet.height,
+      rotation: r.rotation,
+      shot: r.shot,
+    }));
+    enforceMinGap(px, gapPx);
+    rects = px.map((r) => ({
+      x: r.x / sheet.width,
+      y: r.y / sheet.height,
+      w: r.width / sheet.width,
+      h: r.height / sheet.height,
+      rotation: r.rotation,
+      shot: r.shot,
+    }));
+  }
   const slots = rects
     .map((c) => {
       const parts = [c.x, c.y, c.w, c.h].map((v) => Number(v).toFixed(4));
@@ -472,8 +496,9 @@ async function createCompositeImage(
     // ── Draw photos into a FILL-AREA grid (frameless templates) ──
     // Used by templates with no frame PNG (e.g. Horizontal Strip).
     // Divides ONE print area into a cols×rows grid using the
-    // template's margin/gap (default 0 → cells reach the area edges)
-    // and COVER-FITs each photo (× cellZoom, centred). Same
+    // template's margin and gap. Gap defaults to 24, the same number
+    // the template editor shows when the field was never saved.
+    // COVER-FITs each photo (× cellZoom, centred). Same
     // cell-drawing math as the frame-PNG path, just without a frame
     // overlay. Called once per print area, so a 2×6 cut template gets
     // the SAME strip drawn into both halves of the sheet.
@@ -490,7 +515,9 @@ async function createCompositeImage(
 
       const { cols, rows } = grid;
       const margin = template.cellMargin ?? 0;
-      const gap = template.cellGap ?? 0;
+      // The editor shows 24 when Gap was never saved. Match that, so a
+      // sheet that looks gapped in the template editor prints gapped.
+      const gap = template.cellGap ?? 24;
       const innerW = area.width - margin * 2 - gap * (cols - 1);
       const innerH = area.height - margin * 2 - gap * (rows - 1);
       const cellW = innerW / cols;
@@ -504,13 +531,12 @@ async function createCompositeImage(
             rotation: c.rotation || 0,
           }))
         : null;
-      const { zoom, fitMode: framelessFit } = occupancyFill(
-        template,
-        !!editorCells,
-      );
+      const inheritedFill = occupancyFill(template, !!editorCells);
+      const framelessFit = inheritedFill.fitMode;
+      if (editorCells && gap > 0) enforceMinGap(editorCells, gap);
       const slotCount = editorCells ? editorCells.length : cols * rows;
       console.log(
-        `[Composite] frameless ${editorCells ? `${editorCells.length} editor slot(s)` : `grid ${cols}×${rows}`}, cells ${Math.round(cellW)}×${Math.round(cellH)}, margin ${margin}, gap ${gap}, zoom ${zoom}`,
+        `[Composite] frameless ${editorCells ? `${editorCells.length} editor slot(s)` : `grid ${cols}×${rows}`}, cells ${Math.round(cellW)}×${Math.round(cellH)}, margin ${margin}, gap ${gap}, zoom ${inheritedFill.zoom}`,
       );
 
       for (let i = 0; i < slotCount; i++) {
@@ -535,6 +561,20 @@ async function createCompositeImage(
           ch = Math.round(cellH);
         }
 
+        const perSlot = template.cells?.[i]?.zoom;
+        const zoom =
+          typeof perSlot === "number" && perSlot > 0
+            ? perSlot
+            : inheritedFill.zoom;
+        const slotCell = template.cells?.[i];
+        const offX =
+          typeof slotCell?.offsetX === "number"
+            ? slotCell.offsetX
+            : (template.cellOffsetX ?? 0);
+        const offY =
+          typeof slotCell?.offsetY === "number"
+            ? slotCell.offsetY
+            : (template.cellOffsetY ?? 0);
         // Fit × zoom, centred (matches the frame-PNG path).
         const imgAspect = img.naturalWidth / img.naturalHeight;
         const cAspect = cw / ch;
@@ -551,8 +591,6 @@ async function createCompositeImage(
         }
         const dw = baseW * zoom;
         const dh = baseH * zoom;
-        const offX = template.cellOffsetX ?? 0;
-        const offY = template.cellOffsetY ?? 0;
         const dx = cellX + (cw - dw) / 2 + (cw * offX) / 100;
         const dy = cellY + (ch - dh) / 2 + (ch * offY) / 100;
 
@@ -605,6 +643,42 @@ async function createCompositeImage(
         `[Composite] rotated portrait ${canvas.width}×${canvas.height} → landscape ${rotated.width}×${rotated.height} for print`,
       );
       return rotated.toDataURL("image/png", 0.95);
+    };
+
+    const loadDrawable = (
+      src: string,
+      kind: "image" | "video",
+    ): Promise<CanvasImageSource | null> =>
+      new Promise((resolve) => {
+        if (kind === "video") {
+          const video = document.createElement("video");
+          video.muted = true;
+          video.playsInline = true;
+          video.preload = "auto";
+          video.onloadeddata = () => resolve(video.readyState >= 2 ? video : null);
+          video.onerror = () => resolve(null);
+          video.src = src;
+          return;
+        }
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => resolve(null);
+        img.src = src;
+      });
+
+    const paintLayoutOverlays = async () => {
+      const layers = template.mediaOverlays ?? [];
+      for (const layer of layers) {
+        if (layer.opacity <= 0) continue;
+        const src =
+          layer.src ||
+          store.overlayMediaFor(store.layoutOverlayOwner(template.id), layer.id)
+            ?.url;
+        if (!src) continue;
+        const el = await loadDrawable(src, layer.mediaType);
+        if (!el) continue;
+        drawLookMedia(ctx, el, layer.blendMode, layer.opacity);
+      }
     };
 
     // ── Finalize: draw frame overlay last (on top), then export
@@ -769,6 +843,7 @@ async function createCompositeImage(
                 (detected
                   ? detected.map((w) => ({ ...w, rotation: 0 }))
                   : null);
+              if (slots && GRID_GAP > 0) enforceMinGap(slots, GRID_GAP);
               const slotTotal = slots ? slots.length : fSlotCount;
               for (let i = 0; i < slotTotal; i++) {
                 const img =
@@ -783,7 +858,23 @@ async function createCompositeImage(
                 let rotation = 0;
                 // Layout-editor slots and detected windows ARE the occupancy
                 // canvas — fill them cover-fit, never inset/letterbox.
-                const { zoom, fitMode } = occupancyFill(template, !!slots);
+                // A slot zoom overrides the template-wide cellZoom.
+                const inherited = occupancyFill(template, !!slots);
+                const perSlot = template.cells?.[i]?.zoom;
+                const zoom =
+                  typeof perSlot === "number" && perSlot > 0
+                    ? perSlot
+                    : inherited.zoom;
+                const fitMode = inherited.fitMode;
+                const slotCell = template.cells?.[i];
+                const panX =
+                  typeof slotCell?.offsetX === "number"
+                    ? slotCell.offsetX
+                    : offsetX;
+                const panY =
+                  typeof slotCell?.offsetY === "number"
+                    ? slotCell.offsetY
+                    : offsetY;
                 if (slots) {
                   ({ x: cellX, y: cellY, width: cw, height: ch } = slots[i]);
                   rotation = slots[i].rotation ?? 0;
@@ -820,8 +911,8 @@ async function createCompositeImage(
                 // Centred, then nudged by the template's offset (a
                 // percentage of the window) so the operator can choose
                 // which part of a zoomed-in photo stays visible.
-                const dx = cellX + (cw - dw) / 2 + (cw * offsetX) / 100;
-                const dy = cellY + (ch - dh) / 2 + (ch * offsetY) / 100;
+                const dx = cellX + (cw - dw) / 2 + (cw * panX) / 100;
+                const dy = cellY + (ch - dh) / 2 + (ch * panY) / 100;
 
                 ctx.save();
                 // Rotate about the slot's centre BEFORE building the
@@ -877,6 +968,7 @@ async function createCompositeImage(
             );
           }
 
+          await paintLayoutOverlays();
           const dataUrl = exportFinalDataUrl();
           console.log(`[Composite] Final PNG data URL length: ${dataUrl.length}`);
           resolve(dataUrl);
@@ -885,12 +977,15 @@ async function createCompositeImage(
         // Frameless: draw the grid into every print area (both halves
         // for cut sheets → two identical strips; one full sheet
         // otherwise).
-        for (const printArea of printAreas) {
-          drawPhotosIntoArea(loadedImages, printArea);
-        }
-        const dataUrl = exportFinalDataUrl();
-        console.log(`[Composite] Final PNG (no frame) data URL length: ${dataUrl.length}`);
-        resolve(dataUrl);
+        void (async () => {
+          for (const printArea of printAreas) {
+            drawPhotosIntoArea(loadedImages, printArea);
+          }
+          await paintLayoutOverlays();
+          const dataUrl = exportFinalDataUrl();
+          console.log(`[Composite] Final PNG (no frame) data URL length: ${dataUrl.length}`);
+          resolve(dataUrl);
+        })();
       }
     };
 
@@ -971,8 +1066,23 @@ async function createCompositeImage(
         const rows = Math.max(1, Math.floor(grid.rows));
         const photoW = loadedImages[0].naturalWidth;
         const photoH = loadedImages[0].naturalHeight;
-        canvas.width = photoW * cols;
-        canvas.height = photoH * rows;
+        const sheet = resolveTemplatePaper(template);
+        const gap = template.cellGap ?? 24;
+        const margin = template.cellMargin ?? 0;
+        const sx = photoW / (sheet.width / cols);
+        const sy = photoH / (sheet.height / rows);
+        const gapX = gap * sx;
+        const gapY = gap * sy;
+        const marginX = margin * sx;
+        const marginY = margin * sy;
+        canvas.width = Math.max(
+          2,
+          Math.round(marginX * 2 + cols * photoW + Math.max(0, cols - 1) * gapX),
+        );
+        canvas.height = Math.max(
+          2,
+          Math.round(marginY * 2 + rows * photoH + Math.max(0, rows - 1) * gapY),
+        );
         ctx.fillStyle = "#ffffff";
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         const cellCount = cols * rows;
@@ -984,7 +1094,13 @@ async function createCompositeImage(
             ];
           const col = i % cols;
           const row = Math.floor(i / cols);
-          ctx.drawImage(img, col * photoW, row * photoH, photoW, photoH);
+          ctx.drawImage(
+            img,
+            marginX + col * (photoW + gapX),
+            marginY + row * (photoH + gapY),
+            photoW,
+            photoH,
+          );
         }
         const dataUrl = canvas.toDataURL("image/png", 0.95);
         console.log(
@@ -1074,6 +1190,7 @@ async function saveComposite() {
           `session_${sessionTs}`,
           templateId,
           Math.max(1, store.printCopies || 1),
+          paymentStore.sessionTender,
         );
       }
     }

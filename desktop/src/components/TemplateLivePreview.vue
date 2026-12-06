@@ -12,12 +12,31 @@
  * frame art, empty placeholder strip) and has no photo layer.
  */
 import { computed, ref, watch } from "vue";
-import type { Template } from "@/stores/photobooth";
+import type { FilterMediaOverlay, Template } from "@/stores/photobooth";
+import { usePhotoboothStore } from "@/stores/photobooth";
 import { resolveTemplatePaper, getTemplateCellRects, occupancyFill } from "@/utils/printLayout";
 import { getFrameWindows } from "@/utils/frameWindows";
 import type { WindowRect } from "@/utils/frameWindows";
 import { prepareFrameDataUrl } from "@/utils/pngAlpha";
 import { cellCaptureIndex, cellShotNumber, templateShotCount } from "@/utils/photoLayoutFile";
+
+const store = usePhotoboothStore();
+
+function overlaySrc(layer: FilterMediaOverlay): string {
+  return (
+    layer.src ||
+    store.overlayMediaFor(store.layoutOverlayOwner(props.template.id), layer.id)
+      ?.url ||
+    ""
+  );
+}
+
+function overlayStyle(layer: FilterMediaOverlay): Record<string, string> {
+  return {
+    mixBlendMode: layer.blendMode,
+    opacity: String(layer.opacity),
+  };
+}
 
 const props = withDefaults(
   defineProps<{
@@ -135,19 +154,23 @@ const cells = computed(() => {
 // Fill the occupancy canvas (layout-editor slots, or detected windows)
 // edge-to-edge. Cover-fit, never shrink — cellZoom < 1 was leaving a
 // white/cream margin inside every film window.
-const photoStyle = computed(() => {
+function photoStyleFor(i: number) {
   const t = props.template;
   const hasSlots =
     (t.cells?.length ?? 0) > 0 || !!(frameWindows.value && frameSize.value);
-  const { zoom, fitMode } = occupancyFill(t, hasSlots);
-  const ox = t.cellOffsetX ?? 0;
-  const oy = t.cellOffsetY ?? 0;
+  const inherited = occupancyFill(t, hasSlots);
+  const perSlot = t.cells?.[i]?.zoom;
+  const zoom =
+    typeof perSlot === "number" && perSlot > 0 ? perSlot : inherited.zoom;
+  const slot = t.cells?.[i];
+  const ox = typeof slot?.offsetX === "number" ? slot.offsetX : (t.cellOffsetX ?? 0);
+  const oy = typeof slot?.offsetY === "number" ? slot.offsetY : (t.cellOffsetY ?? 0);
   return {
     transform: `translate(${ox}%, ${oy}%) scale(${zoom})`,
-    objectFit: fitMode,
+    objectFit: inherited.fitMode,
     transformOrigin: "center center",
   };
-});
+}
 
 // Shots the guest takes. A sheet may hold MORE cells than shots, in
 // which case the captures repeat across it ("4 shots, 3 copies") —
@@ -186,7 +209,7 @@ const activeCells = computed(() => {
         v-if="photoFor(i)"
         class="tlp-photo"
         :src="photoFor(i)"
-        :style="photoStyle"
+        :style="photoStyleFor(i)"
         alt=""
       />
       <span v-else class="tlp-slot-num">{{
@@ -204,6 +227,28 @@ const activeCells = computed(() => {
       alt=""
       aria-hidden="true"
     />
+
+    <template v-for="layer in template.mediaOverlays" :key="layer.id">
+      <video
+        v-if="layer.mediaType === 'video' && overlaySrc(layer)"
+        class="tlp-media"
+        :src="overlaySrc(layer)"
+        :style="overlayStyle(layer)"
+        muted
+        loop
+        autoplay
+        playsinline
+        aria-hidden="true"
+      />
+      <img
+        v-else-if="overlaySrc(layer)"
+        class="tlp-media"
+        :src="overlaySrc(layer)"
+        :style="overlayStyle(layer)"
+        alt=""
+        aria-hidden="true"
+      />
+    </template>
 
     <!-- 3. "Next shot lands here" ring, ABOVE the frame so an opaque
             frame border can't swallow it. -->
@@ -267,13 +312,18 @@ const activeCells = computed(() => {
   color: var(--color-brown-light);
 }
 
-.tlp-frame {
+.tlp-frame,
+.tlp-media {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   display: block;
   pointer-events: none;
+}
+
+.tlp-media {
+  object-fit: cover;
 }
 
 .tlp-active {

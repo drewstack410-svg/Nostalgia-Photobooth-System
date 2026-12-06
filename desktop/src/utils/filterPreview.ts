@@ -473,34 +473,89 @@ export function applyGlowToImageData(imageData: ImageData, glow: number): void {
   screenBlendUpsample(imageData, bloom);
 }
 
-export function grainCaptureIntensity(grain: number, size = 25): number {
-  return Math.max(0, Math.min(72, (grain / 100) * (36 + size * 0.85)));
-}
-
 const GRAIN_TILE = 256;
 let grainTile: Float32Array | null = null;
 
+/**
+ * Soft silver-halide specks, not a grid of random pixels.
+ * White noise copied with nearest-neighbor turned into hard squares
+ * as soon as the photo was zoomed. This tile is blurred, high-passed,
+ * and contrast-shaped once, then always sampled with bilinear filtering.
+ */
 function grainNoiseTile(): Float32Array {
-  if (!grainTile) {
-    grainTile = new Float32Array(GRAIN_TILE * GRAIN_TILE);
-    for (let i = 0; i < grainTile.length; i++) {
-      grainTile[i] = Math.random() - 0.5;
+  if (grainTile) return grainTile;
+  const n = GRAIN_TILE;
+  const raw = new Float32Array(n * n);
+  for (let i = 0; i < raw.length; i++) {
+    raw[i] =
+      (Math.random() + Math.random() + Math.random() + Math.random()) * 0.5 -
+      1;
+  }
+  const blur = new Float32Array(n * n);
+  const kern = [1, 2, 1, 2, 4, 2, 1, 2, 1];
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      let s = 0;
+      let ki = 0;
+      for (let oy = -1; oy <= 1; oy++) {
+        const yy = (y + oy + n) % n;
+        for (let ox = -1; ox <= 1; ox++) {
+          s += raw[yy * n + ((x + ox + n) % n)]! * kern[ki++]!;
+        }
+      }
+      blur[y * n + x] = s / 16;
     }
   }
+  const tmp = new Float32Array(n * n);
+  const low = new Float32Array(n * n);
+  const radius = 3;
+  const span = radius * 2 + 1;
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      let s = 0;
+      for (let ox = -radius; ox <= radius; ox++) {
+        s += blur[y * n + ((x + ox + n) % n)]!;
+      }
+      tmp[y * n + x] = s / span;
+    }
+  }
+  for (let y = 0; y < n; y++) {
+    for (let x = 0; x < n; x++) {
+      let s = 0;
+      for (let oy = -radius; oy <= radius; oy++) {
+        s += tmp[((y + oy + n) % n) * n + x]!;
+      }
+      low[y * n + x] = s / span;
+    }
+  }
+  const shaped = new Float32Array(n * n);
+  let sum = 0;
+  let sum2 = 0;
+  for (let i = 0; i < shaped.length; i++) {
+    const v = Math.tanh((blur[i]! - low[i]!) * 4.5);
+    shaped[i] = v;
+    sum += v;
+    sum2 += v * v;
+  }
+  const count = shaped.length;
+  const mean = sum / count;
+  const std = Math.sqrt(Math.max(1e-6, sum2 / count - mean * mean));
+  const scale = 0.3 / std;
+  for (let i = 0; i < shaped.length; i++) {
+    shaped[i] = (shaped[i]! - mean) * scale;
+  }
+  grainTile = shaped;
   return grainTile;
 }
 
-function sampleGrain(tile: Float32Array, x: number, y: number, smooth: boolean): number {
+function sampleGrain(tile: Float32Array, x: number, y: number): number {
   const w = GRAIN_TILE;
-  const at = (gx: number, gy: number) =>
-    tile[(((gy % w) + w) % w) * w + (((gx % w) + w) % w)]!;
-  if (!smooth) {
-    return at(Math.floor(x), Math.floor(y));
-  }
+  const wrap = (v: number) => ((v % w) + w) % w;
   const x0 = Math.floor(x);
   const y0 = Math.floor(y);
   const fx = x - x0;
   const fy = y - y0;
+  const at = (gx: number, gy: number) => tile[wrap(gy) * w + wrap(gx)]!;
   return (
     at(x0, y0) * (1 - fx) * (1 - fy) +
     at(x0 + 1, y0) * fx * (1 - fy) +
@@ -516,39 +571,108 @@ export function applyFilmGrainToImageData(
   freq = 50,
 ): void {
   if (grain <= 0) return;
-  const intensity = grainCaptureIntensity(grain, size);
+  // Same strength as the live preview: overlay blend at this opacity.
+  // Adding a few levels of noise was getting crushed by the JPEG, so the
+  // saved still and the strip looked clean next to the preview.
+  const opacity = grainPreviewOpacity(grain);
+  if (opacity <= 0) return;
   const data = imageData.data;
   const w = imageData.width;
   const h = imageData.height;
   const tile = grainNoiseTile();
-  const clump = 1.15 + (Math.max(1, size) / 100) * 2.2;
-  const freqT = 0.85 + (Math.max(0, Math.min(100, freq)) / 100) * 0.55;
+  const sizeT = Math.max(0, Math.min(100, size)) / 100;
+  const freqT = Math.max(0, Math.min(100, freq)) / 100;
+  // Particle size tracks the frame, not a fixed block of source pixels,
+  // so a zoomed print shows soft specks instead of magnified squares.
+  const short = Math.max(1, Math.min(w, h));
+  // Keep specks a couple of pixels wide. A larger step magnified the
+  // tile into visible squares once the photo was shown full-screen.
+  const step =
+    ((0.45 + sizeT * 1.05) * (short / 1080)) / (0.95 + freqT * 0.7);
+  const fine = Math.max(0.3, step * 0.46);
+  // Same swing as the live-preview tile (128 ± speck * 118). A bigger
+  // multiplier turned each speck into a hard light/dark square.
+  const contrast = (118 / 255) * (0.85 + sizeT * 0.55);
+  const inv = 1 - opacity;
   for (let y = 0; y < h; y++) {
+    const coarseY = y / step;
+    const fineY = y / fine + 37;
     for (let x = 0; x < w; x++) {
-      const n1 = sampleGrain(tile, x / clump, y / clump, false);
-      const n2 = sampleGrain(
-        tile,
-        x * freqT * 0.42 + 51,
-        y * freqT * 0.42 + 17,
-        true,
-      );
-      const noise = (n1 * 0.78 + n2 * 0.22) * intensity;
+      const speck =
+        sampleGrain(tile, x / step, coarseY) * 0.58 +
+        sampleGrain(tile, x / fine + 63, fineY) * 0.42;
+      let blend = 0.5 + speck * contrast;
+      if (blend < 0) blend = 0;
+      else if (blend > 1) blend = 1;
       const i = (y * w + x) * 4;
-      const yL =
-        (data[i]! * 0.2126 + data[i + 1]! * 0.7152 + data[i + 2]! * 0.0722) /
-        255;
-      const mid = 4 * yL * (1 - yL);
-      const n = noise * (0.72 + 0.28 * mid);
-      data[i] = Math.min(255, Math.max(0, data[i]! + n));
-      data[i + 1] = Math.min(255, Math.max(0, data[i + 1]! + n));
-      data[i + 2] = Math.min(255, Math.max(0, data[i + 2]! + n));
+      for (let c = 0; c < 3; c++) {
+        const base = data[i + c]! / 255;
+        const over =
+          base < 0.5
+            ? 2 * base * blend
+            : 1 - 2 * (1 - base) * (1 - blend);
+        data[i + c] = Math.min(
+          255,
+          Math.max(0, (base * inv + over * opacity) * 255),
+        );
+      }
     }
   }
 }
 
 /** Live-preview overlay opacity from a 0–100 slider. */
 export function grainPreviewOpacity(grain: number): number {
-  return Math.max(0, Math.min(0.7, (grain / 100) * 0.7));
+  return Math.max(0, Math.min(0.5, (grain / 100) * 0.5));
+}
+
+let grainOverlayUrl: string | null = null;
+
+/**
+ * Soft gray specks as a real bitmap. The old SVG turbulence was noise at
+ * almost one cycle per pixel; display scaling then drew each sample as a
+ * square. This tile is finer than the size it is painted at, so those
+ * squares never appear.
+ */
+function grainOverlayImageUrl(): string | null {
+  if (grainOverlayUrl) return grainOverlayUrl;
+  if (typeof document === "undefined") return null;
+  const size = 512;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  const img = ctx.createImageData(size, size);
+  const px = img.data;
+  const tile = grainNoiseTile();
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const coarse = sampleGrain(tile, x * 1.85, y * 1.85);
+      const fine = sampleGrain(tile, x * 3.6 + 48, y * 3.6 + 21);
+      const speck = coarse * 0.58 + fine * 0.42;
+      const g = Math.max(0, Math.min(255, 128 + speck * 118));
+      const i = (y * size + x) * 4;
+      px[i] = g;
+      px[i + 1] = g;
+      px[i + 2] = g;
+      px[i + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  grainOverlayUrl = canvas.toDataURL("image/png");
+  return grainOverlayUrl;
+}
+
+/** Overlay style for the live grain layer, or null when grain is off. */
+export function grainPreviewStyle(
+  grain: number,
+): Record<string, string> | null {
+  const opacity = grainPreviewOpacity(grain);
+  if (opacity <= 0) return null;
+  const style: Record<string, string> = { opacity: String(opacity) };
+  const url = grainOverlayImageUrl();
+  if (url) style.backgroundImage = `url("${url}")`;
+  return style;
 }
 
 /** CSS for the live-preview vignette overlay, or null when off. */

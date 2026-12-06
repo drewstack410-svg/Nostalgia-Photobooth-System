@@ -8,6 +8,7 @@ import { computed, onMounted, ref } from "vue";
 import DataTable from "@/components/DataTable.vue";
 import type { DataTableColumn } from "@/components/DataTable.vue";
 import { useDashboardStore } from "@/stores/dashboard";
+import { confirmDelete } from "@/composables/useConfirmDialog";
 import { pb } from "@/lib/pocketbase";
 
 const dashboard = useDashboardStore();
@@ -16,6 +17,16 @@ const showResetModal = ref(false);
 const resetPassword = ref("");
 const resetError = ref("");
 const resetSubmitting = ref(false);
+
+async function removeCustomItem(row: { itemId: string; item: string }) {
+  const ok = await confirmDelete({
+    title: "Remove item?",
+    message: `Remove “${row.item}” from the sales list? This cannot be undone.`,
+    confirmLabel: "Remove",
+  });
+  if (!ok) return;
+  dashboard.removeCustomItem(row.itemId);
+}
 
 function openResetModal() {
   showResetModal.value = true;
@@ -85,57 +96,51 @@ const MONTHS = [
   "December",
 ];
 
-const years = computed(() => {
-  const y = new Date().getFullYear();
-  return [y, y - 1, y - 2, y - 3, y - 4];
-});
-
-const daysInMonth = computed(() => {
-  const m = dashboard.selectedMonth;
-  const y = dashboard.selectedYear;
-  if (m == null || y == null) return 31;
-  return new Date(y, m, 0).getDate();
-});
-
-const dayOptions = computed(() => {
-  const n = daysInMonth.value;
-  return Array.from({ length: n }, (_, i) => i + 1);
-});
+function formatRangeDay(iso: string): string {
+  const [y, m, d] = iso.split("-").map(Number);
+  if (!y || !m || !d) return iso;
+  return `${MONTHS[m - 1]} ${d}, ${y}`;
+}
 
 const filterLabel = computed(() => {
-  const m = dashboard.selectedMonth;
-  const y = dashboard.selectedYear;
-  const d = dashboard.selectedDay;
-  if (m == null || y == null) return "All time";
-  const monthName = MONTHS[m - 1];
-  const maxDay = new Date(y, m, 0).getDate();
-  if (d != null && d >= 1 && d <= maxDay) return `${monthName} ${d}, ${y}`;
-  return `${monthName} ${y}`;
+  const from = dashboard.rangeFrom;
+  const to = dashboard.rangeTo;
+  let period = "All dates";
+  if (from && to && from === to) period = formatRangeDay(from);
+  else if (from && to) period = `${formatRangeDay(from)} – ${formatRangeDay(to)}`;
+  else if (from) period = `From ${formatRangeDay(from)}`;
+  else if (to) period = `Through ${formatRangeDay(to)}`;
+  const pay =
+    dashboard.tenderFilter === "cash"
+      ? "Cash"
+      : dashboard.tenderFilter === "qr"
+        ? "QR"
+        : "Cash and QR";
+  return `${period} · ${pay}`;
 });
 
-function onDayChange(e: Event) {
-  const el = e.target as HTMLSelectElement;
-  const v = el.value === "" ? null : Number(el.value);
-  dashboard.setMonthYear(dashboard.selectedMonth, dashboard.selectedYear, v);
+function onRangeFromChange(e: Event) {
+  const value = (e.target as HTMLInputElement).value;
+  dashboard.setDateRange(value, dashboard.rangeTo);
 }
 
-// Resetting day to null when month/year change avoids invalid dates (e.g. Feb 31).
-function onMonthChange(e: Event) {
-  const el = e.target as HTMLSelectElement;
-  const v = el.value === "" ? null : Number(el.value);
-  dashboard.setMonthYear(v, dashboard.selectedYear, null);
+function onRangeToChange(e: Event) {
+  const value = (e.target as HTMLInputElement).value;
+  dashboard.setDateRange(dashboard.rangeFrom, value);
 }
 
-function onYearChange(e: Event) {
-  const el = e.target as HTMLSelectElement;
-  const v = el.value === "" ? null : Number(el.value);
-  dashboard.setMonthYear(dashboard.selectedMonth, v, null);
+function onTenderChange(e: Event) {
+  const value = (e.target as HTMLSelectElement).value;
+  dashboard.setTenderFilter(
+    value === "cash" || value === "qr" ? value : "all",
+  );
 }
 
 onMounted(() => {
-  if (dashboard.selectedMonth === null && dashboard.selectedYear === null) {
+  if (!dashboard.rangeFrom && !dashboard.rangeTo) {
     const d = new Date();
-    dashboard.setMonthYear(d.getMonth() + 1, d.getFullYear(), d.getDate());
+    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    dashboard.setDateRange(key, key);
   }
 });
 
@@ -391,22 +396,11 @@ function addItem() {
 async function exportToExcel() {
   const mod = await import("xlsx-js-style");
   const XLSX = (mod as { default?: typeof mod }).default ?? mod;
-  const m = dashboard.selectedMonth;
-  const y = dashboard.selectedYear;
-  const d = dashboard.selectedDay;
-  let periodLabel = "All time";
-  if (m != null && y != null) {
-    const monthName = MONTHS[m - 1];
-    periodLabel = d != null ? `${monthName} ${d}, ${y}` : `${monthName} ${y}`;
-  }
-  let period = "All-time";
-  if (m != null && y != null) {
-    const monthName = MONTHS[m - 1];
-    period =
-      d != null
-        ? `${monthName}-${String(d).padStart(2, "0")}-${y}`
-        : `${monthName}-${y}`;
-  }
+  const periodLabel = filterLabel.value;
+  const period =
+    dashboard.rangeFrom || dashboard.rangeTo
+      ? `${dashboard.rangeFrom || "start"}-to-${dashboard.rangeTo || "end"}`
+      : "All-dates";
 
   const aoa: (string | number)[][] = [];
 
@@ -414,6 +408,8 @@ async function exportToExcel() {
   aoa.push(["Period", periodLabel]);
   aoa.push(["Total pieces sold", dashboard.totalPiecesSold]);
   aoa.push(["Total sales", formatCurrency(dashboard.totalSales)]);
+  aoa.push(["Cash", formatCurrency(dashboard.cashSales.total)]);
+  aoa.push(["QR", formatCurrency(dashboard.qrSales.total)]);
   aoa.push([]);
 
   aoa.push(["Sales by Item"]);
@@ -581,54 +577,54 @@ async function exportToExcel() {
                 formatCurrency(dashboard.totalSales)
               }}</span>
             </div>
+            <div class="dashboard-stat">
+              <span class="dashboard-stat-label">Cash</span>
+              <span class="dashboard-stat-value">{{
+                formatCurrency(dashboard.cashSales.total)
+              }}</span>
+            </div>
+            <div class="dashboard-stat">
+              <span class="dashboard-stat-label">QR</span>
+              <span class="dashboard-stat-value">{{
+                formatCurrency(dashboard.qrSales.total)
+              }}</span>
+            </div>
           </div>
         </div>
       </div>
 
       <div class="dashboard-filters">
         <label class="dashboard-filter-label">
-          <span class="dashboard-filter-text">Month</span>
-          <select
-            :value="dashboard.selectedMonth ?? ''"
+          <span class="dashboard-filter-text">From</span>
+          <input
+            type="date"
             class="dashboard-select"
-            aria-label="Select month"
-            @change="onMonthChange"
-          >
-            <option value="">All</option>
-            <option v-for="(name, i) in MONTHS" :key="i" :value="i + 1">
-              {{ name }}
-            </option>
-          </select>
+            aria-label="From date"
+            :value="dashboard.rangeFrom"
+            @change="onRangeFromChange"
+          />
         </label>
         <label class="dashboard-filter-label">
-          <span class="dashboard-filter-text">Day</span>
-          <select
-            :value="dashboard.selectedDay ?? ''"
+          <span class="dashboard-filter-text">To</span>
+          <input
+            type="date"
             class="dashboard-select"
-            aria-label="Select day"
-            :disabled="
-              dashboard.selectedMonth == null || dashboard.selectedYear == null
-            "
-            @change="onDayChange"
-          >
-            <option value="">All</option>
-            <option v-for="day in dayOptions" :key="day" :value="day">
-              {{ day }}
-            </option>
-          </select>
+            aria-label="To date"
+            :value="dashboard.rangeTo"
+            @change="onRangeToChange"
+          />
         </label>
         <label class="dashboard-filter-label">
-          <span class="dashboard-filter-text">Year</span>
+          <span class="dashboard-filter-text">Payment</span>
           <select
-            :value="dashboard.selectedYear ?? ''"
             class="dashboard-select"
-            aria-label="Select year"
-            @change="onYearChange"
+            aria-label="Payment type"
+            :value="dashboard.tenderFilter"
+            @change="onTenderChange"
           >
-            <option value="">All</option>
-            <option v-for="y in years" :key="y" :value="y">
-              {{ y }}
-            </option>
+            <option value="all">All</option>
+            <option value="cash">Cash</option>
+            <option value="qr">QR</option>
           </select>
         </label>
       </div>
@@ -674,7 +670,9 @@ async function exportToExcel() {
               class="dashboard-remove-item-btn"
               aria-label="Remove item"
               @click="
-                dashboard.removeCustomItem((row as { itemId: string }).itemId)
+                removeCustomItem(
+                  row as { itemId: string; item: string },
+                )
               "
             >
               Remove
