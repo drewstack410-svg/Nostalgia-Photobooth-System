@@ -238,6 +238,16 @@ export const useVoucherStore = defineStore("vouchers", () => {
     persist();
   }
 
+  /** Drop many codes in one write. Unknown ids are ignored. */
+  function removeVouchers(ids: string[]) {
+    const drop = new Set(ids);
+    if (!drop.size) return;
+    const next = vouchers.value.filter((row) => !drop.has(row.id));
+    if (next.length === vouchers.value.length) return;
+    vouchers.value = next;
+    persist();
+  }
+
   function setActive(id: string, active: boolean) {
     vouchers.value = vouchers.value.map((row) =>
       row.id === id ? { ...row, active } : row,
@@ -277,6 +287,7 @@ export const useVoucherStore = defineStore("vouchers", () => {
     saveVoucher,
     saveVoucherBatch,
     removeVoucher,
+    removeVouchers,
     setActive,
     quote,
     commitUse,

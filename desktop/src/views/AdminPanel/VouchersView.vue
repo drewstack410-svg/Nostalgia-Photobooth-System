@@ -112,6 +112,7 @@ function usagePct(v: Voucher): number {
   return v.maxUses > 0 ? Math.min(100, (v.usedCount / v.maxUses) * 100) : 0;
 }
 
+const selectedIds = ref<string[]>([]);
 const copiedId = ref<string | null>(null);
 let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -254,6 +255,47 @@ async function copyCreated() {
   formError.value = "";
 }
 
+const selectedSet = computed(() => new Set(selectedIds.value));
+
+const selectedCount = computed(
+  () => vouchers.value.filter((v) => selectedSet.value.has(v.id)).length,
+);
+
+const allVisibleSelected = computed(
+  () =>
+    visible.value.length > 0 &&
+    visible.value.every((v) => selectedSet.value.has(v.id)),
+);
+
+const someVisibleSelected = computed(() =>
+  visible.value.some((v) => selectedSet.value.has(v.id)),
+);
+
+function toggleSelected(id: string) {
+  const next = new Set(selectedIds.value);
+  if (next.has(id)) next.delete(id);
+  else next.add(id);
+  selectedIds.value = [...next];
+}
+
+/** Select or clear only the vouchers in the current filter. */
+function toggleSelectVisible() {
+  const shown = new Set(visible.value.map((v) => v.id));
+  if (allVisibleSelected.value) {
+    selectedIds.value = selectedIds.value.filter((id) => !shown.has(id));
+    return;
+  }
+  const next = new Set(selectedIds.value);
+  for (const id of shown) next.add(id);
+  selectedIds.value = [...next];
+}
+
+function markSelectAll(el: unknown) {
+  if (el instanceof HTMLInputElement) {
+    el.indeterminate = someVisibleSelected.value && !allVisibleSelected.value;
+  }
+}
+
 async function remove(voucher: Voucher) {
   const ok = await confirmDelete({
     title: "Delete voucher?",
@@ -262,7 +304,27 @@ async function remove(voucher: Voucher) {
   });
   if (!ok) return;
   voucherStore.removeVoucher(voucher.id);
+  selectedIds.value = selectedIds.value.filter((id) => id !== voucher.id);
   if (editingId.value === voucher.id) closeForm();
+}
+
+async function removeSelected() {
+  const ids = vouchers.value
+    .filter((v) => selectedSet.value.has(v.id))
+    .map((v) => v.id);
+  if (!ids.length) return;
+  const ok = await confirmDelete({
+    title: ids.length === 1 ? "Delete voucher?" : `Delete ${ids.length} vouchers?`,
+    message:
+      ids.length === 1
+        ? "This code will stop working. Sessions that already used it stay as they are."
+        : `${ids.length} codes will stop working. Sessions that already used them stay as they are.`,
+    confirmLabel: "Delete",
+  });
+  if (!ok) return;
+  voucherStore.removeVouchers(ids);
+  selectedIds.value = [];
+  if (editingId.value && ids.includes(editingId.value)) closeForm();
 }
 </script>
 
@@ -308,16 +370,48 @@ async function remove(voucher: Voucher) {
       <p v-else-if="!visible.length" class="vch-empty__text vch-empty--inline">
         No vouchers match this filter.
       </p>
-      <ul v-else class="vch-list">
+      <template v-else>
+      <div class="vch-bulk">
+        <label class="vch-check">
+          <input
+            type="checkbox"
+            :checked="allVisibleSelected"
+            :ref="markSelectAll"
+            aria-label="Select shown vouchers"
+            @change="toggleSelectVisible"
+          />
+          <span>{{ selectedCount ? `${selectedCount} selected` : "Select shown" }}</span>
+        </label>
+        <button
+          v-if="selectedCount"
+          type="button"
+          class="vch-btn vch-btn--danger"
+          @click="removeSelected"
+        >
+          Delete {{ selectedCount }}
+        </button>
+      </div>
+      <ul class="vch-list">
         <li
           v-for="v in visible"
           :key="v.id"
           class="vch-row"
           :class="[
             `vch-row--${voucherStatus(v)}`,
-            { 'vch-row--editing': editingId === v.id },
+            {
+              'vch-row--editing': editingId === v.id,
+              'vch-row--selected': selectedSet.has(v.id),
+            },
           ]"
         >
+          <label class="vch-check vch-check--row">
+            <input
+              type="checkbox"
+              :checked="selectedSet.has(v.id)"
+              :aria-label="`Select ${v.code}`"
+              @change="toggleSelected(v.id)"
+            />
+          </label>
           <button
             type="button"
             class="vch-code"
@@ -381,6 +475,7 @@ async function remove(voucher: Voucher) {
           </span>
         </li>
       </ul>
+      </template>
     </section>
 
     <Teleport to="body">
@@ -674,6 +769,48 @@ async function remove(voucher: Voucher) {
   color: var(--color-cream);
 }
 
+.vch-btn--danger {
+  border-color: #8b2e2e;
+  color: #8b2e2e;
+}
+
+.vch-btn--danger:hover {
+  border-color: #8b2e2e;
+  background: #8b2e2e;
+  color: #fff;
+}
+
+.vch-bulk {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 0.45rem;
+}
+
+.vch-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-family: var(--font-display);
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--color-brown-dark);
+  cursor: pointer;
+}
+
+.vch-check input {
+  width: 1.05rem;
+  height: 1.05rem;
+  margin: 0;
+  accent-color: var(--color-brown-dark);
+  cursor: pointer;
+}
+
+.vch-check--row {
+  grid-area: check;
+  align-self: center;
+}
+
 .vch-icon {
   width: 30px;
   height: 30px;
@@ -753,8 +890,8 @@ async function remove(voucher: Voucher) {
 
 .vch-row {
   display: grid;
-  grid-template-columns: 7.5rem minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) 5.25rem auto;
-  grid-template-areas: "code main usage expiry status actions";
+  grid-template-columns: 1.4rem 7.5rem minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) 5.25rem auto;
+  grid-template-areas: "check code main usage expiry status actions";
   align-items: center;
   gap: 0.75rem;
   padding: 0.55rem 0.75rem;
@@ -764,7 +901,8 @@ async function remove(voucher: Voucher) {
   border-top: 1px solid rgba(139, 109, 80, 0.22);
 }
 
-.vch-row--editing {
+.vch-row--editing,
+.vch-row--selected {
   background: rgba(194, 130, 46, 0.14);
 }
 
@@ -1149,10 +1287,10 @@ async function remove(voucher: Voucher) {
 /* Narrow list: two lines per voucher. */
 @container vchlist (max-width: 640px) {
   .vch-row {
-    grid-template-columns: 7.5rem minmax(0, 1fr) auto;
+    grid-template-columns: 1.4rem 7.5rem minmax(0, 1fr) auto;
     grid-template-areas:
-      "code main status"
-      "usage expiry actions";
+      "check code main status"
+      "check usage expiry actions";
     row-gap: 0.4rem;
   }
 
