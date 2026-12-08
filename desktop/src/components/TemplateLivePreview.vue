@@ -56,8 +56,26 @@ const props = withDefaults(
      * instead of a fixed pixel box, so the sheet scales with the layout.
      */
     fluid?: boolean;
+    /** Webcam stream drawn in the slot that is about to be shot. */
+    liveStream?: MediaStream | null;
+    /** Canon live view: frames are painted onto `.js-canon-evf` images. */
+    liveCanon?: boolean;
+    /** Match the guest mirror toggle. */
+    mirror?: boolean;
+    /** Seconds left in the pose countdown. Shown inside the blinking slot. */
+    countdown?: number;
   }>(),
-  { photos: () => [], activeIndex: -1, maxWidth: 420, maxHeight: 620, fluid: false },
+  {
+    photos: () => [],
+    activeIndex: -1,
+    maxWidth: 420,
+    maxHeight: 620,
+    fluid: false,
+    liveStream: null,
+    liveCanon: false,
+    mirror: false,
+    countdown: 0,
+  },
 );
 
 const sheet = computed(() => resolveTemplatePaper(props.template));
@@ -183,6 +201,58 @@ function photoFor(i: number): string | undefined {
   return props.photos[cellCaptureIndex(props.template.cells?.[i], i, s)];
 }
 
+/** The slot about to be taken, while a live camera is connected. */
+function showLive(i: number): boolean {
+  if (photoFor(i)) return false;
+  if (!props.liveStream && !props.liveCanon) return false;
+  const s = shots.value;
+  if (s <= 0) return false;
+  const shot = cellCaptureIndex(props.template.cells?.[i], i, s);
+  const active = props.activeIndex < 0 ? 0 : props.activeIndex;
+  return shot === active;
+}
+
+function liveStyle(i: number) {
+  const base = photoStyleFor(i);
+  if (!props.mirror) return base;
+  return { ...base, transform: `${base.transform} scaleX(-1)` };
+}
+
+const liveVideos: HTMLVideoElement[] = [];
+
+function attachLive(video: HTMLVideoElement) {
+  const media = props.liveStream;
+  if (!media) return;
+  if (video.srcObject !== media) {
+    video.srcObject = media;
+    video.muted = true;
+    void video.play().catch(() => {});
+  }
+}
+
+function bindLiveVideo(el: unknown) {
+  const video = el as HTMLVideoElement | null;
+  if (!video) return;
+  if (!liveVideos.includes(video)) liveVideos.push(video);
+  attachLive(video);
+}
+
+const BLANK_FRAME =
+  "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+function bindCanonFrame(el: unknown) {
+  const img = el as HTMLImageElement | null;
+  if (!img || img.getAttribute("src")) return;
+  img.src = BLANK_FRAME;
+}
+
+watch(
+  () => props.liveStream,
+  () => {
+    for (const video of liveVideos) attachLive(video);
+  },
+);
+
 // The next shot lands in EVERY cell that maps to it, so on a
 // multi-copy sheet all of its copies pulse together.
 const activeCells = computed(() => {
@@ -205,8 +275,24 @@ const activeCells = computed(() => {
       :class="{ 'tlp-cell--empty': !photoFor(i) }"
       :style="cell"
     >
+      <video
+        v-if="showLive(i) && liveStream"
+        class="tlp-photo tlp-live"
+        :ref="bindLiveVideo"
+        :style="liveStyle(i)"
+        autoplay
+        muted
+        playsinline
+      />
       <img
-        v-if="photoFor(i)"
+        v-else-if="showLive(i) && liveCanon"
+        class="tlp-photo tlp-live js-canon-evf"
+        :ref="bindCanonFrame"
+        :style="liveStyle(i)"
+        alt=""
+      />
+      <img
+        v-else-if="photoFor(i)"
         class="tlp-photo"
         :src="photoFor(i)"
         :style="photoStyleFor(i)"
@@ -258,7 +344,9 @@ const activeCells = computed(() => {
       class="tlp-active"
       :style="cell"
       aria-hidden="true"
-    ></div>
+    >
+      <span v-if="countdown > 0" class="tlp-countdown">{{ countdown }}</span>
+    </div>
   </div>
 </template>
 
@@ -306,6 +394,10 @@ const activeCells = computed(() => {
   flex-shrink: 0;
 }
 
+.tlp-live {
+  background: #1a1a1a;
+}
+
 .tlp-slot-num {
   font-family: var(--font-display);
   font-size: 1.6rem;
@@ -329,10 +421,29 @@ const activeCells = computed(() => {
 .tlp-active {
   position: absolute;
   pointer-events: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  container-type: size;
+}
+
+.tlp-active::before {
+  content: "";
+  position: absolute;
+  inset: 0;
   box-shadow:
     0 0 0 3px var(--color-gold),
     0 0 14px rgba(201, 162, 39, 0.7);
   animation: tlpPulse 1.4s ease-in-out infinite;
+}
+
+.tlp-countdown {
+  font-family: var(--font-display);
+  font-size: 58cqmin;
+  font-weight: 700;
+  line-height: 1;
+  color: #fff;
+  text-shadow: 0 0 16px rgba(0, 0, 0, 0.75);
 }
 
 @keyframes tlpPulse {

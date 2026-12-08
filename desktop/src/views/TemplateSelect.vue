@@ -3,18 +3,25 @@ import { ref, computed, watch, onMounted, onUnmounted } from "vue";
 import { useRouter } from "vue-router";
 import { usePhotoboothStore } from "@/stores/photobooth";
 import { usePaymentStore } from "@/stores/payment";
+import { useGalleryEventsStore } from "@/stores/galleryEvents";
 import TemplatePreview from "@/components/TemplatePreview.vue";
 import KioskDecor from "@/components/KioskDecor.vue";
+import PortraitTemplateSelect from "@/views/PortraitTemplateSelect.vue";
 import { useKioskScreen } from "@/composables/useKioskScreen";
+import { screenOrientation } from "@/lib/boothConfig";
 import { isOperatorRoute } from "@/utils/operatorRoute";
 
 const router = useRouter();
 const store = usePhotoboothStore();
 const paymentStore = usePaymentStore();
+const eventsStore = useGalleryEventsStore();
+const newspaper = computed(() => eventsStore.captureBoothMode === "newspaper");
+const portrait = computed(() => screenOrientation.value === "portrait");
 const { laidOut, boxStyle, textOf, textStyle, buttonLabel, buttonLook, buttonArt } =
   useKioskScreen("templates");
 
 const currentIndex = ref(0);
+const paperLive = ref(false);
 const templates = computed(() => store.boothTemplates);
 const showInactivityWarning = ref(false);
 const inactivityCountdown = ref(10);
@@ -256,17 +263,38 @@ function onCarouselClickCapture(e: MouseEvent) {
   e.stopPropagation();
 }
 
-function selectTemplate() {
-  // Clear all timers before navigating
+function isEscapeKeyEvent(e: KeyboardEvent) {
+  return (
+    e.key === "Escape" ||
+    e.code === "Escape" ||
+    e.keyCode === 27 ||
+    e.which === 27
+  );
+}
+
+function onTemplateEscape(e: KeyboardEvent) {
+  if (!isEscapeKeyEvent(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (showInactivityWarning.value) {
+    cancelInactivityWarning();
+    return;
+  }
+  goBack();
+}
+
+let unsubscribeEscapeHotkey: (() => void) | null = null;
+
+function shootFromPortrait() {
   resetInactivityTimer();
   store.selectTemplate(currentTemplate.value);
-  // Payment gates the camera when it's switched on: BillAcceptorView
-  // arms the sale using THIS template's admin-configured price
-  // (Dashboard → Sales by Template → Edit), then forwards to /camera
-  // once the middleware reports it paid in full.
-  //
-  // With payment switched OFF (Admin → Settings → Payment → "Charge for
-  // sessions"), the booth is free — grant camera access and shoot.
+  if (!store.paymentEnabled) paymentStore.grantSessionAccess();
+  router.push("/camera");
+}
+
+function selectTemplate() {
+  resetInactivityTimer();
+  store.selectTemplate(currentTemplate.value);
   if (store.paymentEnabled) {
     paymentStore.clearSessionAccess();
     router.push("/bill-acceptor");
@@ -295,6 +323,18 @@ watch(
 
 onMounted(() => {
   resetInactivityTimer();
+  if (newspaper.value) paperLive.value = true;
+
+  window.addEventListener("keydown", onTemplateEscape, true);
+  window.addEventListener("keypress", onTemplateEscape, true);
+  unsubscribeEscapeHotkey =
+    window.electronAPI?.onEscapeHotkey?.(() => {
+      if (showInactivityWarning.value) {
+        cancelInactivityWarning();
+        return;
+      }
+      goBack();
+    }) ?? null;
 
   // Track user interactions
   const events = ["click", "touchstart", "keydown", "mousemove"];
@@ -307,6 +347,10 @@ onMounted(() => {
 
 onUnmounted(() => {
   isUnmounted = true;
+  window.removeEventListener("keydown", onTemplateEscape, true);
+  window.removeEventListener("keypress", onTemplateEscape, true);
+  unsubscribeEscapeHotkey?.();
+  unsubscribeEscapeHotkey = null;
   settleToken += 1;
   clearSettleTimer();
   detachSwipeListeners();
@@ -341,16 +385,27 @@ onUnmounted(() => {
     class="template-screen"
     :class="{
       'template-screen--empty': templates.length === 0,
+      'template-screen--paper': newspaper && portrait && !laidOut,
       'kiosk-laid-out': laidOut,
     }"
   >
     <KioskDecor screen-id="templates" />
+    <PortraitTemplateSelect
+      v-if="newspaper && portrait && !laidOut"
+      v-model="currentIndex"
+      :templates="templates"
+      :mirror="store.mirrorMode"
+      :live="paperLive"
+      @shoot="shootFromPortrait"
+    />
+    <template v-else>
     <header class="template-header">
       <h1
-        class="screen-title"
+        class="screen-title kiosk-title"
         :style="laidOut ? { ...boxStyle('title'), ...textStyle('title') } : undefined"
       >
         <template v-if="laidOut">{{ textOf("title").content }}</template>
+        <template v-else-if="portrait">Choose Your Template</template>
         <template v-else>Choose Your<br />Template</template>
       </h1>
       <div
@@ -451,10 +506,12 @@ onUnmounted(() => {
         </div>
       </div>
     </div>
+    </template>
 
     <!-- Bottom action row — v2: Back (cream outline) bottom-left,
          Select (gold) bottom-right. -->
     <button
+      v-if="!portrait"
       type="button"
       class="ghost-btn kiosk-action-btn tpl-back-btn"
       :style="buttonLook('backBtn')"
@@ -469,7 +526,7 @@ onUnmounted(() => {
       <template v-else>{{ buttonLabel("backBtn", "Back") }}</template>
     </button>
     <button
-      v-if="templates.length > 0"
+      v-if="templates.length > 0 && !portrait"
       type="button"
       class="wood-btn kiosk-action-btn tpl-select-btn"
       :style="buttonLook('selectBtn')"
@@ -896,7 +953,12 @@ onUnmounted(() => {
 
 /* One large template — newspaper and receipt layouts are tall. */
 html[data-orientation="portrait"] .template-screen:not(.kiosk-laid-out) {
-  padding: 1.35rem 1.25rem 7.5rem;
+  padding: 1.35rem 1.25rem 1.35rem;
+}
+
+html[data-orientation="portrait"]
+  .template-screen.template-screen--paper:not(.kiosk-laid-out) {
+  padding-bottom: 0;
 }
 
 html[data-orientation="portrait"]
@@ -951,4 +1013,5 @@ html[data-orientation="portrait"]
   right: 1.15rem;
   bottom: 1.15rem;
 }
+
 </style>

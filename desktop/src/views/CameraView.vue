@@ -3,7 +3,7 @@ import { ref, computed, onMounted, onUnmounted, watch, nextTick } from "vue";
 import { storeToRefs } from "pinia";
 import { useRouter } from "vue-router";
 import { usePhotoboothStore } from "@/stores/photobooth";
-import type { CameraFilter } from "@/stores/photobooth";
+import type { CameraFilter, Template } from "@/stores/photobooth";
 import { filterMediaOverlays } from "@/stores/photobooth";
 import { usePaymentStore } from "@/stores/payment";
 import { loadLut } from "@/utils/lut";
@@ -25,6 +25,8 @@ import {
 } from "@/utils/viewfinderCrop";
 import { onCanonLiveViewFrames, paintCanonEvfImages } from "@/utils/liveViewFrames";
 import TemplateLivePreview from "@/components/TemplateLivePreview.vue";
+import TemplatePreview from "@/components/TemplatePreview.vue";
+import { useGalleryEventsStore } from "@/stores/galleryEvents";
 import FilterOverlayLayers from "@/components/FilterOverlayLayers.vue";
 import LiveLutCanvas from "@/components/LiveLutCanvas.vue";
 import {
@@ -45,6 +47,7 @@ import {
   webcamErrorMessage,
 } from "@/utils/openCamera";
 import KioskDecor from "@/components/KioskDecor.vue";
+import { screenOrientation } from "@/lib/boothConfig";
 import { useKioskScreen } from "@/composables/useKioskScreen";
 import { isOperatorRoute } from "@/utils/operatorRoute";
 
@@ -384,6 +387,34 @@ watch(effectiveFrameStyle, async () => {
 const liveTemplate = computed(
   () => store.sessionTemplate ?? store.selectedTemplate,
 );
+
+/** Newspaper booth: portrait sheet, template choices, and live shooting share this page. */
+const newspaper = computed(
+  () => useGalleryEventsStore().captureBoothMode === "newspaper",
+);
+const paperTemplates = computed(() => store.boothTemplates);
+const canSwitchPaper = computed(
+  () =>
+    newspaper.value &&
+    !isCountingDown.value &&
+    !isCapturing.value &&
+    !isReviewing.value &&
+    store.capturedPhotos.length === 0,
+);
+
+function pickPaperTemplate(template: Template) {
+  if (!canSwitchPaper.value) return;
+  if (template.id === liveTemplate.value?.id) return;
+  store.selectTemplate(template);
+}
+
+function leaveShoot() {
+  if (newspaper.value && !store.paymentEnabled) {
+    router.push("/");
+    return;
+  }
+  router.push("/templates");
+}
 
 
 // Check and initialize Canon EDSDK camera
@@ -850,7 +881,7 @@ function escapeBackFromShoot() {
   if (isShootInProgress()) {
     cancelShoot();
     usePaymentStore().clearSessionAccess();
-    router.push("/templates");
+    leaveShoot();
     return;
   }
   // Idle on camera (before Start): Esc also leaves, same as Back.
@@ -1455,7 +1486,7 @@ function goBack() {
     showBackWarning.value = true;
   } else {
     usePaymentStore().clearSessionAccess();
-    router.push("/templates");
+    leaveShoot();
   }
 }
 
@@ -1467,7 +1498,7 @@ function confirmGoBack() {
   store.resetSession();
   usePaymentStore().clearSessionAccess();
   showBackWarning.value = false;
-  router.push("/templates");
+  leaveShoot();
 }
 
 function cancelGoBack() {
@@ -1557,9 +1588,9 @@ onUnmounted(() => {
   <div
     ref="cameraScreenRef"
     class="camera-screen"
-    :class="{ 'kiosk-laid-out': laidOut }"
+    :class="{ 'kiosk-laid-out': laidOut, 'camera-screen--paper': newspaper }"
   >
-    <KioskDecor screen-id="camera" />
+    :class="{ 'kiosk-laid-out': laidOut, 'camera-screen--paper': paperLayout }"
     <!-- The live preview's colour, built from the same definition the
          capture uses (see filterPreview.ts). Zero-sized and hidden: it only
          carries the filter definition the feed elements reference.
@@ -1618,6 +1649,32 @@ onUnmounted(() => {
       </filter>
     </svg>
 
+    <div
+      v-if="newspaper && !laidOut && paperTemplates.length > 1 && canSwitchPaper"
+      class="paper-picker"
+      v-if="paperLayout && !laidOut && paperTemplates.length > 1 && canSwitchPaper"
+      class="paper-picker"
+      role="listbox"
+      aria-label="Newspaper templates"
+    >
+      <button
+        v-for="template in paperTemplates"
+        :key="template.id"
+        type="button"
+        class="paper-thumb"
+        :class="{ 'is-on': template.id === liveTemplate?.id }"
+        :aria-selected="template.id === liveTemplate?.id"
+        @click="pickPaperTemplate(template)"
+      >
+        <TemplatePreview
+          :template="template"
+          size="mini"
+          :active="template.id === liveTemplate?.id"
+        />
+        <span class="paper-thumb__name">{{ template.name }}</span>
+      </button>
+    </div>
+
     <!-- Left: live preview of the ACTUAL selected template — real paper
          aspect, real cell grid and frame artwork, filling in as each
          shot lands (same geometry the print composite uses). -->
@@ -1629,9 +1686,29 @@ onUnmounted(() => {
             :template="liveTemplate"
             :photos="capturedPhotoUrls"
             :active-index="store.capturedPhotos.length"
-            fluid
+            :live-stream="paperLayout ? stream : null"
+            :live-canon="paperLayout && !stream && canonCameraConnected"
           />
         </div>
+      </div>
+      <div
+        v-if="newspaper && isCountingDown && countdownValue > 0"
+        class="paper-countdown"
+        v-if="paperLayout && isCountingDown && countdownValue > 0"
+        class="paper-countdown"
+      >
+        <div class="countdown-number">{{ countdownValue }}</div>
+      </div>
+      <div v-if="paperLayout && showFlash" class="flash-overlay"></div>
+      <div v-if="paperLayout && isReviewing" class="paper-review">
+        <button
+          v-if="store.retakesLeft > 0"
+          type="button"
+          class="retake-btn"
+          @click="requestRetake"
+        >
+          Retake this shot
+        </button>
       </div>
     </div>
 
@@ -3084,5 +3161,155 @@ html[data-orientation="portrait"]
   .camera-screen:not(.kiosk-laid-out)
   .countdown-number {
   font-size: 7rem;
+}
+
+/* Newspaper: one portrait page — template choices, the sheet, live slot, shoot. */
+.camera-screen.camera-screen--paper:not(.kiosk-laid-out),
+/* Newspaper portrait only. Landscape keeps the original camera grid. */
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--paper:not(.kiosk-laid-out) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  padding: 1rem 1.15rem 1.15rem;
+  gap: 0.75rem;
+  align-content: stretch;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
+  .paper-picker {
+  grid-column: 1;
+  grid-row: 1;
+  display: flex;
+  gap: 0.55rem;
+  overflow-x: auto;
+  padding-bottom: 0.15rem;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
+  .paper-thumb {
+  flex-direction: column;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.3rem;
+  border: 2px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--color-brown);
+  cursor: pointer;
+}
+
+.camera-screen.camera-screen--paper:not(.kiosk-laid-out) .paper-thumb.is-on {
+  border-color: var(--color-brown-dark);
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
+  .paper-thumb.is-on {
+}
+
+.camera-screen.camera-screen--paper:not(.kiosk-laid-out) .paper-thumb__name {
+  max-width: 100%;
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
+  .paper-thumb__name {
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-display);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.camera-screen.camera-screen--paper:not(.kiosk-laid-out) .paper-thumb :deep(.template-preview-root) {
+  width: 4.4rem;
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
+  .paper-thumb :deep(.template-preview-root) {
+}
+
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
+  .strip-preview,
+.camera-screen.camera-screen--paper:not(.kiosk-laid-out) .strip-preview {
+  .strip-preview {
+  grid-row: 2;
+}
+
+.camera-screen.camera-screen--paper:not(.kiosk-laid-out) .strip-preview-tilt {
+  width: 100%;
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
+  .strip-preview-tilt {
+  transform: none;
+}
+
+.camera-screen.camera-screen--paper:not(.kiosk-laid-out) .camera-container {
+  display: contents;
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
+  .camera-container {
+
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
+  .camera-stage,
+.camera-screen.camera-screen--paper:not(.kiosk-laid-out) .camera-stage {
+  .camera-stage {
+  top: 0;
+  width: 960px;
+  height: 640px;
+  flex: none;
+  aspect-ratio: auto;
+  pointer-events: none;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
+  .filter-controls,
+.camera-screen.camera-screen--paper:not(.kiosk-laid-out) .filter-controls {
+  .filter-controls {
+}
+
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
+  .action-area,
+.camera-screen.camera-screen--paper:not(.kiosk-laid-out) .action-area {
+  .action-area {
+  flex-direction: row;
+  justify-content: center;
+  gap: 1rem;
+}
+
+.camera-screen.camera-screen--paper:not(.kiosk-laid-out) .start-btn {
+  width: 92px;
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
+  .start-btn {
+  border-width: 5px;
+  font-size: 1.15rem;
+}
+
+.paper-countdown,
+.paper-review {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.paper-countdown {
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.paper-review {
+  justify-content: flex-end;
+  padding-bottom: 1.25rem;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.35));
+}
+
+.paper-review .retake-btn {
+  pointer-events: auto;
 }
 </style>

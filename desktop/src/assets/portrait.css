@@ -1,0 +1,15 @@
+/*
+ * Portrait booth (taller than wide). One place for sizes the guest
+ * screens share. Add `kiosk-title` to a screen heading to pick these up.
+ */
+html[data-orientation="portrait"] {
+  --kiosk-title-size: 2rem;
+  --kiosk-title-line: 1.15;
+  --kiosk-screen-pad: 1.35rem 1.25rem;
+}
+
+html[data-orientation="portrait"] .kiosk-title {
+  font-size: var(--kiosk-title-size);
+  line-height: var(--kiosk-title-line);
+  white-space: nowrap;
+}

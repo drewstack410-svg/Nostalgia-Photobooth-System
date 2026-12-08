@@ -237,29 +237,39 @@ onUnmounted(() => {
     :show-film-roll="showFilmRoll"
     :film-roll-variant="filmRollVariant"
   >
-    <RouterView v-slot="{ Component }">
-      <transition
-        :name="isAdmin ? '' : 'page'"
-        :mode="isAdmin ? undefined : 'out-in'"
-        @after-leave="releaseOutgoingChrome"
-        @after-enter="releaseOutgoingChrome"
-      >
-        <component :is="Component" />
-      </transition>
-    </RouterView>
+    <div class="kiosk-stage">
+      <RouterView v-slot="{ Component }">
+        <transition
+          :name="isAdmin ? '' : 'page'"
+          :mode="isAdmin ? undefined : 'out-in'"
+          @after-leave="releaseOutgoingChrome"
+          @after-enter="releaseOutgoingChrome"
+        >
+          <component :is="Component" />
+        </transition>
+      </RouterView>
+    </div>
   </VintageTheme>
   <ConfirmDialog />
   <GlobalOnScreenKeyboard />
 </template>
 
 <style scoped>
+/* The scrollwork and frame line stay behind the screen. The stage is
+   transparent, so the ornaments still show in the empty corners. */
+.kiosk-stage {
+  position: relative;
+  z-index: 30;
+  height: 100%;
+  width: 100%;
+}
+
 /* Fade only — scaling the page left a gap around the static inner
-   border, so the cream line sat on the film strip / wood. Keep the
-   leaving screen above the frame ornaments while it fades out. */
+   border, so the cream line sat on the film strip / wood. */
 :deep(.page-enter-active),
 :deep(.page-leave-active) {
   position: relative;
-  z-index: 30;
+  z-index: 1;
   transition: opacity 0.4s ease;
 }
 

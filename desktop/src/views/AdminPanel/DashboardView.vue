@@ -491,7 +491,11 @@ function addItem() {
   closeAddItemModal();
 }
 
-/** Builds a single Excel sheet: summary, Sales by Item table, Sales by Template table; applies header/section styles. */
+/**
+ * One sheet: sales summary, then Sales by Item and Sales by Template.
+ * The period stays in column A. A long date in column B makes previewers
+ * widen "Pieces sold" and wrap "Total sales", so the totals look shifted.
+ */
 async function exportToExcel() {
   const mod = await import("xlsx-js-style");
   const XLSX = (mod as { default?: typeof mod }).default ?? mod;
@@ -501,84 +505,154 @@ async function exportToExcel() {
       ? `${dashboard.rangeFrom || "start"}-to-${dashboard.rangeTo || "end"}`
       : "All-dates";
 
-  const aoa: (string | number)[][] = [];
+  type Cell = string | number;
+  const aoa: Cell[][] = [];
+  const blank = (): Cell[] => ["", "", "", ""];
+  const summaryMoney = (n: number): Cell => (n === 0 ? "—" : n);
 
-  aoa.push(["Sales Summary"]);
-  aoa.push(["Period", periodLabel]);
-  aoa.push(["Total pieces sold", dashboard.totalPiecesSold]);
-  aoa.push(["Total sales", formatCurrency(dashboard.totalSales)]);
-  aoa.push(["Cash", formatCurrency(dashboard.cashSales.total)]);
-  aoa.push(["QR", formatCurrency(dashboard.qrSales.total)]);
-  aoa.push([]);
+  aoa.push(["Sales Summary", "", "", ""]);
+  aoa.push([`Period: ${periodLabel}`, "", "", ""]);
+  aoa.push(["Total pieces sold", dashboard.totalPiecesSold, "", ""]);
+  aoa.push(["Total sales", summaryMoney(dashboard.totalSales), "", ""]);
+  aoa.push(["Cash", summaryMoney(dashboard.cashSales.total), "", ""]);
+  aoa.push(["QR", summaryMoney(dashboard.qrSales.total), "", ""]);
+  aoa.push(blank());
 
-  aoa.push(["Sales by Item"]);
+  const itemTitle = aoa.length;
+  aoa.push(["Sales by Item", "", "", ""]);
+  const itemHeader = aoa.length;
   aoa.push([
     COLUMNS.item,
     COLUMNS.piecesSold,
     COLUMNS.pricePerUnit,
     COLUMNS.totalSales,
   ]);
-  itemRows.value.forEach((r) => {
+  const itemStart = aoa.length;
+  for (const r of itemRows.value) {
     aoa.push([
       r.item,
       r.piecesSold,
       r.pricePerUnit === 0 ? "—" : r.pricePerUnit,
       r.totalSales,
     ]);
-  });
-  aoa.push([]);
+  }
+  const itemEnd = aoa.length;
+  aoa.push(blank());
 
-  aoa.push(["Sales by Template"]);
+  const templateTitle = aoa.length;
+  aoa.push(["Sales by Template", "", "", ""]);
+  const templateHeader = aoa.length;
   aoa.push([
     COLUMNS.template,
     COLUMNS.piecesSold,
     COLUMNS.pricePerUnit,
     COLUMNS.totalSales,
   ]);
-  rows.value.forEach((r) => {
+  const templateStart = aoa.length;
+  for (const r of rows.value) {
     aoa.push([r.item, r.piecesSold, r.pricePerUnit, r.totalSales]);
-  });
+  }
+  const templateEnd = aoa.length;
 
   const sheet = XLSX.utils.aoa_to_sheet(aoa);
+  // width + wch: some previews (iPad Files) only honor one of the two.
+  sheet["!cols"] = [24, 16, 18, 16].map((wch) => ({
+    wch,
+    width: wch,
+  }));
+  sheet["!merges"] = [0, 1, itemTitle, templateTitle].map((r) => ({
+    s: { r, c: 0 },
+    e: { r, c: 3 },
+  }));
+  sheet["!rows"] = aoa.map((_, r) => ({ hpt: r === 0 ? 22 : 18 }));
 
-  const colWidth = 20;
-  sheet["!cols"] = [
-    { wch: colWidth },
-    { wch: colWidth },
-    { wch: colWidth },
-    { wch: colWidth },
-  ];
-
-  const sectionTitleStyle = {
-    font: { bold: true, sz: 12 },
+  const line = { style: "thin", color: { rgb: "D9D0C7" } };
+  const border = { top: line, bottom: line, left: line, right: line };
+  const titleStyle = {
+    font: { bold: true, sz: 14, color: { rgb: "3D2914" } },
+    alignment: { vertical: "center", wrapText: false },
   };
-  const tableHeaderStyle = {
+  const sectionStyle = {
+    font: { bold: true, sz: 12, color: { rgb: "3D2914" } },
+    alignment: { vertical: "center", wrapText: false },
+  };
+  const labelStyle = {
     font: { bold: true, sz: 11 },
-    fill: { fgColor: { rgb: "E8DED4" } },
-    alignment: { horizontal: "left" },
+    alignment: { vertical: "center", wrapText: false },
+    border,
   };
-  const summaryLabelStyle = { font: { bold: true } };
+  const headerStyle = {
+    font: { bold: true, sz: 11, color: { rgb: "3D2914" } },
+    fill: { fgColor: { rgb: "E8DED4" } },
+    alignment: { horizontal: "center", vertical: "center", wrapText: false },
+    border,
+  };
+  const nameStyle = {
+    font: { sz: 11 },
+    alignment: { horizontal: "left", vertical: "center", wrapText: false },
+    border,
+  };
+  const countStyle = {
+    font: { sz: 11 },
+    alignment: { horizontal: "center", vertical: "center", wrapText: false },
+    border,
+    numFmt: "#,##0",
+  };
+  const moneyStyle = {
+    font: { sz: 11 },
+    alignment: { horizontal: "right", vertical: "center", wrapText: false },
+    border,
+    numFmt: '"₱"#,##0.00',
+  };
+  const amountStyle = {
+    font: { sz: 11 },
+    alignment: { horizontal: "right", vertical: "center", wrapText: false },
+    border,
+    numFmt: "#,##0.##",
+  };
 
-  // 1-based Excel rows: 1=summary title, 6=Sales by Item title, 7=item headers; template block starts after item rows + blank.
-  const itemHeaderRow = 7;
-  const templateTitleRow = 9 + itemRows.value.length;
-  const templateHeaderRow = 10 + itemRows.value.length;
+  function paint(r: number, c: number, style: Record<string, unknown>) {
+    const addr = XLSX.utils.encode_cell({ r, c });
+    const cell = sheet[addr];
+    if (!cell || typeof cell !== "object") return;
+    cell.s = style;
+    const fmt = style.numFmt;
+    if (typeof fmt === "string" && cell.t === "n") cell.z = fmt;
+  }
 
-  for (const ref of Object.keys(sheet)) {
-    if (ref.startsWith("!")) continue;
-    const cell = sheet[ref];
-    if (!cell || typeof cell !== "object") continue;
-    const rowNum = parseInt(ref.replace(/^[A-Z]+/i, ""), 10);
-    if (Number.isNaN(rowNum)) continue;
+  paint(0, 0, titleStyle);
+  paint(1, 0, {
+    font: { sz: 11 },
+    alignment: { vertical: "center", wrapText: false },
+  });
+  for (let r = 2; r <= 5; r++) {
+    paint(r, 0, labelStyle);
+    paint(r, 1, r === 2 ? countStyle : moneyStyle);
+  }
 
-    if (rowNum === 1 || rowNum === 6 || rowNum === templateTitleRow) {
-      cell.s = sectionTitleStyle;
-    } else if (rowNum >= 2 && rowNum <= 4 && ref.replace(/\d+$/, "") === "A") {
-      cell.s = summaryLabelStyle;
-    } else if (rowNum === itemHeaderRow || rowNum === templateHeaderRow) {
-      cell.s = tableHeaderStyle;
+  function paintTable(title: number, header: number, start: number, end: number) {
+    paint(title, 0, sectionStyle);
+    for (let c = 0; c < 4; c++) {
+      paint(header, c, {
+        ...headerStyle,
+        alignment: {
+          horizontal: c === 0 ? "left" : "center",
+          vertical: "center",
+          wrapText: false,
+        },
+      });
+    }
+    for (let r = start; r < end; r++) {
+      paint(r, 0, nameStyle);
+      paint(r, 1, countStyle);
+      const price = sheet[XLSX.utils.encode_cell({ r, c: 2 })];
+      paint(r, 2, price?.t === "n" ? amountStyle : countStyle);
+      paint(r, 3, amountStyle);
     }
   }
+
+  paintTable(itemTitle, itemHeader, itemStart, itemEnd);
+  paintTable(templateTitle, templateHeader, templateStart, templateEnd);
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, sheet, "Sales Summary");
@@ -687,7 +761,7 @@ async function exportToExcel() {
         </div>
         <div class="dash-toolbar__end">
           <button type="button" class="dash-btn" @click="exportToExcel">
-            Export
+            Export Excel
           </button>
           <button
             type="button"
