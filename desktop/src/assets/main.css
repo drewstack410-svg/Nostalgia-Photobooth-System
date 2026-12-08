@@ -474,6 +474,7 @@ input[type="range"]:focus-visible {
 html.osk-open
   :is(
     .vch-modal,
+    .inactivity-modal-overlay,
     .add-item-modal-overlay,
     .dashboard-reset-overlay,
     .modal-overlay,

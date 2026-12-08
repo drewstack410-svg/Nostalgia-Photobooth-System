@@ -4,6 +4,8 @@ import { storeToRefs } from "pinia";
 import { confirmDelete } from "@/composables/useConfirmDialog";
 import { usePaymentStore } from "@/stores/payment";
 import {
+  MAX_VOUCHER_BATCH,
+  makeVoucherCode,
   normalizeVoucherCode,
   useVoucherStore,
   voucherLabel,
@@ -67,8 +69,22 @@ const maxUses = ref(0);
 const expiresOn = ref("");
 const formError = ref("");
 const codeInput = ref<HTMLInputElement | null>(null);
+/** How many codes to mint. 1 keeps the single typed-code form. */
+const batchCount = ref(1);
+/** Codes from the batch just created, shown so they can be copied. */
+const createdCodes = ref<string[]>([]);
+const copiedBatch = ref(false);
 
-const heading = computed(() => (editingId.value ? "Edit voucher" : "New voucher"));
+const heading = computed(() => {
+  if (createdCodes.value.length) return "Codes ready";
+  return editingId.value ? "Edit voucher" : "New voucher";
+});
+
+const submitLabel = computed(() => {
+  if (editingId.value) return "Save changes";
+  if (batchCount.value > 1) return `Create ${batchCount.value} vouchers`;
+  return "Create voucher";
+});
 
 const draftLabel = computed(() =>
   kind.value === "complimentary"
@@ -146,6 +162,13 @@ function resetForm() {
   maxUses.value = 0;
   expiresOn.value = "";
   formError.value = "";
+  batchCount.value = 1;
+  createdCodes.value = [];
+  copiedBatch.value = false;
+}
+
+function setBatchCount(next: number) {
+  batchCount.value = Math.min(MAX_VOUCHER_BATCH, Math.max(1, Math.floor(next)));
 }
 
 function closeForm() {
@@ -153,27 +176,64 @@ function closeForm() {
   formOpen.value = false;
 }
 
+/** True when this gesture started on the dialog, not the dark backdrop. */
+let pressedInsideForm = false;
+
+function notePointerDown(event: PointerEvent) {
+  const target = event.target;
+  const form = (event.currentTarget as HTMLElement).querySelector(".vch-form");
+  pressedInsideForm = target instanceof Node && !!form?.contains(target);
+}
+
+function onBackdropClick() {
+  if (pressedInsideForm) return;
+  closeForm();
+}
+
+/**
+ * A tap on a button would otherwise blur the code field, close the
+ * keyboard, and slide the dialog out from under the finger before the
+ * click lands — so "Free session" never took.
+ */
+function keepButtonClick(event: MouseEvent) {
+  const target = event.target;
+  if (!(target instanceof Element) || !target.closest("button")) return;
+  event.preventDefault();
+}
+
 function suggestCode() {
-  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  let next = "";
-  for (let i = 0; i < 6; i += 1) {
-    next += alphabet[Math.floor(Math.random() * alphabet.length)];
-  }
+  const taken = new Set(vouchers.value.map((row) => row.code));
+  let next = makeVoucherCode();
+  for (let i = 0; i < 20 && taken.has(next); i += 1) next = makeVoucherCode();
   code.value = next;
 }
 
+function offerDraft() {
+  return {
+    kind: kind.value,
+    discountMode: discountMode.value,
+    discountValue: Number(discountValue.value) || 0,
+    note: note.value,
+    active: active.value,
+    maxUses: Number(maxUses.value) || 0,
+    expiresOn: expiresOn.value,
+  };
+}
+
 function save() {
+  formError.value = "";
+  if (!editingId.value && batchCount.value > 1) {
+    const result = voucherStore.saveVoucherBatch(offerDraft(), batchCount.value);
+    if (!result.ok) {
+      formError.value = result.message;
+      return;
+    }
+    createdCodes.value = result.codes;
+    copiedBatch.value = false;
+    return;
+  }
   const result = voucherStore.saveVoucher(
-    {
-      code: code.value,
-      kind: kind.value,
-      discountMode: discountMode.value,
-      discountValue: Number(discountValue.value) || 0,
-      note: note.value,
-      active: active.value,
-      maxUses: Number(maxUses.value) || 0,
-      expiresOn: expiresOn.value,
-    },
+    { ...offerDraft(), code: code.value },
     editingId.value || undefined,
   );
   if (!result.ok) {
@@ -181,6 +241,17 @@ function save() {
     return;
   }
   closeForm();
+}
+
+async function copyCreated() {
+  try {
+    await navigator.clipboard.writeText(createdCodes.value.join("\n"));
+  } catch {
+    formError.value = "Couldn't copy. Select the codes and copy them yourself.";
+    return;
+  }
+  copiedBatch.value = true;
+  formError.value = "";
 }
 
 async function remove(voucher: Voucher) {
@@ -316,7 +387,8 @@ async function remove(voucher: Voucher) {
       <div
         v-if="formOpen"
         class="vch-modal"
-        @click.self="closeForm"
+        @pointerdown="notePointerDown"
+        @click.self="onBackdropClick"
         @keydown.esc.prevent="closeForm"
       >
         <form
@@ -324,6 +396,7 @@ async function remove(voucher: Voucher) {
           role="dialog"
           aria-modal="true"
           aria-labelledby="vch-form-title"
+          @mousedown="keepButtonClick"
           @submit.prevent="save"
         >
           <div class="vch-form__head">
@@ -335,7 +408,26 @@ async function remove(voucher: Voucher) {
             </button>
           </div>
 
-          <label class="vch-field">
+          <template v-if="createdCodes.length">
+            <p class="vch-preview">
+              {{ createdCodes.length }} codes. Each guest sees
+              <strong>{{ draftLabel }}</strong>.
+            </p>
+            <ul class="vch-codes" aria-label="Generated codes">
+              <li v-for="c in createdCodes" :key="c">{{ c }}</li>
+            </ul>
+            <p v-if="formError" class="vch-error">{{ formError }}</p>
+            <div class="vch-form__foot">
+              <button type="button" class="vch-btn" @click="copyCreated">
+                {{ copiedBatch ? "Copied" : "Copy all" }}
+              </button>
+              <button type="button" class="vch-btn vch-btn--primary" @click="closeForm">
+                Done
+              </button>
+            </div>
+          </template>
+          <template v-else>
+          <label v-if="batchCount === 1" class="vch-field">
             <span>Code</span>
             <span class="vch-inline">
               <input
@@ -351,6 +443,25 @@ async function remove(voucher: Voucher) {
               <button type="button" class="vch-btn" @click="suggestCode">Generate</button>
             </span>
           </label>
+
+          <div v-if="!editingId" class="vch-field vch-field--row">
+            <span>How many <em>each code is its own voucher</em></span>
+            <span class="vch-stepper" role="group" aria-label="How many codes">
+              <button
+                type="button"
+                aria-label="Fewer codes"
+                :disabled="batchCount <= 1"
+                @click="setBatchCount(batchCount - 1)"
+              >−</button>
+              <output>{{ batchCount }}</output>
+              <button
+                type="button"
+                aria-label="More codes"
+                :disabled="batchCount >= MAX_VOUCHER_BATCH"
+                @click="setBatchCount(batchCount + 1)"
+              >+</button>
+            </span>
+          </div>
 
           <div class="vch-field">
             <span>Gives</span>
@@ -438,8 +549,13 @@ async function remove(voucher: Voucher) {
           </div>
 
           <p class="vch-preview">
-            Guest sees <strong>{{ draftLabel }}</strong> when they redeem
-            <strong>{{ code || "the code" }}</strong>.
+            <template v-if="batchCount > 1">
+              {{ batchCount }} codes. Each guest sees <strong>{{ draftLabel }}</strong>.
+            </template>
+            <template v-else>
+              Guest sees <strong>{{ draftLabel }}</strong> when they redeem
+              <strong>{{ code || "the code" }}</strong>.
+            </template>
           </p>
 
           <p v-if="formError" class="vch-error">{{ formError }}</p>
@@ -447,9 +563,10 @@ async function remove(voucher: Voucher) {
           <div class="vch-form__foot">
             <button type="button" class="vch-btn" @click="closeForm">Cancel</button>
             <button type="submit" class="vch-btn vch-btn--primary">
-              {{ editingId ? "Save changes" : "Create voucher" }}
+              {{ submitLabel }}
             </button>
           </div>
+          </template>
         </form>
       </div>
     </Teleport>
@@ -886,6 +1003,11 @@ async function remove(voucher: Voucher) {
   flex-direction: row;
   align-items: center;
   justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.vch-field--row > span:first-child {
+  min-width: 0;
 }
 
 .vch-inline {
@@ -945,6 +1067,66 @@ async function remove(voucher: Voucher) {
   display: flex;
   justify-content: flex-end;
   gap: 0.5rem;
+}
+
+.vch-stepper {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--color-brown-light);
+  border-radius: 8px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.vch-stepper button {
+  width: 2rem;
+  height: 2rem;
+  border: 0;
+  background: transparent;
+  font-size: 1.1rem;
+  font-weight: 700;
+  color: var(--color-brown-dark);
+  cursor: pointer;
+}
+
+.vch-stepper button:hover:not(:disabled) {
+  background: rgba(139, 109, 80, 0.12);
+}
+
+.vch-stepper button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.vch-stepper output {
+  min-width: 1.6rem;
+  text-align: center;
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.vch-codes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  max-height: 12rem;
+  overflow: auto;
+}
+
+.vch-codes li {
+  padding: 0.28rem 0.5rem;
+  border: 1px solid var(--color-brown-light);
+  border-radius: 7px;
+  background: #fff;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.85rem;
+  letter-spacing: 0.06em;
+  color: var(--color-brown-dark);
 }
 
 /* Not enough room beside the list: form goes on top. */

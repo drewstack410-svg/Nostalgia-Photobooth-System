@@ -301,6 +301,11 @@ function applyVoucherCode() {
     return;
   }
   voucherMessage.value = "";
+  // The code field still has focus, so the keyboard would sit on top of
+  // this dialog and take the tap meant for "Start my session".
+  if (document.activeElement instanceof HTMLElement) {
+    document.activeElement.blur();
+  }
   redeemPreview.value = {
     voucher: result.voucher,
     label: voucherLabel(result.voucher, paymentStore.currency),
@@ -1052,7 +1057,8 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 1000;
+  /* Above the on-screen keyboard (z-index 3200). */
+  z-index: 3400;
   backdrop-filter: blur(4px);
 }
 

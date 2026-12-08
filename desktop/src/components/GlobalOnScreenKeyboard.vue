@@ -164,10 +164,36 @@ function restoreNumber(el: Field | null) {
   el.dispatchEvent(new Event("change", { bubbles: true }));
 }
 
+let fieldWatch = 0;
+
+function stopFieldWatch() {
+  if (!fieldWatch) return;
+  cancelAnimationFrame(fieldWatch);
+  fieldWatch = 0;
+}
+
+/** The field can be removed while focused (the voucher form drops the
+ * amount box when Free session is chosen). focusout does not bubble
+ * from a node that is already gone, so the keyboard would stay up. */
+function watchField() {
+  stopFieldWatch();
+  const tick = () => {
+    const el = active.value;
+    if (!el) return;
+    if (!el.isConnected) {
+      active.value = null;
+      return;
+    }
+    fieldWatch = requestAnimationFrame(tick);
+  };
+  fieldWatch = requestAnimationFrame(tick);
+}
+
 function show(el: Field) {
   if (active.value && active.value !== el) restoreNumber(active.value);
   active.value = el;
   value.value = readField(el);
+  watchField();
   el.style.scrollMarginBottom = "320px";
   window.setTimeout(() => {
     if (active.value !== el) return;
@@ -177,6 +203,10 @@ function show(el: Field) {
 }
 
 function hideIfLeft(next: EventTarget | null) {
+  if (active.value && !active.value.isConnected) {
+    active.value = null;
+    return;
+  }
   const current = document.activeElement;
   if (isField(current)) {
     if (active.value !== current) show(current);
@@ -233,8 +263,12 @@ function close() {
   const el = active.value;
   restoreNumber(el);
   active.value = null;
-  el?.blur();
+  if (el?.isConnected) el.blur();
 }
+
+watch(active, (el) => {
+  if (!el) stopFieldWatch();
+});
 
 function onEnter() {
   const el = active.value;
@@ -252,6 +286,7 @@ onUnmounted(() => {
   document.removeEventListener("focusin", onFocusIn);
   document.removeEventListener("focusout", onFocusOut);
   panelObserver?.disconnect();
+  stopFieldWatch();
   publishInset(0);
 });
 </script>

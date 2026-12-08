@@ -23,7 +23,7 @@ import {
   stopWebcamTracks,
   webcamErrorMessage,
 } from "@/utils/openCamera";
-import { onCanonLiveViewFrames } from "@/utils/liveViewFrames";
+import { onCanonLiveViewFrames, paintCanonEvfImages } from "@/utils/liveViewFrames";
 import { getFrameWindows } from "@/utils/frameWindows";
 import type { WindowRect } from "@/utils/frameWindows";
 import {
@@ -399,6 +399,8 @@ const testShotInputRef = ref<HTMLInputElement | null>(null);
 const testCameraStream = ref<MediaStream | null>(null);
 const testCameraOn = ref(false);
 const testCameraBusy = ref(false);
+const usingCanon = ref(false);
+const liveNote = ref("");
 const previewFullscreen = ref(false);
 
 function bindCameraVideo(el: unknown) {
@@ -415,8 +417,13 @@ async function stopTestCamera() {
   stopWebcamTracks(testCameraStream.value);
   testCameraStream.value = null;
   testCameraOn.value = false;
-  if (store.cameraDetectionEnabled) {
-    void window.electronAPI?.canonStopLiveView?.();
+  if (!usingCanon.value) return;
+  usingCanon.value = false;
+  window.electronAPI?.offLiveViewFrame?.();
+  try {
+    await window.electronAPI?.canonStopLiveView?.();
+  } catch {
+    /* the preview is already gone */
   }
 }
 
@@ -432,13 +439,19 @@ async function startCanonTest(): Promise<boolean> {
     if (!connected.success) return false;
     const live = await api.canonStartLiveView();
     if (!live.success) return false;
+    usingCanon.value = true;
     onCanonLiveViewFrames((dataUrl) => {
-      testShotUrl.value = dataUrl;
+      // Keep the first frame in Vue so the images exist, then paint
+      // later frames straight onto them. Updating the ref every frame
+      // would re-render the whole editor and fight with dragging.
+      if (!testShotUrl.value || testShotUrl.value === placeholderShotUrl.value) {
+        testShotUrl.value = dataUrl;
+      }
+      paintCanonEvfImages(dataUrl, stage.value);
     });
     testCameraOn.value = true;
     testShotOn.value = true;
-    seedNote.value =
-      "Live camera in the slots. Open fullscreen to check the print.";
+    liveNote.value = "Live camera in the slots. Drag a box to line it up.";
     return true;
   } catch {
     return false;
@@ -448,6 +461,7 @@ async function startCanonTest(): Promise<boolean> {
 async function startTestCamera() {
   if (testCameraBusy.value) return;
   testCameraBusy.value = true;
+  liveNote.value = "Opening the camera…";
   try {
     if (await startCanonTest()) return;
     const media = await openVideoStream(testCameraStream.value);
@@ -455,10 +469,9 @@ async function startTestCamera() {
     testCameraOn.value = true;
     testShotOn.value = true;
     await nextTick();
-    seedNote.value =
-      "Live camera in the slots. Open fullscreen to check the print.";
+    liveNote.value = "Live camera in the slots. Drag a box to line it up.";
   } catch (err) {
-    seedNote.value = webcamErrorMessage(err);
+    liveNote.value = webcamErrorMessage(err);
   } finally {
     testCameraBusy.value = false;
   }
@@ -468,7 +481,7 @@ async function toggleTestCamera() {
   if (testCameraOn.value) {
     await stopTestCamera();
     if (!testShotUrl.value) testShotUrl.value = makePlaceholderShot();
-    seedNote.value = "Camera off — slots still show the test photo.";
+    liveNote.value = "Camera off — slots still show the test photo.";
     return;
   }
   await startTestCamera();
@@ -514,6 +527,7 @@ function toggleTestShot() {
   if (testShotOn.value) {
     void stopTestCamera();
     testShotOn.value = false;
+    liveNote.value = "";
     seedNote.value = "";
     return;
   }
@@ -1025,9 +1039,11 @@ function slotMediaStyle(cell: TemplateCell) {
   const zoom = effectiveSlotZoom(cell);
   const ox = effectiveSlotOffsetX(cell);
   const oy = effectiveSlotOffsetY(cell);
+  // Match the guest preview: the live feed is mirrored, a still photo is not.
+  const flip = testCameraOn.value && store.mirrorMode ? -1 : 1;
   return {
     objectFit: (props.fitMode === "cover" ? "cover" : "contain") as const,
-    transform: `translate(${ox}%, ${oy}%) scale(${zoom})`,
+    transform: `translate(${ox}%, ${oy}%) scale(${flip * zoom}, ${zoom})`,
     transformOrigin: "center center",
   };
 }
@@ -1289,22 +1305,21 @@ defineExpose({
         </svg>
         <span class="tool-btn__label">Test</span>
       </button>
-      <!-- Live camera preview — hidden for now
       <button
         type="button"
         class="tool-btn"
         :class="{ 'tool-btn--on': testCameraOn }"
         :disabled="!cells.length || testCameraBusy"
-        title="Open the camera and fit the live feed into the slots"
+        :aria-pressed="testCameraOn"
+        title="Show the live camera inside the photo slots"
         @click="toggleTestCamera"
       >
         <svg class="tool-btn__icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
           <circle cx="12" cy="13" r="3.5" stroke="currentColor" stroke-width="2" />
           <path d="M4 8h3l1.4-2h7.2L17 8h3v11H4V8z" stroke="currentColor" stroke-width="2" stroke-linejoin="round" />
         </svg>
-        <span class="tool-btn__label">Camera</span>
+        <span class="tool-btn__label">{{ testCameraBusy ? "…" : "Live" }}</span>
       </button>
-      -->
       <button
         v-if="testShotOn"
         type="button"
@@ -1379,6 +1394,8 @@ defineExpose({
       </button>
     </div>
 
+    <p v-if="liveNote" class="editor-note editor-note--live">{{ liveNote }}</p>
+
     <div class="stage-wrap">
       <div
         ref="stage"
@@ -1414,6 +1431,7 @@ defineExpose({
                 :src="testShotUrl || placeholderShotUrl"
                 alt=""
                 draggable="false"
+                :class="{ 'js-canon-evf': usingCanon }"
                 :style="slotMediaStyle(cell)"
               />
             </div>
@@ -1750,6 +1768,11 @@ defineExpose({
   font-size: 0.85rem;
   color: var(--color-brown-dark);
   opacity: 0.8;
+}
+
+.editor-note--live {
+  text-align: center;
+  font-size: 0.78rem;
 }
 
 .editor-readout {
