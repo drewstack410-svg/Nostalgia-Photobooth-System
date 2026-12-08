@@ -10,7 +10,7 @@ import BoxButton from "@/components/BoxButton.vue";
 import VintageScreenChrome from "@/components/VintageScreenChrome.vue";
 import { usePhotoboothStore } from "@/stores/photobooth";
 import {
-  WELCOME_CANVAS_W,
+  activeCanvas,
   WELCOME_START_NATIVE_W,
   allItemBoxes,
   assetItemId,
@@ -80,7 +80,7 @@ const isReady = ref(props.instant);
 
 const startBtnScale = computed(() => {
   const laid = layout.value;
-  if (laid) return (laid.start.w * WELCOME_CANVAS_W) / WELCOME_START_NATIVE_W;
+  if (laid) return (laid.start.w * activeCanvas().w) / WELCOME_START_NATIVE_W;
   return store.startButtonScale;
 });
 
@@ -894,5 +894,20 @@ const HANDLES: Handle[] = ["nw", "ne", "sw", "se"];
     .welcome-logo {
     width: min(92%, 320px);
   }
+}
+
+html[data-orientation="portrait"]
+  .welcome-stage:not(.welcome-stage--canvas):not(.welcome-stage--laid-out)
+  .welcome-content {
+  max-width: 100%;
+  width: 100%;
+  padding: 0 1.5rem;
+  box-sizing: border-box;
+}
+
+html[data-orientation="portrait"]
+  .welcome-stage:not(.welcome-stage--canvas):not(.welcome-stage--laid-out)
+  .welcome-logo {
+  width: min(92%, 780px);
 }
 </style>

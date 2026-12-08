@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, session, dialog, shell, desktopCapturer, systemPreferences, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, session, dialog, shell, desktopCapturer, systemPreferences, nativeImage, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -301,9 +301,18 @@ function createWindow() {
   console.log("[Main] Preload script path:", preloadPath);
   console.log("[Main] Preload script exists:", fs.existsSync(preloadPath));
 
+  // Follow the monitor. A portrait display starts the kiosk tall;
+  // the renderer then keeps guest screens and admin in step with the window.
+  let displayPortrait = false;
+  try {
+    const bounds = screen.getPrimaryDisplay().bounds;
+    displayPortrait = bounds.height > bounds.width;
+  } catch (e) {
+    console.warn("[Main] Could not read display size:", e);
+  }
   mainWindow = new BrowserWindow({
-    width: 1920,
-    height: 1080,
+    width: displayPortrait ? 1080 : 1920,
+    height: displayPortrait ? 1920 : 1080,
     fullscreen: true, // Always start fullscreen for kiosk
     // Keep a native frame so F can drop out of kiosk and show the
     // Windows min / max / close buttons. Hidden while fullscreen/kiosk.
@@ -1435,8 +1444,11 @@ ipcMain.handle("booth:get-config", async () => {
   // from a launcher script without editing the file.
   const kioskId = (process.env.KIOSK_ID || cfg.kioskId || "").trim();
   const pocketBaseUrl = (process.env.POCKETBASE_URL || cfg.pocketBaseUrl || "").trim();
-  console.log(`[Booth] kioskId="${kioskId || "(unset)"}" pocketBaseUrl="${pocketBaseUrl || "(unset)"}"`);
-  return { success: true, kioskId, pocketBaseUrl };
+  const screenOrientation = cfg.screenOrientation === "portrait" ? "portrait" : "landscape";
+  console.log(
+    `[Booth] kioskId="${kioskId || "(unset)"}" pocketBaseUrl="${pocketBaseUrl || "(unset)"}" orientation="${screenOrientation}"`,
+  );
+  return { success: true, kioskId, pocketBaseUrl, screenOrientation };
 });
 
 ipcMain.handle("booth:set-config", async (event, patch) => {
@@ -1446,6 +1458,9 @@ ipcMain.handle("booth:set-config", async (event, patch) => {
     if (typeof patch?.kioskId === "string") next.kioskId = patch.kioskId.trim();
     if (typeof patch?.pocketBaseUrl === "string") {
       next.pocketBaseUrl = patch.pocketBaseUrl.trim().replace(/\/+$/, "");
+    }
+    if (patch?.screenOrientation === "portrait" || patch?.screenOrientation === "landscape") {
+      next.screenOrientation = patch.screenOrientation;
     }
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.tmp`;
@@ -1928,7 +1943,10 @@ ipcMain.handle('print-photo', async (event, { filePath, printerName, copies = 1,
   const safeCutMode = String(cutMode || 'standard').replace(/'/g, "''");
   // Only the media family matters to the driver form name, not the
   // orientation (that is handled by $wantLandscape).
-  const paperFamily = String(paperSize || '').startsWith('6x8') ? '6x8' : '4x6';
+  const paperKey = String(paperSize || '');
+  const paperFamily = paperKey.startsWith('a3')
+    ? 'a3'
+    : paperKey.startsWith('6x8') ? '6x8' : '4x6';
   const copiesVal   = Math.max(1, Math.min(10, copies || 1));
 
   const psScript = `
@@ -1963,7 +1981,25 @@ $paperSelected = $false
 # portrait. DrawImage then STRETCHES the landscape composite onto
 # that portrait rect (circles become tall ovals). That is the
 # 4×6 / 6×8 landscape print distortion.
-if ($paperFamily -eq '6x8') {
+if ($paperFamily -eq 'a3') {
+    # Newspaper sheets go to an A3 printer (inkjet/laser), whose form
+    # names vary by vendor ("A3", "A3 297 x 420 mm", …). Match by kind
+    # first, then by name, skipping A3+ / Extra / Transverse forms.
+    $preferredPaperNames = @()
+    $paper = $pd.PrinterSettings.PaperSizes |
+        Where-Object { $_.Kind -eq [System.Drawing.Printing.PaperKind]::A3 } |
+        Select-Object -First 1
+    if (-not $paper) {
+        $paper = $pd.PrinterSettings.PaperSizes |
+            Where-Object { $_.PaperName -match '(^|[^A-Za-z0-9])A3([^A-Za-z0-9+]|$)' -and $_.PaperName -notmatch 'Extra|Plus|Super|Transverse|Rotated' } |
+            Select-Object -First 1
+    }
+    if ($paper) {
+        $pd.DefaultPageSettings.PaperSize = $paper
+        Write-Output "PAPER_SIZE=$($paper.PaperName) WH=$($paper.Width)x$($paper.Height)"
+        $paperSelected = $true
+    }
+} elseif ($paperFamily -eq '6x8') {
     if ($wantLandscape) {
         $preferredPaperNames = @(
             '(8x6)', '8x6', 'PC (8x6)', 'PC(8x6)', 'PR (8x6)', 'PR(8x6)',
@@ -2006,7 +2042,11 @@ foreach ($name in $preferredPaperNames) {
     }
 }
 if (-not $paperSelected) {
-    if ($paperFamily -eq '6x8') {
+    if ($paperFamily -eq 'a3') {
+        # Never shrink a newspaper onto 4x6 media.
+        Write-Output 'PAPER_SIZE_MISSING=A3'
+        Write-Output ('AVAILABLE_PAPER_SIZES:' + (($pd.PrinterSettings.PaperSizes | ForEach-Object { $_.PaperName }) -join '|'))
+    } elseif ($paperFamily -eq '6x8') {
         # Do NOT silently fall back to 4x6 here: printing a 6x8 sheet on
         # 4x6 media is what produced "lahat 4x6 lang lumalabas kahit naka
         # set na siya ng 6x8". Leave the driver default in place and say

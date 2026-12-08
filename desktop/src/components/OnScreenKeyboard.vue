@@ -272,9 +272,10 @@ function getDisplayChar(key: string): string {
 }
 
 .key {
-  min-width: 50px;
+  min-width: 0;
   height: 56px;
-  padding: 0.5rem 0.75rem;
+  padding: 0.5rem 0.25rem;
+  white-space: nowrap;
   background: white;
   border: 2px solid var(--color-brown-light);
   border-radius: 8px;
@@ -291,7 +292,7 @@ function getDisplayChar(key: string): string {
   position: relative;
   touch-action: manipulation;
   user-select: none;
-  flex: 1 1 auto;
+  flex: 1 1 0;
   max-width: calc((100% - (0.4rem * 9)) / 10);
   box-sizing: border-box;
 }
@@ -339,14 +340,12 @@ function getDisplayChar(key: string): string {
 }
 
 .key-wide {
-  min-width: 80px;
-  flex: 1.2 1 auto;
+  flex: 1.5 1 0;
   max-width: 120px;
 }
 
 .key-space {
-  flex: 2.5 1 auto;
-  min-width: 150px;
+  flex: 3 1 0;
   max-width: 300px;
 }
 
@@ -361,9 +360,27 @@ function getDisplayChar(key: string): string {
   border-color: var(--color-brown-dark);
   color: var(--color-brown-dark);
   font-weight: 700;
-  min-width: 80px;
-  flex: 1.2 1 auto;
+  flex: 1.5 1 0;
   max-width: 120px;
+}
+
+@media (max-width: 640px) {
+  .keyboard {
+    padding: 0.6rem;
+    gap: 0.45rem;
+  }
+
+  .keyboard-row {
+    gap: 0.3rem;
+  }
+
+  .key {
+    height: 50px;
+  }
+
+  .key-special {
+    font-size: 0.78rem;
+  }
 }
 
 .key-enter:hover {

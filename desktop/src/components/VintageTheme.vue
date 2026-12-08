@@ -404,4 +404,22 @@ watch(
     width: 190px;
   }
 }
+
+/* The landscape strips sit hundreds of pixels in from the edge.
+   On an upright screen that lands them on top of the logo. */
+html[data-orientation="portrait"] .film-roll {
+  width: 160px;
+}
+
+html[data-orientation="portrait"] .film-roll-left {
+  left: 0;
+  bottom: -20px;
+  transform: rotate(-18deg) translateX(-36px);
+}
+
+html[data-orientation="portrait"] .film-roll-right {
+  right: 0;
+  top: -40px;
+  transform: rotate(-18deg) translateX(-12px);
+}
 </style>

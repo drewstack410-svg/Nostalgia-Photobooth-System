@@ -1,7 +1,22 @@
-/** Welcome-screen layout as fractions of a 1920×1080 canvas. */
+/**
+ * Welcome-screen layout as fractions of the booth canvas.
+ * Landscape kiosks are 1920×1080. Vertical booths (newspaper, receipt,
+ * enclose) are 1080×1920 — see `activeCanvas()`.
+ */
+import { screenOrientation } from "@/lib/boothConfig";
 
 export const WELCOME_CANVAS_W = 1920;
 export const WELCOME_CANVAS_H = 1080;
+export const PORTRAIT_CANVAS_W = 1080;
+export const PORTRAIT_CANVAS_H = 1920;
+
+/** Pixel size of the stage the current booth orientation is designed on. */
+export function activeCanvas(): { w: number; h: number } {
+  if (screenOrientation.value === "portrait") {
+    return { w: PORTRAIT_CANVAS_W, h: PORTRAIT_CANVAS_H };
+  }
+  return { w: WELCOME_CANVAS_W, h: WELCOME_CANVAS_H };
+}
 export const WELCOME_LOGO_NATIVE_W = 1208;
 export const WELCOME_LOGO_NATIVE_H = 317;
 export const WELCOME_START_NATIVE_W = 414.8;
@@ -240,17 +255,19 @@ export function defaultWelcomeLayout(
   logoScale = 1,
   btnScale = 0.8,
 ): WelcomeLayout {
-  const logoW = (WELCOME_LOGO_NATIVE_W * logoScale) / WELCOME_CANVAS_W;
-  const logoH = (WELCOME_LOGO_NATIVE_H * logoScale) / WELCOME_CANVAS_H;
+  const { w: canvasW, h: canvasH } = activeCanvas();
+  const portrait = screenOrientation.value === "portrait";
+  const logoW = (WELCOME_LOGO_NATIVE_W * logoScale) / canvasW;
+  const logoH = (WELCOME_LOGO_NATIVE_H * logoScale) / canvasH;
+  const btnW = (WELCOME_START_NATIVE_W * btnScale) / canvasW;
+  const btnH = (WELCOME_START_NATIVE_H * btnScale) / canvasH;
+  const gap = (77 * btnScale) / canvasH;
   const logo = clampBox({
     x: (1 - logoW) / 2,
-    y: 0.288,
+    y: portrait ? Math.max(0.06, (1 - (logoH + gap + btnH)) / 2) : 0.288,
     w: logoW,
     h: logoH,
   });
-  const btnW = (WELCOME_START_NATIVE_W * btnScale) / WELCOME_CANVAS_W;
-  const btnH = (WELCOME_START_NATIVE_H * btnScale) / WELCOME_CANVAS_H;
-  const gap = (77 * btnScale) / WELCOME_CANVAS_H;
   const start = clampBox({
     x: (1 - btnW) / 2,
     y: logo.y + logo.h + gap,
@@ -495,6 +512,9 @@ export function snapBoxToGuides(
   others: WelcomeBox[],
   threshold = SNAP_THRESHOLD,
 ): { box: WelcomeBox; lines: SnapLine[] } {
+  const canvas = activeCanvas();
+  const thresholdX = threshold === SNAP_THRESHOLD ? 12 / canvas.w : threshold;
+  const thresholdY = threshold === SNAP_THRESHOLD ? 12 / canvas.h : threshold;
   const xs = uniquePositions([
     0,
     0.5,
@@ -518,7 +538,7 @@ export function snapBoxToGuides(
       { value: x + w, set: (t) => { x = t - w; } },
     ],
     xs,
-    threshold,
+    thresholdX,
   );
   if (sx) {
     sx.apply();
@@ -532,7 +552,7 @@ export function snapBoxToGuides(
       { value: y + h, set: (t) => { y = t - h; } },
     ],
     ys,
-    threshold,
+    thresholdY,
   );
   if (sy) {
     sy.apply();

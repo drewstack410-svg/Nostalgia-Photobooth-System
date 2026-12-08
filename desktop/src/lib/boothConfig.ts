@@ -16,19 +16,45 @@
  * (or the KIOSK_ID / POCKETBASE_URL env vars). It is set once per machine and
  * survives app updates, because userData is not touched by a reinstall.
  */
+import { ref } from "vue";
 import { setKioskId } from "@/lib/dashboardPb";
 import { checkPocketBaseConnection, setPocketBaseUrl } from "@/lib/pocketbase";
+
+export type ScreenOrientation = "landscape" | "portrait";
 
 export interface BoothSettings {
   kioskId: string;
   pocketBaseUrl: string;
+  screenOrientation: ScreenOrientation;
 }
 
-const current: BoothSettings = { kioskId: "", pocketBaseUrl: "" };
+const current: BoothSettings = {
+  kioskId: "",
+  pocketBaseUrl: "",
+  screenOrientation: "landscape",
+};
+
+/**
+ * Follows the window. Taller than wide is portrait (newspaper, receipt,
+ * enclose). Wider than tall is landscape. Not a saved setting.
+ */
+export const screenOrientation = ref<ScreenOrientation>("landscape");
+
+export function isScreenOrientation(value: unknown): value is ScreenOrientation {
+  return value === "landscape" || value === "portrait";
+}
+
+/** CSS orientation: portrait when the viewport height is at least its width. */
+export function orientationFromViewport(): ScreenOrientation {
+  if (typeof window === "undefined") return "landscape";
+  return window.matchMedia("(orientation: portrait)").matches
+    ? "portrait"
+    : "landscape";
+}
 
 /** The values in force right now (after applyBoothConfig has run). */
 export function getBoothSettings(): BoothSettings {
-  return { ...current };
+  return { ...current, screenOrientation: screenOrientation.value };
 }
 
 /** Reads this machine's config and applies it. Safe to call outside Electron. */

@@ -3,7 +3,7 @@
  * Opens the booth keyboard whenever a text field is focused, including
  * number fields and the screen editor's editable text.
  */
-import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import OnScreenKeyboard from "@/components/OnScreenKeyboard.vue";
 
 type Field = HTMLInputElement | HTMLTextAreaElement | HTMLElement;
@@ -32,6 +32,59 @@ const numeric = computed(() => {
 const password = computed(
   () => active.value instanceof HTMLInputElement && active.value.type === "password",
 );
+
+/** Short name for the focused field, so the preview says what is being typed. */
+function fieldLabel(el: Field): string {
+  const aria = el.getAttribute("aria-label");
+  if (aria) return aria;
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+    const label = el.labels?.[0];
+    if (label) {
+      const copy = label.cloneNode(true) as HTMLElement;
+      copy.querySelectorAll("input, textarea, select, button, em").forEach((n) => n.remove());
+      const text = (copy.textContent || "").replace(/\s+/g, " ").trim();
+      if (text) return text.slice(0, 40);
+    }
+    if (el.placeholder) return el.placeholder;
+  }
+  return el.title || "Typing";
+}
+
+const label = computed(() => (active.value ? fieldLabel(active.value) : ""));
+const placeholder = computed(() => {
+  const el = active.value;
+  return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+    ? el.placeholder
+    : "";
+});
+const shownValue = computed(() =>
+  password.value ? "•".repeat(value.value.length) : value.value,
+);
+
+const panelRef = ref<HTMLElement | null>(null);
+let panelObserver: ResizeObserver | null = null;
+
+/** Lets fixed dialogs lift themselves above the keyboard. */
+function publishInset(px: number) {
+  const root = document.documentElement;
+  if (px > 0) root.style.setProperty("--osk-inset", `${Math.ceil(px)}px`);
+  else root.style.removeProperty("--osk-inset");
+  root.classList.toggle("osk-open", px > 0);
+}
+
+watch(panelRef, (el) => {
+  panelObserver?.disconnect();
+  if (!el) {
+    publishInset(0);
+    return;
+  }
+  panelObserver = new ResizeObserver(() => {
+    publishInset(el.offsetHeight);
+    const field = active.value;
+    if (field?.isConnected) field.scrollIntoView({ block: "nearest", inline: "nearest" });
+  });
+  panelObserver.observe(el);
+});
 
 function isTextControl(target: EventTarget | null): target is HTMLInputElement | HTMLTextAreaElement {
   if (!(target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) {
@@ -198,12 +251,22 @@ onMounted(() => {
 onUnmounted(() => {
   document.removeEventListener("focusin", onFocusIn);
   document.removeEventListener("focusout", onFocusOut);
+  panelObserver?.disconnect();
+  publishInset(0);
 });
 </script>
 
 <template>
-  <div v-if="active" class="global-osk" @mousedown.prevent>
+  <div v-if="active" ref="panelRef" class="global-osk" @mousedown.prevent>
     <div class="global-osk-bar">
+      <div class="global-osk-preview" aria-live="polite">
+        <span class="global-osk-preview__label">{{ label }}</span>
+        <span class="global-osk-preview__value">
+          <span v-if="shownValue" class="global-osk-preview__text">{{ shownValue }}</span>
+          <span v-else-if="placeholder" class="global-osk-preview__hint">{{ placeholder }}</span>
+          <span class="global-osk-preview__caret" aria-hidden="true" />
+        </span>
+      </div>
       <button
         type="button"
         class="global-osk-close"
@@ -238,12 +301,90 @@ onUnmounted(() => {
 
 .global-osk-bar {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  gap: 0.6rem;
+  max-width: 1100px;
+  margin: 0 auto;
+}
+
+.global-osk-preview {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.35rem 0.4rem 0.35rem 0.75rem;
+  border: 2px solid var(--color-brown-dark);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.global-osk-preview__label {
+  flex: 0 0 auto;
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--color-brown);
+}
+
+.global-osk-preview__value {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  font-family: var(--font-body);
+  font-size: 1.2rem;
+  font-weight: 600;
+  line-height: 1.6;
+  color: var(--color-brown-dark);
+  white-space: pre;
+}
+
+.global-osk-preview__text {
+  overflow: hidden;
+  direction: rtl;
+  text-overflow: clip;
+  unicode-bidi: plaintext;
+}
+
+.global-osk-preview__hint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: rgba(92, 64, 51, 0.45);
+}
+
+.global-osk-preview__caret {
+  flex: 0 0 auto;
+  width: 2px;
+  height: 1.3em;
+  margin-left: 1px;
+  background: var(--color-brown-dark);
+  animation: osk-caret 1s steps(1) infinite;
+}
+
+@keyframes osk-caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+.global-osk :deep(.keyboard-container) {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 0.5rem 0 0;
 }
 
 .global-osk-close {
-  width: 36px;
-  height: 36px;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
   border: 2px solid var(--color-brown-light);
   border-radius: 8px;
   background: white;

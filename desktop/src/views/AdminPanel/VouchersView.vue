@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, nextTick, ref } from "vue";
 import { storeToRefs } from "pinia";
 import { confirmDelete } from "@/composables/useConfirmDialog";
 import { usePaymentStore } from "@/stores/payment";
@@ -7,15 +7,55 @@ import {
   normalizeVoucherCode,
   useVoucherStore,
   voucherLabel,
+  voucherStatus,
   type DiscountMode,
   type Voucher,
   type VoucherKind,
+  type VoucherStatus,
 } from "@/stores/vouchers";
 
 const voucherStore = useVoucherStore();
 const paymentStore = usePaymentStore();
 const { vouchers } = storeToRefs(voucherStore);
 
+const STATUS_LABELS: Record<VoucherStatus, string> = {
+  active: "Active",
+  off: "Off",
+  expired: "Expired",
+  used: "Used up",
+};
+
+type Filter = "all" | VoucherStatus;
+const FILTERS: Filter[] = ["all", "active", "off", "expired", "used"];
+
+const filter = ref<Filter>("all");
+const search = ref("");
+
+const counts = computed(() => {
+  const out: Record<Filter, number> = { all: 0, active: 0, off: 0, expired: 0, used: 0 };
+  for (const v of vouchers.value) {
+    out.all += 1;
+    out[voucherStatus(v)] += 1;
+  }
+  return out;
+});
+
+/** Hide empty status tabs so the bar stays short; keep the selected one. */
+const shownFilters = computed(() =>
+  FILTERS.filter((f) => f === "all" || f === filter.value || counts.value[f] > 0),
+);
+
+const visible = computed(() => {
+  const q = normalizeVoucherCode(search.value);
+  const noteQ = search.value.trim().toLowerCase();
+  return vouchers.value.filter((v) => {
+    if (filter.value !== "all" && voucherStatus(v) !== filter.value) return false;
+    if (!noteQ) return true;
+    return v.code.includes(q) || v.note.toLowerCase().includes(noteQ);
+  });
+});
+
+const formOpen = ref(false);
 const editingId = ref<string | null>(null);
 const code = ref("");
 const kind = ref<VoucherKind>("discount");
@@ -26,12 +66,58 @@ const active = ref(true);
 const maxUses = ref(0);
 const expiresOn = ref("");
 const formError = ref("");
+const codeInput = ref<HTMLInputElement | null>(null);
 
 const heading = computed(() => (editingId.value ? "Edit voucher" : "New voucher"));
 
-function usageLabel(voucher: Voucher): string {
-  if (voucher.maxUses > 0) return `${voucher.usedCount} / ${voucher.maxUses} used`;
-  return voucher.usedCount > 0 ? `${voucher.usedCount} used` : "Unlimited";
+const draftLabel = computed(() =>
+  kind.value === "complimentary"
+    ? "a free session"
+    : discountMode.value === "percent"
+      ? `${Number(discountValue.value) || 0}% off`
+      : `${paymentStore.currency}${Number(discountValue.value) || 0} off`,
+);
+
+function formatDay(key: string): string {
+  const [y, m, d] = key.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: y === new Date().getFullYear() ? undefined : "numeric",
+  });
+}
+
+function usageText(v: Voucher): string {
+  if (v.maxUses > 0) return `${v.usedCount} / ${v.maxUses} used`;
+  return `${v.usedCount > 0 ? `${v.usedCount} used` : "Unused"} · no limit`;
+}
+
+function usagePct(v: Voucher): number {
+  return v.maxUses > 0 ? Math.min(100, (v.usedCount / v.maxUses) * 100) : 0;
+}
+
+const copiedId = ref<string | null>(null);
+let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+
+async function copyCode(v: Voucher) {
+  try {
+    await navigator.clipboard.writeText(v.code);
+  } catch {
+    return;
+  }
+  copiedId.value = v.id;
+  clearTimeout(copiedTimer);
+  copiedTimer = setTimeout(() => (copiedId.value = null), 1200);
+}
+
+function focusCode() {
+  void nextTick(() => codeInput.value?.focus());
+}
+
+function openNew() {
+  resetForm();
+  formOpen.value = true;
+  focusCode();
 }
 
 function fillForm(voucher: Voucher) {
@@ -45,6 +131,8 @@ function fillForm(voucher: Voucher) {
   maxUses.value = voucher.maxUses;
   expiresOn.value = voucher.expiresOn;
   formError.value = "";
+  formOpen.value = true;
+  focusCode();
 }
 
 function resetForm() {
@@ -58,6 +146,11 @@ function resetForm() {
   maxUses.value = 0;
   expiresOn.value = "";
   formError.value = "";
+}
+
+function closeForm() {
+  resetForm();
+  formOpen.value = false;
 }
 
 function suggestCode() {
@@ -87,7 +180,7 @@ function save() {
     formError.value = result.message;
     return;
   }
-  resetForm();
+  closeForm();
 }
 
 async function remove(voucher: Voucher) {
@@ -98,361 +191,791 @@ async function remove(voucher: Voucher) {
   });
   if (!ok) return;
   voucherStore.removeVoucher(voucher.id);
-  if (editingId.value === voucher.id) resetForm();
+  if (editingId.value === voucher.id) closeForm();
 }
 </script>
 
 <template>
-  <div class="vouchers">
-    <p class="vouchers-lead">
-      Codes guests can enter on the payment screen. A discount lowers the
-      price. A complimentary makes the session free.
-    </p>
+  <div class="vch">
+    <div class="vch-toolbar">
+      <div class="vch-seg" role="group" aria-label="Filter vouchers">
+        <button
+          v-for="f in shownFilters"
+          :key="f"
+          type="button"
+          :class="{ 'is-on': filter === f }"
+          @click="filter = f"
+        >
+          {{ f === "all" ? "All" : STATUS_LABELS[f] }}
+          <span class="vch-seg__n">{{ counts[f] }}</span>
+        </button>
+      </div>
+      <input
+        v-if="vouchers.length > 3"
+        v-model="search"
+        type="search"
+        class="vch-search"
+        placeholder="Search code or note"
+        aria-label="Search vouchers"
+      />
+      <button type="button" class="vch-btn vch-btn--primary vch-toolbar__new" @click="openNew">
+        + New voucher
+      </button>
+    </div>
 
-    <div class="vouchers-layout">
-      <form class="voucher-form" @submit.prevent="save">
-        <h2 class="voucher-form-title">{{ heading }}</h2>
+    <section class="vch-list-wrap" aria-label="Vouchers">
+      <div v-if="!vouchers.length" class="vch-empty">
+        <p class="vch-empty__title">No vouchers yet</p>
+        <p class="vch-empty__text">
+          Guests type a code on the payment screen. A discount lowers the
+          price; a free session skips payment.
+        </p>
+        <button type="button" class="vch-btn vch-btn--primary" @click="openNew">
+          Create the first voucher
+        </button>
+      </div>
+      <p v-else-if="!visible.length" class="vch-empty__text vch-empty--inline">
+        No vouchers match this filter.
+      </p>
+      <ul v-else class="vch-list">
+        <li
+          v-for="v in visible"
+          :key="v.id"
+          class="vch-row"
+          :class="[
+            `vch-row--${voucherStatus(v)}`,
+            { 'vch-row--editing': editingId === v.id },
+          ]"
+        >
+          <button
+            type="button"
+            class="vch-code"
+            :title="copiedId === v.id ? 'Copied' : 'Copy code'"
+            @click="copyCode(v)"
+          >
+            {{ copiedId === v.id ? "Copied" : v.code }}
+          </button>
+          <span class="vch-row__main">
+            <span class="vch-row__label">
+              {{ voucherLabel(v, paymentStore.currency) }}
+            </span>
+            <span v-if="v.note" class="vch-row__note">{{ v.note }}</span>
+          </span>
+          <span class="vch-row__usage">
+            <span class="vch-row__sub">{{ usageText(v) }}</span>
+            <span v-if="v.maxUses > 0" class="vch-bar">
+              <span class="vch-bar__fill" :style="{ width: `${usagePct(v)}%` }" />
+            </span>
+          </span>
+          <span class="vch-row__sub vch-row__expiry">
+            {{ v.expiresOn ? `Until ${formatDay(v.expiresOn)}` : "No expiry" }}
+          </span>
+          <span class="vch-pill" :class="`vch-pill--${voucherStatus(v)}`">
+            {{ STATUS_LABELS[voucherStatus(v)] }}
+          </span>
+          <span class="vch-row__actions">
+            <button
+              type="button"
+              class="vch-switch"
+              :class="{ 'is-on': v.active }"
+              role="switch"
+              :aria-checked="v.active"
+              :title="v.active ? 'Turn off' : 'Turn on'"
+              @click="voucherStore.setActive(v.id, !v.active)"
+            >
+              <span class="vch-switch__knob" />
+            </button>
+            <button
+              type="button"
+              class="vch-icon"
+              title="Edit"
+              aria-label="Edit voucher"
+              @click="fillForm(v)"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M4 20h4L19 9l-4-4L4 16v4z" stroke-linejoin="round" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="vch-icon vch-icon--danger"
+              title="Delete"
+              aria-label="Delete voucher"
+              @click="remove(v)"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M4 7h16M9 7V5h6v2M8 7l1 13h6l1-13" />
+              </svg>
+            </button>
+          </span>
+        </li>
+      </ul>
+    </section>
 
-        <label class="field">
-          <span>Code</span>
-          <div class="code-row">
-            <input
-              :value="code"
-              class="field-input"
-              type="text"
-              autocomplete="off"
-              spellcheck="false"
-              placeholder="e.g. SAVE20"
-              @input="code = normalizeVoucherCode(($event.target as HTMLInputElement).value)"
-            />
-            <button type="button" class="btn btn-quiet" @click="suggestCode">
-              Generate
+    <Teleport to="body">
+      <div
+        v-if="formOpen"
+        class="vch-modal"
+        @click.self="closeForm"
+        @keydown.esc.prevent="closeForm"
+      >
+        <form
+          class="vch-form"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="vch-form-title"
+          @submit.prevent="save"
+        >
+          <div class="vch-form__head">
+            <h2 id="vch-form-title" class="vch-form__title">{{ heading }}</h2>
+            <button type="button" class="vch-icon" aria-label="Close" @click="closeForm">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                <path d="M6 6l12 12M18 6L6 18" stroke-linecap="round" />
+              </svg>
             </button>
           </div>
-        </label>
 
-        <fieldset class="choice">
-          <legend>Type</legend>
-          <label>
-            <input v-model="kind" type="radio" value="discount" />
-            Discount
+          <label class="vch-field">
+            <span>Code</span>
+            <span class="vch-inline">
+              <input
+                ref="codeInput"
+                :value="code"
+                class="vch-input vch-input--code"
+                type="text"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="SAVE20"
+                @input="code = normalizeVoucherCode(($event.target as HTMLInputElement).value)"
+              />
+              <button type="button" class="vch-btn" @click="suggestCode">Generate</button>
+            </span>
           </label>
-          <label>
-            <input v-model="kind" type="radio" value="complimentary" />
-            Complimentary
-          </label>
-        </fieldset>
 
-        <div v-if="kind === 'discount'" class="discount-fields">
-          <fieldset class="choice">
-            <legend>Discount</legend>
-            <label>
-              <input v-model="discountMode" type="radio" value="percent" />
-              Percent
-            </label>
-            <label>
-              <input v-model="discountMode" type="radio" value="amount" />
-              Amount
-            </label>
-          </fieldset>
-          <label class="field">
+          <div class="vch-field">
+            <span>Gives</span>
+            <span class="vch-inline">
+              <span class="vch-seg vch-seg--form" role="group" aria-label="Voucher type">
+                <button
+                  type="button"
+                  :class="{ 'is-on': kind === 'discount' }"
+                  @click="kind = 'discount'"
+                >Discount</button>
+                <button
+                  type="button"
+                  :class="{ 'is-on': kind === 'complimentary' }"
+                  @click="kind = 'complimentary'"
+                >Free session</button>
+              </span>
+            </span>
+          </div>
+
+          <div v-if="kind === 'discount'" class="vch-field">
             <span>{{ discountMode === "percent" ? "Percent off" : "Amount off" }}</span>
+            <span class="vch-inline">
+              <input
+                v-model.number="discountValue"
+                class="vch-input vch-input--num"
+                type="number"
+                min="1"
+                :max="discountMode === 'percent' ? 100 : undefined"
+                step="1"
+              />
+              <span class="vch-seg vch-seg--form" role="group" aria-label="Discount unit">
+                <button
+                  type="button"
+                  :class="{ 'is-on': discountMode === 'percent' }"
+                  @click="discountMode = 'percent'"
+                >%</button>
+                <button
+                  type="button"
+                  :class="{ 'is-on': discountMode === 'amount' }"
+                  @click="discountMode = 'amount'"
+                >{{ paymentStore.currency || "Amount" }}</button>
+              </span>
+            </span>
+          </div>
+
+          <div class="vch-pair">
+            <label class="vch-field">
+              <span>Max uses <em>0 = no limit</em></span>
+              <input
+                v-model.number="maxUses"
+                class="vch-input"
+                type="number"
+                min="0"
+                step="1"
+              />
+            </label>
+            <label class="vch-field">
+              <span>Expires <em>blank = never</em></span>
+              <input v-model="expiresOn" class="vch-input" type="date" />
+            </label>
+          </div>
+
+          <label class="vch-field">
+            <span>Note</span>
             <input
-              v-model.number="discountValue"
-              class="field-input"
-              type="number"
-              min="1"
-              :max="discountMode === 'percent' ? 100 : undefined"
-              step="1"
+              v-model="note"
+              class="vch-input"
+              type="text"
+              placeholder="Optional, for your own reference"
             />
           </label>
-        </div>
 
-        <label class="field">
-          <span>Note</span>
-          <input
-            v-model="note"
-            class="field-input"
-            type="text"
-            placeholder="Optional, for your own reference"
-          />
-        </label>
+          <div class="vch-field vch-field--row">
+            <span>Active</span>
+            <button
+              type="button"
+              class="vch-switch"
+              :class="{ 'is-on': active }"
+              role="switch"
+              :aria-checked="active"
+              @click="active = !active"
+            >
+              <span class="vch-switch__knob" />
+            </button>
+          </div>
 
-        <div class="field-pair">
-          <label class="field">
-            <span>Max uses</span>
-            <input
-              v-model.number="maxUses"
-              class="field-input"
-              type="number"
-              min="0"
-              step="1"
-            />
-            <span class="field-hint">0 means unlimited</span>
-          </label>
-          <label class="field">
-            <span>Expires</span>
-            <input v-model="expiresOn" class="field-input" type="date" />
-            <span class="field-hint">Leave blank to keep it open</span>
-          </label>
-        </div>
+          <p class="vch-preview">
+            Guest sees <strong>{{ draftLabel }}</strong> when they redeem
+            <strong>{{ code || "the code" }}</strong>.
+          </p>
 
-        <label class="check">
-          <input v-model="active" type="checkbox" />
-          Active
-        </label>
+          <p v-if="formError" class="vch-error">{{ formError }}</p>
 
-        <p v-if="formError" class="form-error">{{ formError }}</p>
-
-        <div class="form-actions">
-          <button type="submit" class="btn btn-primary">
-            {{ editingId ? "Save changes" : "Add voucher" }}
-          </button>
-          <button
-            v-if="editingId"
-            type="button"
-            class="btn btn-quiet"
-            @click="resetForm"
-          >
-            Cancel
-          </button>
-        </div>
-      </form>
-
-      <section class="voucher-list">
-        <h2 class="voucher-form-title">Vouchers</h2>
-        <p v-if="vouchers.length === 0" class="empty">No vouchers yet.</p>
-        <ul v-else>
-          <li v-for="voucher in vouchers" :key="voucher.id" class="voucher-row">
-            <div class="voucher-row-main">
-              <strong>{{ voucher.code }}</strong>
-              <span class="voucher-kind">
-                {{ voucherLabel(voucher, paymentStore.currency) }}
-              </span>
-              <span v-if="voucher.note" class="voucher-note">{{ voucher.note }}</span>
-              <span class="voucher-meta">
-                {{ usageLabel(voucher) }}
-                <template v-if="voucher.expiresOn"> · until {{ voucher.expiresOn }}</template>
-                <template v-if="!voucher.active"> · off</template>
-              </span>
-            </div>
-            <div class="voucher-row-actions">
-              <button type="button" class="btn btn-quiet" @click="fillForm(voucher)">
-                Edit
-              </button>
-              <button
-                type="button"
-                class="btn btn-quiet"
-                @click="voucherStore.setActive(voucher.id, !voucher.active)"
-              >
-                {{ voucher.active ? "Turn off" : "Turn on" }}
-              </button>
-              <button
-                type="button"
-                class="icon-delete"
-                aria-label="Delete voucher"
-                @click="remove(voucher)"
-              >
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                  <path d="M4 7h16M9 7V5h6v2M8 7l1 13h6l1-13" />
-                </svg>
-              </button>
-            </div>
-          </li>
-        </ul>
-      </section>
-    </div>
+          <div class="vch-form__foot">
+            <button type="button" class="vch-btn" @click="closeForm">Cancel</button>
+            <button type="submit" class="vch-btn vch-btn--primary">
+              {{ editingId ? "Save changes" : "Create voucher" }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
-.vouchers {
+.vch {
+  container-type: inline-size;
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: 1.25rem;
-}
-
-.vouchers-lead {
-  margin: 0 0 1rem;
-  font-family: var(--font-body);
-  color: var(--color-brown);
-}
-
-.vouchers-layout {
-  display: grid;
-  grid-template-columns: minmax(280px, 380px) minmax(0, 1fr);
-  gap: 1.25rem;
-  align-items: start;
-}
-
-.voucher-form,
-.voucher-list {
-  background: rgba(255, 255, 255, 0.45);
-  border: 2px solid var(--color-brown-light);
-  border-radius: 12px;
-  padding: 1rem;
-}
-
-.voucher-form-title {
-  margin: 0 0 0.85rem;
-  font-family: var(--font-display);
-  font-size: 1.2rem;
-  color: var(--color-brown-dark);
-}
-
-.field,
-.choice,
-.check {
+  padding: 1rem 1.25rem 1.25rem;
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
-  margin: 0 0 0.85rem;
-  font-family: var(--font-body);
-  color: var(--color-brown-dark);
+  gap: 0.85rem;
 }
 
-.choice {
-  border: 0;
-  padding: 0;
-}
-
-.choice label,
-.check {
-  flex-direction: row;
-  align-items: center;
-  gap: 0.4rem;
-}
-
-.field-pair {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 0.75rem;
-}
-
-.code-row {
-  display: flex;
-  gap: 0.5rem;
-}
-
-.field-input {
-  width: 100%;
-  box-sizing: border-box;
-  padding: 0.55rem 0.7rem;
-  border: 2px solid var(--color-brown-light);
-  border-radius: 8px;
-  background: white;
-  font-family: var(--font-body);
-  font-size: 1rem;
-  color: var(--color-brown-dark);
-}
-
-.field-hint,
-.voucher-meta,
-.voucher-note,
-.empty {
-  font-family: var(--font-body);
-  font-size: 0.82rem;
-  color: var(--color-brown-light);
-}
-
-.form-error {
-  margin: 0 0 0.75rem;
-  color: #8b2e2e;
-  font-family: var(--font-body);
-}
-
-.form-actions,
-.voucher-row-actions {
+/* Toolbar */
+.vch-toolbar {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.45rem;
   align-items: center;
+  gap: 0.6rem;
 }
 
-.btn {
-  border-radius: 8px;
-  padding: 0.5rem 0.85rem;
+.vch-toolbar__new {
+  margin-left: auto;
+}
+
+.vch-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  padding: 3px;
+  gap: 2px;
+  border: 1px solid var(--color-brown-light);
+  border-radius: 10px;
+  background: var(--color-cream);
+}
+
+.vch-seg button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.38rem 0.7rem;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
   font-family: var(--font-display);
+  font-size: 0.85rem;
   font-weight: 600;
+  color: var(--color-brown-dark);
   cursor: pointer;
 }
 
-.btn-primary {
-  border: 2px solid var(--color-brown-dark);
+.vch-seg button:hover {
+  background: rgba(139, 109, 80, 0.12);
+}
+
+.vch-seg button.is-on {
   background: var(--color-brown-dark);
   color: var(--color-cream);
 }
 
-.btn-quiet {
-  border: 2px solid var(--color-brown-light);
-  background: white;
-  color: var(--color-brown-dark);
-}
-
-.voucher-list ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
-}
-
-.voucher-row {
-  display: flex;
-  justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.75rem;
-  border: 1px solid var(--color-brown-light);
-  border-radius: 10px;
-  background: white;
-}
-
-.voucher-row-main {
-  display: flex;
-  flex-direction: column;
-  gap: 0.15rem;
-  min-width: 0;
-}
-
-.voucher-row-main strong {
-  font-family: var(--font-display);
-  letter-spacing: 0.04em;
-}
-
-.voucher-kind {
+.vch-seg__n {
   font-family: var(--font-body);
+  font-size: 0.75rem;
+  opacity: 0.75;
+}
+
+.vch-search {
+  flex: 1 1 9rem;
+  max-width: 16rem;
+  min-width: 8rem;
+  padding: 0.45rem 0.7rem;
+  border: 1px solid var(--color-brown-light);
+  border-radius: 8px;
+  background: #fff;
+  font-family: var(--font-body);
+  font-size: 0.88rem;
   color: var(--color-brown-dark);
 }
 
-.icon-delete {
-  width: 32px;
-  height: 32px;
+/* Buttons */
+.vch-btn {
+  padding: 0.45rem 0.85rem;
+  border: 1px solid var(--color-brown-light);
+  border-radius: 8px;
+  background: #fff;
+  font-family: var(--font-display);
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--color-brown-dark);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.vch-btn:hover {
+  border-color: var(--color-brown-dark);
+}
+
+.vch-btn--primary {
+  border-color: var(--color-brown-dark);
+  background: var(--color-brown-dark);
+  color: var(--color-cream);
+}
+
+.vch-icon {
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border: 2px solid var(--color-brown-light);
-  border-radius: 8px;
-  background: white;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
   color: var(--color-brown-dark);
   cursor: pointer;
 }
 
-.icon-delete svg {
+.vch-icon svg {
   width: 16px;
   height: 16px;
 }
 
-.icon-delete:hover {
+.vch-icon:hover {
+  border-color: var(--color-brown-light);
+  background: #fff;
+}
+
+.vch-icon--danger:hover {
   color: #8b2e2e;
   border-color: #8b2e2e;
 }
 
-@media (max-width: 900px) {
-  .vouchers-layout,
-  .field-pair {
+.vch-switch {
+  position: relative;
+  width: 38px;
+  height: 22px;
+  flex: 0 0 auto;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: rgba(139, 109, 80, 0.35);
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.vch-switch__knob {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  transition: transform 0.15s;
+}
+
+.vch-switch.is-on {
+  background: #4f7a3a;
+}
+
+.vch-switch.is-on .vch-switch__knob {
+  transform: translateX(16px);
+}
+
+.vch-list-wrap {
+  container: vchlist / inline-size;
+  min-width: 0;
+}
+
+.vch-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--color-brown-light);
+  border-radius: 12px;
+  background: var(--color-cream);
+  overflow: hidden;
+}
+
+.vch-row {
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) 5.25rem auto;
+  grid-template-areas: "code main usage expiry status actions";
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.55rem 0.75rem;
+}
+
+.vch-row + .vch-row {
+  border-top: 1px solid rgba(139, 109, 80, 0.22);
+}
+
+.vch-row--editing {
+  background: rgba(194, 130, 46, 0.14);
+}
+
+.vch-row--off,
+.vch-row--expired,
+.vch-row--used {
+  color: rgba(59, 42, 20, 0.6);
+}
+
+.vch-code {
+  grid-area: code;
+  justify-self: start;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0.25rem 0.5rem;
+  border: 1px dashed var(--color-brown-light);
+  border-radius: 6px;
+  background: #fff;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 0.88rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--color-brown-dark);
+  cursor: copy;
+  white-space: nowrap;
+}
+
+.vch-code:hover {
+  border-style: solid;
+  border-color: var(--color-brown-dark);
+}
+
+.vch-row__main {
+  grid-area: main;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.vch-row__label {
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--color-brown-dark);
+}
+
+.vch-row--off .vch-row__label,
+.vch-row--expired .vch-row__label,
+.vch-row--used .vch-row__label {
+  color: inherit;
+}
+
+.vch-row__note,
+.vch-row__sub {
+  font-family: var(--font-body);
+  font-size: 0.8rem;
+  color: var(--color-brown);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vch-row__usage {
+  grid-area: usage;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.vch-row__expiry {
+  grid-area: expiry;
+}
+
+.vch-bar {
+  display: block;
+  height: 5px;
+  max-width: 8rem;
+  border-radius: 999px;
+  background: rgba(139, 109, 80, 0.2);
+  overflow: hidden;
+}
+
+.vch-bar__fill {
+  display: block;
+  height: 100%;
+  background: var(--color-brown-dark);
+}
+
+.vch-pill {
+  grid-area: status;
+  justify-self: start;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  font-family: var(--font-body);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.vch-pill--active {
+  background: rgba(79, 122, 58, 0.16);
+  color: #3d6129;
+}
+
+.vch-pill--off {
+  background: rgba(139, 109, 80, 0.16);
+  color: var(--color-brown);
+}
+
+.vch-pill--expired,
+.vch-pill--used {
+  background: rgba(139, 46, 46, 0.12);
+  color: #8b2e2e;
+}
+
+.vch-row__actions {
+  grid-area: actions;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.vch-row__actions .vch-switch {
+  margin-right: 0.25rem;
+}
+
+/* Empty states */
+.vch-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding: 1.25rem;
+  border: 1px dashed var(--color-brown-light);
+  border-radius: 12px;
+  background: var(--color-cream);
+}
+
+.vch-empty__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: var(--color-brown-dark);
+}
+
+.vch-empty__text {
+  margin: 0;
+  max-width: 36rem;
+  font-family: var(--font-body);
+  font-size: 0.88rem;
+  color: var(--color-brown);
+}
+
+.vch-empty--inline {
+  padding: 0.75rem 0;
+}
+
+/* Create / edit dialog */
+.vch-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.25rem;
+  background: rgba(61, 43, 31, 0.6);
+}
+
+.vch-form {
+  width: min(460px, 100%);
+  max-height: calc(100vh - 2.5rem - var(--osk-inset, 0px));
+  overflow: auto;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding: 1.1rem 1.25rem 1.25rem;
+  border: 2px solid var(--color-brown-dark);
+  border-radius: 14px;
+  background: var(--color-cream);
+  box-shadow: 0 14px 40px rgba(61, 43, 31, 0.35);
+}
+
+.vch-preview {
+  margin: 0;
+  padding: 0.55rem 0.7rem;
+  border-radius: 8px;
+  background: rgba(194, 130, 46, 0.14);
+  font-family: var(--font-body);
+  font-size: 0.85rem;
+  color: var(--color-brown-dark);
+}
+
+.vch-form__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.vch-form__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-brown);
+}
+
+.vch-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+  font-family: var(--font-display);
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--color-brown-dark);
+}
+
+.vch-field em {
+  margin-left: 0.3rem;
+  font-family: var(--font-body);
+  font-style: normal;
+  font-weight: 400;
+  font-size: 0.75rem;
+  color: var(--color-brown);
+}
+
+.vch-field--row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.vch-inline {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.vch-input {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid var(--color-brown-light);
+  border-radius: 8px;
+  background: #fff;
+  font-family: var(--font-body);
+  font-size: 0.92rem;
+  font-weight: 400;
+  color: var(--color-brown-dark);
+}
+
+.vch-input:focus,
+.vch-search:focus {
+  outline: none;
+  border-color: var(--color-brown-dark);
+}
+
+.vch-input--code {
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  letter-spacing: 0.06em;
+}
+
+.vch-input--num {
+  width: 6rem;
+}
+
+.vch-seg--form {
+  flex-wrap: nowrap;
+}
+
+.vch-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.6rem;
+}
+
+.vch-error {
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: 0.85rem;
+  color: #8b2e2e;
+}
+
+.vch-form__foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+}
+
+/* Not enough room beside the list: form goes on top. */
+@container (max-width: 520px) {
+  .vch-toolbar__new {
+    margin-left: 0;
+  }
+
+  .vch-search {
+    flex: 1 1 100%;
+  }
+}
+
+@media (max-width: 420px) {
+  .vch-pair {
     grid-template-columns: 1fr;
+  }
+}
+
+/* Narrow list: two lines per voucher. */
+@container vchlist (max-width: 640px) {
+  .vch-row {
+    grid-template-columns: 7.5rem minmax(0, 1fr) auto;
+    grid-template-areas:
+      "code main status"
+      "usage expiry actions";
+    row-gap: 0.4rem;
+  }
+
+  .vch-pill {
+    justify-self: end;
   }
 }
 </style>

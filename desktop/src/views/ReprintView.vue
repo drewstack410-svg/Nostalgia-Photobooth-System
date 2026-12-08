@@ -203,4 +203,19 @@ onMounted(() => {
      .frame-border (z-index:5); this was the only one without it. */
   z-index: 10;
 }
+
+html[data-orientation="portrait"] .reprint-content {
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+html[data-orientation="portrait"] .reprint-preview {
+  width: min(72vw, 520px);
+  height: min(52vh, 820px);
+}
+
+html[data-orientation="portrait"] .reprint-back-btn {
+  left: 1.15rem;
+  bottom: 1.15rem;
+}
 </style>

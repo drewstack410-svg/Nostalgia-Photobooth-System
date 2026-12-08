@@ -1,8 +1,12 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, computed, ref } from "vue";
+import { onMounted, onUnmounted, computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { usePhotoboothStore } from "@/stores/photobooth";
-import { applyBoothConfig } from "@/lib/boothConfig";
+import {
+  applyBoothConfig,
+  orientationFromViewport,
+  screenOrientation,
+} from "@/lib/boothConfig";
 import { checkPocketBaseConnection } from "@/lib/pocketbase";
 import { checkR2Connection } from "@/services/r2";
 import { startUploadQueueWatcher } from "@/services/uploadQueue";
@@ -123,6 +127,32 @@ router.beforeEach((to, from) => {
 
 useCustomFonts();
 
+watch(
+  screenOrientation,
+  (orientation) => {
+    document.documentElement.dataset.orientation = orientation;
+  },
+  { immediate: true },
+);
+
+/**
+ * Portrait when the window is taller than it is wide. Switching writes the
+ * layout that was on screen into its own key, then loads the other shape.
+ */
+function syncOrientationToScreen() {
+  const next = orientationFromViewport();
+  if (next === screenOrientation.value) return;
+  store.flushScreenLayouts();
+  screenOrientation.value = next;
+  store.reloadScreenLayouts();
+}
+
+syncOrientationToScreen();
+
+function onViewportChange() {
+  syncOrientationToScreen();
+}
+
 function isTypingTarget(el: EventTarget | null) {
   if (!el || !(el instanceof HTMLElement)) return false;
   const tag = el.tagName;
@@ -157,14 +187,20 @@ function onGlobalHotkey(e: KeyboardEvent) {
 }
 
 let unsubscribeFHotkey: (() => void) | null = null;
+let portraitMedia: MediaQueryList | null = null;
 
 onMounted(async () => {
   window.addEventListener("keydown", onGlobalHotkey);
+  window.addEventListener("resize", onViewportChange);
+  portraitMedia = window.matchMedia("(orientation: portrait)");
+  portraitMedia.addEventListener("change", onViewportChange);
+  syncOrientationToScreen();
   unsubscribeFHotkey = window.electronAPI?.onFHotkey?.(toggleWindowedFromHotkey) ?? null;
   // Booth identity first, before anything reads or writes PocketBase — this
   // machine's kiosk id and the shared server address are per-machine runtime
   // settings, not values baked into the build.
   await applyBoothConfig();
+  store.reloadScreenLayouts();
   // Fire-and-forget so a down PocketBase never delays the title screen.
   void checkPocketBaseConnection();
   void checkR2Connection();
@@ -185,6 +221,9 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.removeEventListener("keydown", onGlobalHotkey);
+  window.removeEventListener("resize", onViewportChange);
+  portraitMedia?.removeEventListener("change", onViewportChange);
+  portraitMedia = null;
   unsubscribeFHotkey?.();
   unsubscribeFHotkey = null;
 });

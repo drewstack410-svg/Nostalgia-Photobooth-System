@@ -2,7 +2,10 @@
 import { onMounted, ref, onUnmounted, watch } from "vue";
 import { useRouter } from "vue-router";
 import { usePhotoboothStore } from "@/stores/photobooth";
-import { useGalleryEventsStore } from "@/stores/galleryEvents";
+import {
+  boothModeShort,
+  useGalleryEventsStore,
+} from "@/stores/galleryEvents";
 import WelcomeStage from "@/components/WelcomeStage.vue";
 
 /** Once per app launch — send operator to Gallery to Launch an event. */
@@ -219,6 +222,10 @@ onUnmounted(() => {
       role="status"
     >
       <span class="event-launch-banner__text">
+        <span
+          v-if="eventsStore.captureBoothMode"
+          class="event-launch-banner__type"
+        >{{ boothModeShort(eventsStore.captureBoothMode) }}</span>
         Live event:
         <strong>{{ eventsStore.activeEvent.name }}</strong>
         — new shots go here
@@ -311,6 +318,17 @@ onUnmounted(() => {
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
   font-family: var(--font-display);
   font-size: 0.95rem;
+}
+
+.event-launch-banner__type {
+  flex: 0 0 auto;
+  margin-right: 0.35rem;
+  padding: 0.12rem 0.45rem;
+  border-radius: 999px;
+  background: rgba(244, 230, 195, 0.18);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font-size: 0.72rem;
 }
 
 .event-launch-banner__text {

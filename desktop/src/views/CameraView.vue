@@ -625,6 +625,10 @@ let countdownSleepResolve: (() => void) | null = null;
 let reviewSleepResolve: (() => void) | null = null;
 /** Esc abort — stops the auto-shoot chain without navigating away. */
 let shootCancelled = false;
+/** Guest tapped Retake during the review freeze. */
+let retakeRequested = false;
+/** Canon EVF was running for the latest shot (restart it before a retake). */
+let lastShotHadLiveView = false;
 /** True when EVF was torn down during countdown "2"/"1" and must come back after the shot. */
 let restoreLiveViewAfterShot = false;
 let isUnmounted = false;
@@ -805,6 +809,7 @@ function cancelShoot() {
   if (!isShootInProgress()) return;
   console.log("[Camera] Shoot cancelled — aborting sequence");
   shootCancelled = true;
+  retakeRequested = false;
   abortCanonShotPrep();
   cancelCountdownSleep();
   cancelReviewSleep();
@@ -997,12 +1002,21 @@ async function showShotReview() {
   const seconds = store.shootingPreviewCountdownSeconds;
   for (let n = seconds; n >= 1; n--) {
     if (isUnmounted || shootCancelled) return;
+    if (retakeRequested) break;
     freezeCountdown.value = n;
     await sleepReview(1000);
   }
   freezeCountdown.value = store.shootingPreviewCountdownSeconds;
   isReviewing.value = false;
   reviewStillUrl.value = "";
+}
+
+/** Ends the review early and shoots the same slot again. */
+function requestRetake() {
+  if (!isReviewing.value || retakeRequested || store.retakesLeft <= 0) return;
+  retakeRequested = true;
+  resetInactivityTimer();
+  cancelReviewSleep();
 }
 
 async function runCountdownAndCapture() {
@@ -1070,6 +1084,16 @@ async function runCountdownAndCapture() {
     if (shootCancelled || isUnmounted) {
       void clipDone;
       if (!isUnmounted) await unfreezeLivePreview();
+      return;
+    }
+    if (retakeRequested) {
+      retakeRequested = false;
+      await clipDone;
+      store.retakeLastPhoto();
+      if (lastShotHadLiveView) restoreLiveViewAfterReview = true;
+      if (!isUnmounted) await unfreezeLivePreview();
+      if (isUnmounted || shootCancelled) return;
+      await runCountdownAndCapture();
       return;
     }
     if (isLastShot) {
@@ -1298,6 +1322,7 @@ async function capturePhotoInner(hadLiveView: boolean) {
           `[Camera] Image processed: cropped ${Math.round(croppedImageData.length / 1024)}KB (${canvas.width}x${canvas.height}), full ${Math.round(fullImageData.length / 1024)}KB (${fullW}x${fullH})`,
         );
         store.addPhoto(croppedImageData, fullImageData, originalImageData);
+        lastShotHadLiveView = hadLiveView;
 
         // Do not restart Canon EVF here — that would un-freeze the
         // viewfinder. Restore after the 5s pause in showShotReview.
@@ -1843,9 +1868,29 @@ onUnmounted(() => {
           </div>
         </div>
 
+        <div
+          v-if="store.retakesPerSession > 0"
+          class="retake-badge"
+          :class="{ 'retake-badge--spent': store.retakesLeft === 0 }"
+          aria-live="polite"
+        >
+          Retake {{ store.retakesUsed }}/{{ store.retakesPerSession }}
+        </div>
+
         <div v-if="isReviewing" class="preview-countdown">
           <p class="preview-countdown-label">{{ freezeNextLabel }}</p>
           <div class="preview-countdown-number">{{ freezeCountdown }}</div>
+          <button
+            v-if="store.retakesLeft > 0"
+            type="button"
+            class="retake-btn"
+            @click="requestRetake"
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
+              <path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v5h5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            Retake this shot
+          </button>
         </div>
         </div>
       </div>
@@ -2560,6 +2605,55 @@ onUnmounted(() => {
   animation: countPulse 1s ease-in-out infinite;
 }
 
+.retake-btn {
+  pointer-events: auto;
+  margin-top: 0.6rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.7rem 1.4rem;
+  border: 2px solid #f4e6c3;
+  border-radius: 999px;
+  background: rgba(28, 20, 14, 0.72);
+  color: #fff;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+}
+
+.retake-btn svg {
+  width: 1.3em;
+  height: 1.3em;
+}
+
+.retake-btn:active {
+  transform: scale(0.97);
+}
+
+/* Session retake allowance, e.g. "Retake 0/1". */
+.retake-badge {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 4;
+  padding: 0.35rem 0.8rem;
+  border-radius: 999px;
+  background: rgba(28, 20, 14, 0.7);
+  color: #f4e6c3;
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+}
+
+.retake-badge--spent {
+  color: rgba(244, 230, 195, 0.6);
+}
+
 /* Filter Controls: 4 buttons */
 .filter-controls {
   flex-shrink: 0;
@@ -2912,5 +3006,83 @@ onUnmounted(() => {
   box-shadow:
     0 2px 0 #c43c3c,
     0 3px 8px rgba(196, 60, 60, 0.3);
+}
+
+/* Upright booth: strip down the left, viewfinder above the controls. */
+html[data-orientation="portrait"] .camera-screen:not(.kiosk-laid-out) {
+  grid-template-columns: minmax(0, 0.3fr) minmax(0, 0.7fr);
+  grid-template-rows: auto auto;
+  padding: 1.25rem 1.1rem 1.25rem;
+  gap: 0.85rem 0.85rem;
+  align-content: start;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen:not(.kiosk-laid-out)
+  .strip-preview {
+  grid-column: 1;
+  grid-row: 1 / -1;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen:not(.kiosk-laid-out)
+  .camera-container {
+  grid-column: 2;
+  grid-row: 1;
+  justify-content: flex-start;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen:not(.kiosk-laid-out)
+  .camera-stage {
+  flex: 0 0 auto;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 3 / 2;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen:not(.kiosk-laid-out)
+  .camera-frame {
+  width: 100%;
+  height: 100%;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen:not(.kiosk-laid-out)
+  .action-area {
+  grid-column: 2;
+  grid-row: 2;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen:not(.kiosk-laid-out)
+  .strip-preview-tilt {
+  width: 100%;
+  height: 100%;
+  transform: none;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen:not(.kiosk-laid-out)
+  .filter-buttons {
+  gap: 0.55rem;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen:not(.kiosk-laid-out)
+  .filter-btn {
+  padding: 0.6rem 0.9rem;
+  min-width: 0;
+  font-size: 0.95rem;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen:not(.kiosk-laid-out)
+  .countdown-number {
+  font-size: 7rem;
 }
 </style>

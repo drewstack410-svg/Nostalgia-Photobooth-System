@@ -494,4 +494,16 @@ onUnmounted(() => {
 /* No short-viewport breakpoint any more — the fractions above already
    scale the whole screen with the panel, so 1080p, 864p (125% display
    scaling) and 720p (150%) all reproduce the reference proportions. */
+
+/* Those fractions were measured against a landscape panel height.
+   On an upright screen that height is the long side, so cap it to
+   the width or the title and QR frame run off the sides. */
+html[data-orientation="portrait"] .qr-scan-screen {
+  --panel-h: min(calc(100vh - 20px), calc(100vw - 40px));
+}
+
+html[data-orientation="portrait"] .qr-scan-screen:not(.kiosk-laid-out) .done-btn {
+  top: 1.15rem;
+  right: 1.15rem;
+}
 </style>

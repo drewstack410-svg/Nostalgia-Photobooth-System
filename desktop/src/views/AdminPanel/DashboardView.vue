@@ -119,6 +119,70 @@ const filterLabel = computed(() => {
   return `${period} · ${pay}`;
 });
 
+function isoDay(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+type RangePreset = "today" | "week" | "month" | "all";
+
+const RANGE_PRESETS: { id: RangePreset; label: string }[] = [
+  { id: "today", label: "Today" },
+  { id: "week", label: "7 days" },
+  { id: "month", label: "This month" },
+  { id: "all", label: "All time" },
+];
+
+function presetRange(id: RangePreset): [string, string] {
+  const now = new Date();
+  const today = isoDay(now);
+  if (id === "today") return [today, today];
+  if (id === "week") {
+    const start = new Date(now);
+    start.setDate(start.getDate() - 6);
+    return [isoDay(start), today];
+  }
+  if (id === "month") {
+    return [isoDay(new Date(now.getFullYear(), now.getMonth(), 1)), today];
+  }
+  return ["", ""];
+}
+
+const activePreset = computed<RangePreset | null>(() => {
+  for (const p of RANGE_PRESETS) {
+    const [from, to] = presetRange(p.id);
+    if (dashboard.rangeFrom === from && dashboard.rangeTo === to) return p.id;
+  }
+  return null;
+});
+
+function applyPreset(id: RangePreset) {
+  const [from, to] = presetRange(id);
+  dashboard.setDateRange(from, to);
+}
+
+const TENDERS: { id: "all" | "cash" | "qr"; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "cash", label: "Cash" },
+  { id: "qr", label: "QR" },
+];
+
+const cashShare = computed(() => {
+  const cash = dashboard.cashSales.total;
+  const qr = dashboard.qrSales.total;
+  const sum = cash + qr;
+  return sum > 0 ? Math.round((cash / sum) * 100) : null;
+});
+
+const topTemplate = computed(() => {
+  let best: { name: string; pieces: number } | null = null;
+  for (const s of dashboard.salesPerTemplate) {
+    if (s.piecesSold > 0 && (!best || s.piecesSold > best.pieces)) {
+      best = { name: s.templateName, pieces: s.piecesSold };
+    }
+  }
+  return best;
+});
+
 function onRangeFromChange(e: Event) {
   const value = (e.target as HTMLInputElement).value;
   dashboard.setDateRange(value, dashboard.rangeTo);
@@ -129,19 +193,37 @@ function onRangeToChange(e: Event) {
   dashboard.setDateRange(dashboard.rangeFrom, value);
 }
 
-function onTenderChange(e: Event) {
-  const value = (e.target as HTMLSelectElement).value;
-  dashboard.setTenderFilter(
-    value === "cash" || value === "qr" ? value : "all",
-  );
+type TemplateRow = {
+  templateId: string;
+  item: string;
+  piecesSold: number;
+  pricePerUnit: number;
+  totalSales: number;
+};
+
+type ItemRow = {
+  itemType: string;
+  itemId?: string;
+  item: string;
+  piecesSold: number;
+  pricePerUnit: number;
+  totalSales: number;
+};
+
+function onEditTemplate(row: Record<string, unknown>) {
+  openEditTemplateModal(row as unknown as TemplateRow);
+}
+
+function onEditItem(row: Record<string, unknown>) {
+  openEditItemModal(row as unknown as ItemRow);
+}
+
+function onRemoveItem(row: Record<string, unknown>) {
+  void removeCustomItem(row as unknown as { itemId: string; item: string });
 }
 
 onMounted(() => {
-  if (!dashboard.rangeFrom && !dashboard.rangeTo) {
-    const d = new Date();
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-    dashboard.setDateRange(key, key);
-  }
+  if (!dashboard.rangeFrom && !dashboard.rangeTo) applyPreset("today");
 });
 
 /** PHP currency; zero shown as em dash. */
@@ -155,42 +237,59 @@ function formatCurrency(value: unknown): string {
       }).format(n);
 }
 
+/** Headline totals read better as ₱0.00 than as a dash. */
+function formatMoney(value: unknown): string {
+  return new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "PHP",
+  }).format(Number(value ?? 0));
+}
+
 const columns: DataTableColumn[] = [
-  { key: "item", label: COLUMNS.template },
+  { key: "item", label: COLUMNS.template, class: "col-name" },
   {
     key: "piecesSold",
-    label: COLUMNS.piecesSold,
+    label: "Sold",
     formatter: (v) => Number(v ?? 0),
-    class: "col-number",
+    class: "col-number col-narrow",
   },
   {
     key: "pricePerUnit",
-    label: COLUMNS.pricePerUnit,
+    label: "Price",
     formatter: formatCurrency,
     class: "col-number",
   },
   {
     key: "totalSales",
-    label: COLUMNS.totalSales,
+    label: "Total",
     formatter: formatCurrency,
     class: "col-number",
   },
   {
     key: "action",
-    label: "Action",
+    label: "",
     slot: "template-action",
     class: "col-actions",
   },
 ];
 
+/** Best sellers first; unsold templates keep their catalog order. */
 const rows = computed(() =>
-  dashboard.salesPerTemplate.map((s) => ({
-    templateId: s.templateId,
-    item: s.templateName,
-    piecesSold: s.piecesSold,
-    pricePerUnit: s.pricePerTemplate,
-    totalSales: s.total,
-  })),
+  dashboard.salesPerTemplate
+    .map((s, i) => ({
+      templateId: s.templateId,
+      item: s.templateName,
+      piecesSold: s.piecesSold,
+      pricePerUnit: s.pricePerTemplate,
+      totalSales: s.total,
+      order: i,
+    }))
+    .sort(
+      (a, b) =>
+        b.totalSales - a.totalSales ||
+        b.piecesSold - a.piecesSold ||
+        a.order - b.order,
+    ),
 );
 
 // Edit template modal
@@ -246,16 +345,16 @@ function saveEditTemplate() {
 
 // Item table: display-only cells, Action column with Edit (and Remove for custom)
 const itemColumns = computed<DataTableColumn[]>(() => [
-  { key: "item", label: COLUMNS.item },
+  { key: "item", label: COLUMNS.item, class: "col-name" },
   {
     key: "piecesSold",
-    label: COLUMNS.piecesSold,
+    label: "Sold",
     formatter: (v) => Number(v ?? 0),
-    class: "col-number",
+    class: "col-number col-narrow",
   },
   {
     key: "pricePerUnit",
-    label: COLUMNS.pricePerUnit,
+    label: "Price",
     formatter: (v, row) => {
       const t = (row as { itemType: string }).itemType;
       return t === "photo_strip" ? "—" : formatCurrency(v);
@@ -264,13 +363,13 @@ const itemColumns = computed<DataTableColumn[]>(() => [
   },
   {
     key: "totalSales",
-    label: COLUMNS.totalSales,
+    label: "Total",
     formatter: formatCurrency,
     class: "col-number",
   },
   {
     key: "action",
-    label: "Action",
+    label: "",
     slot: "item-actions",
     class: "col-actions",
   },
@@ -536,178 +635,172 @@ async function exportToExcel() {
         </div>
       </div>
     </div>
-    <section class="section dashboard-section">
+    <section class="dash">
       <div v-if="dashboard.lastSyncError" class="dashboard-sync-error">
-        Could not sync to PocketBase. Custom items and sales may not have
-        updated. Make sure you're logged in and PocketBase is running (check the
-        browser console for details).
-      </div>
-      <div class="dashboard-header">
-        <div class="dashboard-title-row">
-          <h2 class="section-title">Sales Summary</h2>
-          <div class="dashboard-title-actions">
-            <button
-              type="button"
-              class="dashboard-reset-btn"
-              @click="openResetModal"
-            >
-              Reset
-            </button>
-            <button
-              type="button"
-              class="dashboard-export-btn"
-              @click="exportToExcel"
-            >
-              Export to Excel
-            </button>
-          </div>
-        </div>
-        <div class="dashboard-summary-card">
-          <p class="dashboard-summary-period">{{ filterLabel }}</p>
-          <div class="dashboard-summary-stats">
-            <div class="dashboard-stat">
-              <span class="dashboard-stat-label">Total pieces sold</span>
-              <span class="dashboard-stat-value">{{
-                dashboard.totalPiecesSold
-              }}</span>
-            </div>
-            <div class="dashboard-stat">
-              <span class="dashboard-stat-label">Total sales</span>
-              <span class="dashboard-stat-value">{{
-                formatCurrency(dashboard.totalSales)
-              }}</span>
-            </div>
-            <div class="dashboard-stat">
-              <span class="dashboard-stat-label">Cash</span>
-              <span class="dashboard-stat-value">{{
-                formatCurrency(dashboard.cashSales.total)
-              }}</span>
-            </div>
-            <div class="dashboard-stat">
-              <span class="dashboard-stat-label">QR</span>
-              <span class="dashboard-stat-value">{{
-                formatCurrency(dashboard.qrSales.total)
-              }}</span>
-            </div>
-          </div>
-        </div>
+        Could not sync to PocketBase — check that you're logged in and the
+        server is running.
       </div>
 
-      <div class="dashboard-filters">
-        <label class="dashboard-filter-label">
-          <span class="dashboard-filter-text">From</span>
+      <div class="dash-toolbar">
+        <div class="dash-seg" role="group" aria-label="Date range">
+          <button
+            v-for="p in RANGE_PRESETS"
+            :key="p.id"
+            type="button"
+            class="dash-seg__btn"
+            :class="{ 'is-on': activePreset === p.id }"
+            :aria-pressed="activePreset === p.id"
+            @click="applyPreset(p.id)"
+          >
+            {{ p.label }}
+          </button>
+        </div>
+        <div class="dash-range">
           <input
             type="date"
-            class="dashboard-select"
+            class="dash-date"
             aria-label="From date"
             :value="dashboard.rangeFrom"
             @change="onRangeFromChange"
           />
-        </label>
-        <label class="dashboard-filter-label">
-          <span class="dashboard-filter-text">To</span>
+          <span aria-hidden="true">–</span>
           <input
             type="date"
-            class="dashboard-select"
+            class="dash-date"
             aria-label="To date"
             :value="dashboard.rangeTo"
             @change="onRangeToChange"
           />
-        </label>
-        <label class="dashboard-filter-label">
-          <span class="dashboard-filter-text">Payment</span>
-          <select
-            class="dashboard-select"
-            aria-label="Payment type"
-            :value="dashboard.tenderFilter"
-            @change="onTenderChange"
+        </div>
+        <div class="dash-seg" role="group" aria-label="Payment type">
+          <button
+            v-for="t in TENDERS"
+            :key="t.id"
+            type="button"
+            class="dash-seg__btn"
+            :class="{ 'is-on': dashboard.tenderFilter === t.id }"
+            :aria-pressed="dashboard.tenderFilter === t.id"
+            @click="dashboard.setTenderFilter(t.id)"
           >
-            <option value="all">All</option>
-            <option value="cash">Cash</option>
-            <option value="qr">QR</option>
-          </select>
-        </label>
-      </div>
-      <div class="dashboard-item-header">
-        <h2 class="section-title section-title--secondary">Sales by Item</h2>
-        <button
-          type="button"
-          class="dashboard-add-item-btn"
-          @click="openAddItemModal"
-        >
-          Add item
-        </button>
-      </div>
-      <DataTable
-        :columns="itemColumns"
-        :rows="itemRows"
-        empty-message="No item data."
-      >
-        <template #cell-item-actions="{ row }">
-          <div class="dashboard-row-actions">
-            <button
-              type="button"
-              class="dashboard-edit-btn"
-              aria-label="Edit row"
-              @click="
-                openEditItemModal(
-                  row as {
-                    itemType: string;
-                    itemId?: string;
-                    item: string;
-                    piecesSold: number;
-                    pricePerUnit: number;
-                    totalSales: number;
-                  },
-                )
-              "
-            >
-              Edit
-            </button>
-            <button
-              v-if="(row as { itemType: string }).itemType === 'custom'"
-              type="button"
-              class="dashboard-remove-item-btn"
-              aria-label="Remove item"
-              @click="
-                removeCustomItem(
-                  row as { itemId: string; item: string },
-                )
-              "
-            >
-              Remove
-            </button>
-          </div>
-        </template>
-      </DataTable>
-
-      <h2 class="section-title section-title--secondary">Sales by Template</h2>
-      <DataTable
-        :columns="columns"
-        :rows="rows"
-        empty-message="No templates yet. Add templates in Settings to see sales summary here."
-      >
-        <template #cell-template-action="{ row }">
+            {{ t.label }}
+          </button>
+        </div>
+        <div class="dash-toolbar__end">
+          <button type="button" class="dash-btn" @click="exportToExcel">
+            Export
+          </button>
           <button
             type="button"
-            class="dashboard-edit-btn"
-            aria-label="Edit row"
-            @click="
-              openEditTemplateModal(
-                row as {
-                  templateId: string;
-                  item: string;
-                  piecesSold: number;
-                  pricePerUnit: number;
-                  totalSales: number;
-                },
-              )
-            "
+            class="dash-btn dash-btn--quiet"
+            @click="openResetModal"
           >
-            Edit
+            Reset
           </button>
-        </template>
-      </DataTable>
+        </div>
+      </div>
+
+      <div class="dash-kpis">
+        <div class="dash-kpi dash-kpi--main">
+          <span class="dash-kpi__label">Total sales</span>
+          <span class="dash-kpi__value">{{ formatMoney(dashboard.totalSales) }}</span>
+          <span class="dash-kpi__sub">{{ filterLabel }}</span>
+        </div>
+        <div class="dash-kpi">
+          <span class="dash-kpi__label">Pieces sold</span>
+          <span class="dash-kpi__value">{{ dashboard.totalPiecesSold }}</span>
+        </div>
+        <div class="dash-kpi">
+          <span class="dash-kpi__label">Cash · QR</span>
+          <span class="dash-kpi__value dash-kpi__value--sm">
+            {{ formatMoney(dashboard.cashSales.total) }}
+            <span class="dash-kpi__sep">·</span>
+            {{ formatMoney(dashboard.qrSales.total) }}
+          </span>
+          <span class="dash-split" aria-hidden="true">
+            <span
+              class="dash-split__cash"
+              :style="{ width: cashShare == null ? '0%' : `${cashShare}%` }"
+            />
+          </span>
+          <span class="dash-kpi__sub">
+            {{ cashShare == null ? "No tagged payments" : `${cashShare}% cash` }}
+          </span>
+        </div>
+        <div class="dash-kpi">
+          <span class="dash-kpi__label">Top template</span>
+          <span class="dash-kpi__value dash-kpi__value--sm dash-kpi__value--clip">
+            {{ topTemplate ? topTemplate.name : "—" }}
+          </span>
+          <span v-if="topTemplate" class="dash-kpi__sub">
+            {{ topTemplate.pieces }} sold
+          </span>
+        </div>
+      </div>
+
+      <div class="dash-tables">
+        <div class="dash-panel">
+          <div class="dash-panel__head">
+            <h2 class="dash-panel__title">By template</h2>
+          </div>
+          <DataTable
+            :columns="columns"
+            :rows="rows"
+            empty-message="No templates yet — add them in Settings."
+          >
+            <template #cell-template-action="{ row }">
+              <button
+                type="button"
+                class="dashboard-edit-btn"
+                aria-label="Edit template sales"
+                @click="onEditTemplate(row)"
+              >
+                Edit
+              </button>
+            </template>
+          </DataTable>
+        </div>
+
+        <div class="dash-panel">
+          <div class="dash-panel__head">
+            <h2 class="dash-panel__title">By item</h2>
+            <button
+              type="button"
+              class="dash-btn dash-btn--small"
+              @click="openAddItemModal"
+            >
+              + Add item
+            </button>
+          </div>
+          <DataTable
+            :columns="itemColumns"
+            :rows="itemRows"
+            empty-message="No item data."
+          >
+            <template #cell-item-actions="{ row }">
+              <div class="dashboard-row-actions">
+                <button
+                  type="button"
+                  class="dashboard-edit-btn"
+                  aria-label="Edit item"
+                  @click="onEditItem(row)"
+                >
+                  Edit
+                </button>
+                <button
+                  v-if="row.itemType === 'custom'"
+                  type="button"
+                  class="dashboard-remove-item-btn"
+                  aria-label="Remove item"
+                  title="Remove item"
+                  @click="onRemoveItem(row)"
+                >
+                  ✕
+                </button>
+              </div>
+            </template>
+          </DataTable>
+        </div>
+      </div>
     </section>
 
     <!-- Edit template modal -->
@@ -943,7 +1036,7 @@ async function exportToExcel() {
 }
 
 .dashboard-content {
-  padding: 1.25rem;
+  padding: 1rem 1.25rem 1.5rem;
 }
 
 .section {
@@ -975,153 +1068,277 @@ async function exportToExcel() {
   color: var(--color-brown-dark);
 }
 
-.dashboard-header {
-  margin-bottom: 1rem;
+.dash {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  container-type: inline-size;
 }
 
-.dashboard-title-row {
+.dash-toolbar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
   flex-wrap: wrap;
-  gap: 0.75rem;
-  margin-bottom: 0.75rem;
-}
-
-.dashboard-title-row .section-title {
-  margin: 0;
-}
-
-.dashboard-title-actions {
-  display: flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.5rem 0.75rem;
 }
 
-.dashboard-reset-btn {
-  padding: 0.5rem 1rem;
+.dash-toolbar__end {
+  display: flex;
+  gap: 0.4rem;
+  margin-left: auto;
+}
+
+.dash-seg {
+  display: inline-flex;
+  padding: 0.18rem;
   border: 1px solid var(--color-brown-light);
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--color-cream);
+}
+
+.dash-seg__btn {
+  padding: 0.35rem 0.75rem;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
   font-family: var(--font-display);
-  font-size: 0.9rem;
+  font-size: 0.85rem;
   font-weight: 600;
-  color: var(--color-brown-dark);
+  color: var(--color-brown);
   cursor: pointer;
-  transition:
-    background 0.2s ease,
-    border-color 0.2s ease;
+  white-space: nowrap;
 }
 
-.dashboard-reset-btn:hover {
-  background: rgba(92, 64, 51, 0.06);
-  border-color: var(--color-brown);
+.dash-seg__btn:hover {
+  color: var(--color-brown-dark);
 }
 
-.dashboard-filters {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 1rem;
-  align-items: center;
-  margin-bottom: 0.75rem;
+.dash-seg__btn.is-on {
+  background: var(--color-brown-dark);
+  color: var(--color-cream);
 }
 
-.dashboard-filter-label {
+.dash-range {
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
-}
-
-.dashboard-filter-text {
-  font-family: var(--font-body);
-  font-size: 0.9rem;
+  gap: 0.3rem;
   color: var(--color-brown);
-  font-weight: 600;
 }
 
-.dashboard-select {
-  padding: 0.4rem 0.6rem;
+.dash-date {
+  padding: 0.32rem 0.45rem;
   border: 1px solid var(--color-brown-light);
   border-radius: 8px;
   background: var(--color-cream);
   font-family: var(--font-body);
-  font-size: 0.9rem;
+  font-size: 0.85rem;
   color: var(--color-brown-dark);
-  min-width: 7rem;
-  cursor: pointer;
 }
 
-.dashboard-select:focus {
+.dash-date:focus {
   outline: none;
   border-color: var(--color-brown);
   box-shadow: 0 0 0 2px rgba(92, 64, 51, 0.15);
 }
 
-.dashboard-summary-card {
-  background: var(--color-cream);
-  border: 1px solid var(--color-brown-light);
-  border-radius: 12px;
-  padding: 1.25rem 1.5rem;
-  margin-top: 0.5rem;
-  box-shadow: 0 1px 3px rgba(92, 64, 51, 0.06);
-}
-
-.dashboard-summary-period {
-  font-family: var(--font-body);
-  font-size: 0.95rem;
-  color: var(--color-brown);
-  font-weight: 600;
-  margin: 0 0 1rem 0;
-  letter-spacing: 0.02em;
-}
-
-.dashboard-summary-stats {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 1.5rem;
-}
-
-.dashboard-stat {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  min-width: 10rem;
-}
-
-.dashboard-stat-label {
-  font-family: var(--font-body);
-  font-size: 0.875rem;
-  color: var(--color-brown);
-  font-weight: 500;
-}
-
-.dashboard-stat-value {
-  font-family: var(--font-display);
-  font-size: 1.5rem;
-  font-weight: 700;
-  color: var(--color-brown-dark);
-  line-height: 1.2;
-}
-
-.dashboard-export-btn {
-  flex-shrink: 0;
-  padding: 0.5rem 1rem;
-  border: 2px solid var(--color-brown-light);
+.dash-btn {
+  padding: 0.42rem 0.9rem;
+  border: 1px solid var(--color-brown);
   border-radius: 8px;
   background: var(--color-cream);
   font-family: var(--font-display);
-  font-size: 0.9rem;
+  font-size: 0.85rem;
   font-weight: 600;
   color: var(--color-brown-dark);
   cursor: pointer;
-  transition:
-    background 0.2s ease,
-    border-color 0.2s ease;
 }
 
-.dashboard-export-btn:hover {
+.dash-btn:hover {
   background: var(--color-cream-dark);
-  border-color: var(--color-brown);
+}
+
+.dash-btn--quiet {
+  border-color: transparent;
+  background: transparent;
+  color: #9a3b32;
+}
+
+.dash-btn--quiet:hover {
+  background: rgba(154, 59, 50, 0.08);
+}
+
+.dash-btn--small {
+  padding: 0.25rem 0.6rem;
+  font-size: 0.8rem;
+}
+
+.dash-kpis {
+  display: grid;
+  grid-template-columns: 1.3fr 0.8fr 1.1fr 1fr;
+  gap: 0.6rem;
+}
+
+.dash-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid var(--color-brown-light);
+  border-radius: 12px;
+  background: var(--color-cream);
+}
+
+.dash-kpi--main {
+  background: var(--color-brown-dark);
+  border-color: var(--color-brown-dark);
+}
+
+.dash-kpi__label {
+  font-family: var(--font-display);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--color-brown);
+}
+
+.dash-kpi__value {
+  font-family: var(--font-display);
+  font-size: 1.6rem;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--color-brown-dark);
+}
+
+.dash-kpi__value--sm {
+  font-size: 1.1rem;
+  padding-top: 0.25rem;
+}
+
+.dash-kpi__value--clip {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dash-kpi__sep {
+  color: var(--color-brown-light);
+}
+
+.dash-kpi__sub {
+  font-family: var(--font-body);
+  font-size: 0.78rem;
+  color: var(--color-brown);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dash-kpi--main .dash-kpi__label,
+.dash-kpi--main .dash-kpi__sub {
+  color: rgba(244, 234, 213, 0.75);
+}
+
+.dash-kpi--main .dash-kpi__value {
+  font-size: 1.9rem;
+  color: var(--color-cream);
+}
+
+.dash-split {
+  display: block;
+  height: 0.3rem;
+  margin-top: 0.15rem;
+  border-radius: 999px;
+  background: #b9c7d8;
+  overflow: hidden;
+}
+
+.dash-split__cash {
+  display: block;
+  height: 100%;
+  background: #c9a227;
+}
+
+.dash-tables {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0.9rem;
+  align-items: start;
+}
+
+@container (max-width: 1100px) {
+  .dash-tables {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container (max-width: 640px) {
+  .dash-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.dash-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-height: 1.9rem;
+  margin: 0 0 0.35rem 0.2rem;
+}
+
+.dash-panel__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-brown);
+}
+
+.dash-panel :deep(.data-table-wrap) {
+  border-width: 1px;
+}
+
+.dash-panel :deep(.data-table) {
+  font-size: 0.88rem;
+}
+
+.dash-panel :deep(.data-table th),
+.dash-panel :deep(.data-table td) {
+  padding: 0.5rem 0.7rem;
+  border-right: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dash-panel :deep(.data-table th) {
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-brown);
+}
+
+.dash-panel :deep(.data-table th.col-name) {
+  width: auto;
+}
+
+.dash-panel :deep(.data-table .col-narrow) {
+  width: 4rem;
+}
+
+.dash-panel :deep(.data-table th.col-number:not(.col-narrow)) {
+  width: 6rem;
+}
+
+.dash-panel :deep(.data-table th.col-actions),
+.dash-panel :deep(.data-table td.col-actions) {
+  width: 5.25rem;
+  min-width: 0;
+  text-align: right;
 }
 
 .dashboard-reset-overlay {
@@ -1262,49 +1479,15 @@ async function exportToExcel() {
   box-shadow: 0 0 0 2px rgba(92, 64, 51, 0.15);
 }
 
-.dashboard-item-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 0.75rem;
-  margin-top: 1.5rem;
-  margin-bottom: 0.5rem;
-}
-
-.dashboard-item-header .section-title {
-  margin: 0;
-}
-
-.dashboard-add-item-btn {
-  padding: 0.5rem 1rem;
-  border: 2px solid var(--color-brown-light);
-  border-radius: 8px;
-  background: var(--color-cream);
-  font-family: var(--font-display);
-  font-size: 0.9rem;
-  font-weight: 600;
-  color: var(--color-brown-dark);
-  cursor: pointer;
-  transition:
-    background 0.2s ease,
-    border-color 0.2s ease;
-}
-
-.dashboard-add-item-btn:hover {
-  background: var(--color-cream-dark);
-  border-color: var(--color-brown);
-}
-
 .dashboard-row-actions {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
+  justify-content: flex-end;
+  gap: 0.3rem;
   align-items: center;
 }
 
 .dashboard-edit-btn {
-  padding: 0.35rem 0.75rem;
+  padding: 0.2rem 0.6rem;
   border: 1px solid var(--color-brown-light);
   border-radius: 6px;
   background: var(--color-cream);
@@ -1464,19 +1647,19 @@ async function exportToExcel() {
 }
 
 .dashboard-remove-item-btn {
-  padding: 0.25rem 0.5rem;
-  border: 1px solid var(--color-brown-light);
+  padding: 0.2rem 0.45rem;
+  border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
   font-family: var(--font-body);
   font-size: 0.8rem;
-  color: var(--color-brown);
+  color: #9a3b32;
   cursor: pointer;
 }
 
 .dashboard-remove-item-btn:hover {
-  background: var(--color-cream);
-  border-color: var(--color-brown);
+  background: rgba(154, 59, 50, 0.08);
+  border-color: rgba(154, 59, 50, 0.3);
 }
 
 .col-actions {

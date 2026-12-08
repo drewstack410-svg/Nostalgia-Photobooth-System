@@ -1,8 +1,11 @@
 /**
  * Layout for the non-Welcome kiosk screens (template choose, payment,
- * shooting, printing, QR). Same 1920×1080 fractional boxes as Welcome.
+ * shooting, printing, QR). Fractional boxes of the active booth canvas
+ * (1920×1080 landscape, 1080×1920 when the booth is vertical).
  */
+import { screenOrientation } from "@/lib/boothConfig";
 import {
+  activeCanvas,
   assetItemId,
   assetKey,
   clampBox,
@@ -33,13 +36,16 @@ export const KIOSK_ACTION_BTN_W = ACTION_BTN_W_PX / WELCOME_CANVAS_W;
 export const KIOSK_ACTION_BTN_H = ACTION_BTN_H_PX / WELCOME_CANVAS_H;
 
 export function kioskActionButtonBox(side: "left" | "right"): WelcomeBox {
-  const insetX = ACTION_INSET_X_PX / WELCOME_CANVAS_W;
-  const insetY = ACTION_INSET_Y_PX / WELCOME_CANVAS_H;
+  const { w: cw, h: ch } = activeCanvas();
+  const btnW = ACTION_BTN_W_PX / cw;
+  const btnH = ACTION_BTN_H_PX / ch;
+  const insetX = ACTION_INSET_X_PX / cw;
+  const insetY = ACTION_INSET_Y_PX / ch;
   return {
-    x: side === "left" ? insetX : 1 - insetX - KIOSK_ACTION_BTN_W,
-    y: 1 - insetY - KIOSK_ACTION_BTN_H,
-    w: KIOSK_ACTION_BTN_W,
-    h: KIOSK_ACTION_BTN_H,
+    x: side === "left" ? insetX : 1 - insetX - btnW,
+    y: 1 - insetY - btnH,
+    w: btnW,
+    h: btnH,
   };
 }
 
@@ -47,8 +53,9 @@ export function lockKioskActionButtonSize(
   box: WelcomeBox,
   scale = 1,
 ): WelcomeBox {
+  const { w: cw, h: ch } = activeCanvas();
   const s = Math.min(1.5, Math.max(0.5, scale));
-  return { ...box, w: KIOSK_ACTION_BTN_W * s, h: KIOSK_ACTION_BTN_H * s };
+  return { ...box, w: (ACTION_BTN_W_PX / cw) * s, h: (ACTION_BTN_H_PX / ch) * s };
 }
 
 /**
@@ -60,15 +67,26 @@ export const KIOSK_START_BTN_W = START_BTN_PX / WELCOME_CANVAS_W;
 export const KIOSK_START_BTN_H = START_BTN_PX / WELCOME_CANVAS_H;
 
 export function kioskStartButtonBox(): WelcomeBox {
-  const col = 400 / WELCOME_CANVAS_W;
-  const insetX = 48 / WELCOME_CANVAS_W;
-  const gap = 32 / WELCOME_CANVAS_W;
+  const { w: cw, h: ch } = activeCanvas();
+  const btnW = START_BTN_PX / cw;
+  const btnH = START_BTN_PX / ch;
+  if (screenOrientation.value === "portrait") {
+    return {
+      x: 0.52,
+      y: 0.73,
+      w: btnW,
+      h: btnH,
+    };
+  }
+  const col = 400 / cw;
+  const insetX = 48 / cw;
+  const gap = 32 / cw;
   const rightX = insetX + col + gap + col * 2.4 + gap;
   return {
-    x: rightX + (col - KIOSK_START_BTN_W) / 2,
+    x: rightX + (col - btnW) / 2,
     y: 0.345,
-    w: KIOSK_START_BTN_W,
-    h: KIOSK_START_BTN_H,
+    w: btnW,
+    h: btnH,
   };
 }
 
@@ -76,8 +94,9 @@ export function lockKioskStartButtonSize(
   box: WelcomeBox,
   scale = 1,
 ): WelcomeBox {
+  const { w: cw, h: ch } = activeCanvas();
   const s = Math.min(1.5, Math.max(0.5, scale));
-  return { ...box, w: KIOSK_START_BTN_W * s, h: KIOSK_START_BTN_H * s };
+  return { ...box, w: (START_BTN_PX / cw) * s, h: (START_BTN_PX / ch) * s };
 }
 
 /** Live PrintingView: 500px gold slot, 280px square plaque. */
@@ -86,14 +105,24 @@ const PRINT_SLOT_H_PX = 340;
 const PRINT_PLAQUE_PX = 280;
 
 export function kioskPrintSlotBox(): WelcomeBox {
-  const w = PRINT_SLOT_W_PX / WELCOME_CANVAS_W;
-  const h = PRINT_SLOT_H_PX / WELCOME_CANVAS_H;
+  const { w: cw, h: ch } = activeCanvas();
+  if (screenOrientation.value === "portrait") {
+    const w = 0.72;
+    const h = (PRINT_SLOT_H_PX * 1.7) / ch;
+    return { x: (1 - w) / 2, y: 0.08, w, h };
+  }
+  const w = PRINT_SLOT_W_PX / cw;
+  const h = PRINT_SLOT_H_PX / ch;
   return { x: (1 - w) / 2, y: 0.1, w, h };
 }
 
 export function kioskPrintPlaqueBox(): WelcomeBox {
-  const w = PRINT_PLAQUE_PX / WELCOME_CANVAS_W;
-  const h = PRINT_PLAQUE_PX / WELCOME_CANVAS_H;
+  const { w: cw, h: ch } = activeCanvas();
+  const w = PRINT_PLAQUE_PX / cw;
+  const h = PRINT_PLAQUE_PX / ch;
+  if (screenOrientation.value === "portrait") {
+    return { x: (1 - w) / 2, y: 0.62, w, h };
+  }
   return { x: (1 - w) / 2, y: 0.54, w, h };
 }
 
@@ -571,6 +600,64 @@ function parseFill(raw: unknown): KioskBackgroundFill {
   return "theme";
 }
 
+/**
+ * First-open arrangement for an upright 1080×1920 booth. Button sizes
+ * are filled in by the lock helpers; these are the positions.
+ */
+function portraitKioskBox(
+  screenId: KioskScreenId,
+  itemId: string,
+): WelcomeBox | null {
+  const boxes: Partial<Record<KioskScreenId, Record<string, WelcomeBox>>> = {
+    templates: {
+      title: { x: 0.08, y: 0.03, w: 0.84, h: 0.09 },
+      dots: { x: 0.15, y: 0.125, w: 0.7, h: 0.04 },
+      carousel: { x: 0.08, y: 0.18, w: 0.84, h: 0.66 },
+    },
+    payment: {
+      logo: { x: 0.26, y: 0.04, w: 0.48, h: 0.08 },
+      instruction: { x: 0.08, y: 0.14, w: 0.84, h: 0.12 },
+      qrFrame: { x: 0.2, y: 0.28, w: 0.6, h: 0.32 },
+      progress: { x: 0.12, y: 0.64, w: 0.76, h: 0.06 },
+    },
+    camera: {
+      strip: { x: 0.03, y: 0.03, w: 0.3, h: 0.78 },
+      viewfinder: { x: 0.36, y: 0.03, w: 0.61, h: 0.48 },
+      filters: { x: 0.36, y: 0.53, w: 0.61, h: 0.16 },
+      counter: { x: 0.36, y: 0.88, w: 0.61, h: 0.05 },
+    },
+    printing: {
+      status: { x: 0.12, y: 0.5, w: 0.76, h: 0.05 },
+    },
+    qr: {
+      title: { x: 0.06, y: 0.1, w: 0.88, h: 0.12 },
+      qrFrame: { x: 0.2, y: 0.26, w: 0.6, h: 0.34 },
+      thankYou: { x: 0.08, y: 0.64, w: 0.84, h: 0.1 },
+    },
+  };
+  return boxes[screenId]?.[itemId] ?? null;
+}
+
+function freshKioskBox(screenId: KioskScreenId, item: KioskItemDef): WelcomeBox {
+  if (screenOrientation.value === "portrait") {
+    const placed = portraitKioskBox(screenId, item.id);
+    if (placed) return { ...placed };
+    if (isKioskActionButton(screenId, item.id)) {
+      return kioskActionButtonBox(item.id === "selectBtn" ? "right" : "left");
+    }
+    if (screenId === "camera" && item.id === "startBtn") return kioskStartButtonBox();
+    if (item.id === "doneBtn") {
+      const { w: cw, h: ch } = activeCanvas();
+      const w = ACTION_BTN_W_PX / cw;
+      const h = ACTION_BTN_H_PX / ch;
+      return { x: 1 - w - 20 / cw, y: 0.02, w, h };
+    }
+    if (item.id === "slot") return kioskPrintSlotBox();
+    if (item.id === "plaque") return kioskPrintPlaqueBox();
+  }
+  return { ...item.box };
+}
+
 export function defaultKioskLayout(screenId: KioskScreenId): KioskLayout {
   const def = kioskScreenDef(screenId);
   const items: Record<string, WelcomeBox> = {};
@@ -578,7 +665,7 @@ export function defaultKioskLayout(screenId: KioskScreenId): KioskLayout {
   const buttons: Record<string, KioskButtonStyle> = {};
   const order: string[] = [];
   for (const item of def.items) {
-    items[item.id] = { ...item.box };
+    items[item.id] = freshKioskBox(screenId, item);
     if (item.text) texts[item.id] = { ...item.text };
     if (item.kind === "button") {
       buttons[item.id] = defaultKioskButtonStyle(
@@ -678,7 +765,12 @@ export function normalizeKioskLayout(
       if (near) items[item.id] = { ...item.box };
     }
   }
-  if (screenId === "printing" && items.slot && items.slot.w > 0.28) {
+  if (
+    screenOrientation.value !== "portrait" &&
+    screenId === "printing" &&
+    items.slot &&
+    items.slot.w > 0.28
+  ) {
     items.slot = kioskPrintSlotBox();
     items.status = kioskPrintStatusBox();
     items.plaque = kioskPrintPlaqueBox();

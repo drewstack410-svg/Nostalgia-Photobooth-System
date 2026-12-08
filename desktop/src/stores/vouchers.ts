@@ -86,6 +86,16 @@ export function voucherLabel(voucher: Voucher, currency = ""): string {
   return `${currency}${voucher.discountValue} off`;
 }
 
+export type VoucherStatus = "active" | "off" | "expired" | "used";
+
+/** Same order as checkout's refusal reasons. */
+export function voucherStatus(voucher: Voucher): VoucherStatus {
+  if (!voucher.active) return "off";
+  if (voucher.expiresOn && voucher.expiresOn < todayKey()) return "expired";
+  if (voucher.maxUses > 0 && voucher.usedCount >= voucher.maxUses) return "used";
+  return "active";
+}
+
 export function priceAfterVoucher(voucher: Voucher, listPrice: number): number {
   const price = Math.max(0, listPrice);
   if (voucher.kind === "complimentary") return 0;

@@ -1,13 +1,15 @@
 <script setup lang="ts">
 /**
  * Admin → Screen Editor. Pick a kiosk screen, then edit it against a
- * live 16:9 preview.
+ * live preview at the booth's orientation (16:9 or 9:16).
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { usePhotoboothStore } from "@/stores/photobooth";
+import { screenOrientation } from "@/lib/boothConfig";
 import WelcomeStage from "@/components/WelcomeStage.vue";
 import KioskStage from "@/components/KioskStage.vue";
 import {
+  activeCanvas,
   clampBox,
   getItemBox,
   isAssetId,
@@ -66,8 +68,8 @@ const TEXT_WEIGHTS = [
   { label: "Black", value: 900 },
 ];
 
-const CANVAS_W = 1920;
-const CANVAS_H = 1080;
+const canvasW = computed(() => activeCanvas().w);
+const canvasH = computed(() => activeCanvas().h);
 
 type EditorScreenId = "welcome" | KioskScreenId;
 
@@ -188,7 +190,7 @@ function scaleToBox(el: HTMLElement | null, pad = 0): number | null {
   const w = Math.max(0, el.clientWidth - pad);
   const h = Math.max(0, el.clientHeight - pad);
   if (w < 8 || h < 8) return null;
-  return Math.min(w / CANVAS_W, h / CANVAS_H);
+  return Math.min(w / canvasW.value, h / canvasH.value);
 }
 
 function applyScale(target: { value: number }, next: number | null) {
@@ -200,6 +202,10 @@ function fitPreview() {
   applyScale(previewScale, scaleToBox(asEl(frameRef.value), 16));
   applyScale(thumbScale, scaleToBox(asEl(thumbRef.value)));
 }
+
+watch(screenOrientation, () => {
+  void nextTick(() => fitPreview());
+});
 
 async function clearTitleBackground() {
   const ok = await confirmDelete({
@@ -386,7 +392,7 @@ async function removeImportedFont(id: string) {
 
 function boxFromNatural(natW: number, natH: number): WelcomeBox {
   const w = 0.3;
-  const h = Math.min(0.7, (w * CANVAS_W * natH) / (natW * CANVAS_H));
+  const h = Math.min(0.7, (w * canvasW.value * natH) / (natW * canvasH.value));
   return clampBox({ x: (1 - w) / 2, y: (1 - h) / 2, w, h });
 }
 
@@ -601,8 +607,9 @@ const canUndo = computed(() => undoStack.value.length > 0);
 const canRedo = computed(() => redoStack.value.length > 0);
 const clipboard = ref<WelcomeClip | null>(null);
 
-const DUP_X = 24 / CANVAS_W;
-const DUP_Y = 24 / CANVAS_H;
+function dupShift() {
+  return { x: 24 / canvasW.value, y: 24 / canvasH.value };
+}
 
 function closeShortcutsOnOutside(e: MouseEvent) {
   const host = shortcutsRef.value;
@@ -688,7 +695,8 @@ function clearHistory() {
 }
 
 function offsetBox(box: WelcomeBox): WelcomeBox {
-  return clampBox({ ...box, x: box.x + DUP_X, y: box.y + DUP_Y });
+  const shift = dupShift();
+  return clampBox({ ...box, x: box.x + shift.x, y: box.y + shift.y });
 }
 
 function selectedItem(): string | null {
@@ -904,8 +912,8 @@ function onEditorKey(e: KeyboardEvent) {
   }
   if (!current) return;
   const box = { ...current };
-  const stepX = (e.shiftKey ? 10 : 1) / CANVAS_W;
-  const stepY = (e.shiftKey ? 10 : 1) / CANVAS_H;
+  const stepX = (e.shiftKey ? 10 : 1) / canvasW.value;
+  const stepY = (e.shiftKey ? 10 : 1) / canvasH.value;
   if (e.key === "ArrowLeft") box.x -= stepX;
   else if (e.key === "ArrowRight") box.x += stepX;
   else if (e.key === "ArrowUp") box.y -= stepY;
@@ -1002,8 +1010,8 @@ watch(selectedScreen, async (id) => {
   if (previewAlive) observePreview();
 });
 
-const previewWidth = computed(() => `${Math.round(CANVAS_W * previewScale.value)}px`);
-const previewHeight = computed(() => `${Math.round(CANVAS_H * previewScale.value)}px`);
+const previewWidth = computed(() => `${Math.round(canvasW.value * previewScale.value)}px`);
+const previewHeight = computed(() => `${Math.round(canvasH.value * previewScale.value)}px`);
 
 const logoInputRef = ref<HTMLInputElement | null>(null);
 const textContentRef = ref<HTMLTextAreaElement | null>(null);
@@ -1348,9 +1356,20 @@ const screenDirty = computed(() => layoutDirty());
 </script>
 
 <template>
-  <div ref="editorRef" class="screen-editor">
+  <div
+    ref="editorRef"
+    class="screen-editor"
+    :style="{
+      '--editor-aspect': screenOrientation === 'portrait' ? '9 / 16' : '16 / 9',
+    }"
+  >
     <div v-if="!selectedScreen" class="screen-picker">
-      <p class="screen-picker__intro">Choose a screen to edit.</p>
+      <p class="screen-picker__intro">
+        Choose a screen to edit.
+        <template v-if="screenOrientation === 'portrait'">
+          This screen is portrait, so these layouts are separate from landscape.
+        </template>
+      </p>
       <div class="screen-grid">
         <div
           v-for="screen in SCREENS"
@@ -1367,8 +1386,8 @@ const screenDirty = computed(() => layoutDirty());
             <div
               class="preview-stage"
               :style="{
-                width: `${CANVAS_W}px`,
-                height: `${CANVAS_H}px`,
+                width: `${canvasW}px`,
+                height: `${canvasH}px`,
                 transform: `scale(${thumbScale})`,
               }"
             >
@@ -1392,7 +1411,12 @@ const screenDirty = computed(() => layoutDirty());
         <button type="button" class="screen-back" @click="leaveWorkspace">
           ← Screens
         </button>
-        <h2 class="screen-toolbar__title">{{ workspaceTitle }}</h2>
+        <h2 class="screen-toolbar__title">
+          {{ workspaceTitle }}
+          <span v-if="screenOrientation === 'portrait'" class="screen-orient-badge">
+            Portrait
+          </span>
+        </h2>
         <div class="screen-history">
           <button
             type="button"
@@ -1761,8 +1785,8 @@ const screenDirty = computed(() => layoutDirty());
             <div
               class="preview-stage"
               :style="{
-                width: `${CANVAS_W}px`,
-                height: `${CANVAS_H}px`,
+                width: `${canvasW}px`,
+                height: `${canvasH}px`,
                 transform: `scale(${previewScale})`,
               }"
             >
@@ -3023,7 +3047,7 @@ const screenDirty = computed(() => layoutDirty());
 .screen-card__thumb {
   position: relative;
   width: 100%;
-  aspect-ratio: 16 / 9;
+  aspect-ratio: var(--editor-aspect, 16 / 9);
   overflow: hidden;
   border-radius: 8px;
   background: #2a1c14;
@@ -3092,6 +3116,19 @@ const screenDirty = computed(() => layoutDirty());
   color: var(--color-brown-dark);
   margin: 0;
   flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.screen-orient-badge {
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 0.2rem 0.45rem;
+  border-radius: 999px;
+  background: var(--color-brown-dark);
+  color: var(--color-cream, #f4ead5);
 }
 
 .screen-history,
@@ -3308,6 +3345,74 @@ const screenDirty = computed(() => layoutDirty());
   min-height: 0;
   display: grid;
   grid-template-columns: 220px minmax(0, 1fr) 300px;
+}
+
+/* Portrait: the tall canvas takes the top; layers and inspector share
+   the bottom so neither squeezes the preview sideways. */
+html[data-orientation="portrait"] .screen-workspace__body {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  grid-template-rows: minmax(0, 1fr) minmax(0, 40%);
+  grid-template-areas:
+    "preview preview"
+    "layers inspector";
+}
+
+html[data-orientation="portrait"] .preview-frame {
+  grid-area: preview;
+}
+
+html[data-orientation="portrait"] .layers-panel {
+  grid-area: layers;
+  border-top: 2px solid var(--color-brown-light);
+}
+
+html[data-orientation="portrait"] .inspector {
+  grid-area: inspector;
+  border-left: 2px solid var(--color-brown-light);
+  border-top: 2px solid var(--color-brown-light);
+}
+
+html[data-orientation="portrait"] .layer-box__head {
+  flex-wrap: wrap;
+}
+
+html[data-orientation="portrait"] .screen-toolbar {
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  padding: 0.6rem 1rem;
+}
+
+html[data-orientation="portrait"] .screen-toolbar__title {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 1.05rem;
+  white-space: nowrap;
+}
+
+html[data-orientation="portrait"] .screen-back {
+  white-space: nowrap;
+}
+
+html[data-orientation="portrait"] .screen-save {
+  margin-left: auto;
+}
+
+html[data-orientation="portrait"] .screen-grid {
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 0.75rem;
+}
+
+html[data-orientation="portrait"] .screen-card {
+  padding: 0.5rem;
+  gap: 0.4rem;
+}
+
+html[data-orientation="portrait"] .screen-card__name {
+  font-size: 1rem;
+}
+
+html[data-orientation="portrait"] .screen-card__desc {
+  font-size: 0.78rem;
 }
 
 .preview-frame {

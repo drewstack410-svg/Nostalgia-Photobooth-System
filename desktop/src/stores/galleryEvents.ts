@@ -19,26 +19,32 @@ export type BoothMode = "enclose" | "newspaper" | "receipt" | "polaroid";
 export const BOOTH_MODES: ReadonlyArray<{
   id: BoothMode;
   label: string;
+  /** Short name for session badges. */
+  short: string;
   blurb: string;
 }> = [
   {
     id: "enclose",
     label: "Enclose Photobooth",
+    short: "Enclose",
     blurb: "Classic enclosed booth strips",
   },
   {
     id: "newspaper",
     label: "News Paper Photobooth",
+    short: "Newspaper",
     blurb: "Newspaper-style print layouts",
   },
   {
     id: "receipt",
     label: "Receipt Photobooth",
+    short: "Receipt",
     blurb: "Long receipt-style prints",
   },
   {
     id: "polaroid",
     label: "Polaroid",
+    short: "Polaroid",
     blurb: "Instant Polaroid-style frames",
   },
 ];
@@ -55,6 +61,12 @@ export function isBoothMode(value: unknown): value is BoothMode {
 export function boothModeLabel(mode: BoothMode | null | undefined): string {
   if (!mode) return "";
   return BOOTH_MODES.find((m) => m.id === mode)?.label ?? mode;
+}
+
+/** Compact name for a per-session type badge. */
+export function boothModeShort(mode: BoothMode | null | undefined): string {
+  if (!mode) return "";
+  return BOOTH_MODES.find((m) => m.id === mode)?.short ?? mode;
 }
 
 export interface GalleryEvent {
@@ -144,6 +156,16 @@ export const useGalleryEventsStore = defineStore("galleryEvents", () => {
       return a.name.localeCompare(b.name);
     }),
   );
+
+  /**
+   * Type stamped on each new sitting: the launched event's mode, or the
+   * mode picked in Gallery when the event itself has none.
+   */
+  const captureBoothMode = computed((): BoothMode | null => {
+    const fromEvent = activeEvent.value?.mode;
+    if (isBoothMode(fromEvent)) return fromEvent;
+    return selectedBoothMode.value;
+  });
 
   /** Events for the active booth mode (legacy untagged events stay visible). */
   const eventsForSelectedMode = computed(() => {
@@ -372,6 +394,7 @@ export const useGalleryEventsStore = defineStore("galleryEvents", () => {
     selectedEvent,
     activeEventId,
     activeEvent,
+    captureBoothMode,
     selectedBoothMode,
     load,
     selectEvent,

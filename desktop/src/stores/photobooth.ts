@@ -15,9 +15,14 @@
  */
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
+import { screenOrientation } from "@/lib/boothConfig";
 import { makePreviewDataUrl } from "@/utils/imagePreview";
 import { revokeMediaUrl } from "@/utils/mediaBytes";
-import { useGalleryEventsStore } from "@/stores/galleryEvents";
+import {
+  isBoothMode,
+  useGalleryEventsStore,
+  type BoothMode,
+} from "@/stores/galleryEvents";
 import {
   deleteFilterLut,
   getFilterLut,
@@ -35,8 +40,8 @@ import {
   normalizeWelcomeLayout,
   parseStartButtonStyle,
   parseTextStyle,
+  activeCanvas,
   parseWelcomeLayout,
-  WELCOME_CANVAS_W,
   WELCOME_LOGO_NATIVE_W,
   WELCOME_START_NATIVE_W,
   type WelcomeBox,
@@ -255,6 +260,18 @@ export interface Template {
    * primary/secondary names in Printer settings. Defaults to primary.
    */
   printerSlot?: TemplatePrinterSlot;
+  /** Booth types that offer this template. Empty or absent = every type. */
+  boothModes?: BoothMode[];
+}
+
+/** Whether a template is offered for the given booth type. */
+export function templateFitsBoothMode(
+  template: Pick<Template, "boothModes">,
+  mode: BoothMode | null | undefined,
+): boolean {
+  const modes = template.boothModes;
+  if (!mode || !modes || modes.length === 0) return true;
+  return modes.includes(mode);
 }
 
 export interface CapturedPhoto {
@@ -298,6 +315,11 @@ export interface SavedPhotoStrip {
    * sheet without us having to save the rendered composite.
    */
   templateId?: string;
+  /**
+   * Product this sitting was shot as (enclose, newspaper, receipt, polaroid).
+   * Stamped at save time so the gallery can label the session later.
+   */
+  boothMode?: BoothMode;
   /** Position within the session (0-based) — useful for ordered reprint. */
   sessionIndex?: number;
   /**
@@ -545,6 +567,9 @@ const STORAGE_KEY_SHOOTING_PREVIEW_COUNTDOWN = "nostalgia-shooting-preview-count
 const STORAGE_KEY_PRINTING_COUNTDOWN = "nostalgia-printing-countdown";
 const STORAGE_KEY_QR_COUNTDOWN = "nostalgia-qr-countdown";
 const STORAGE_KEY_QR_AUTO_ADVANCE = "nostalgia-qr-auto-advance";
+const STORAGE_KEY_RETAKES_PER_SESSION = "nostalgia-retakes-per-session";
+/** Upper bound for the admin retake setting. */
+export const MAX_RETAKES_PER_SESSION = 5;
 const STORAGE_KEY_CAMERA_DETECTION = "nostalgia-camera-detection";
 
 // -----------------------------------------------------------------------------
@@ -661,6 +686,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
         | "fitMode"
         | "thumbnailDefaultUrl"
         | "thumbnailActiveUrl"
+        | "boothModes"
       >
     >
   >;
@@ -902,6 +928,17 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   const activeTemplates = computed(() =>
     templates.value.filter((t) => t.isActive !== false),
   );
+  /**
+   * Active templates offered for the current booth type. Falls back to
+   * every active template so a mis-tagged set never leaves guests empty.
+   */
+  const boothTemplates = computed(() => {
+    const mode = useGalleryEventsStore().captureBoothMode;
+    const fits = activeTemplates.value.filter((t) =>
+      templateFitsBoothMode(t, mode),
+    );
+    return fits.length ? fits : activeTemplates.value;
+  });
 
   // ---- Session ----
   const selectedTemplate = ref<Template | null>(null);
@@ -1020,6 +1057,22 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   const printingCountdownSeconds = ref(20);
   const qrCountdownSeconds = ref(30);
   const qrAutoAdvanceEnabled = ref(true);
+  /** Retakes a guest may use per session, on every booth type. 0 = off. */
+  const retakesPerSession = ref(1);
+  /** Retakes used in the current session. */
+  const retakesUsed = ref(0);
+  const retakesLeft = computed(() =>
+    Math.max(0, retakesPerSession.value - retakesUsed.value),
+  );
+
+  function setRetakesPerSession(count: number) {
+    const n = Math.max(
+      0,
+      Math.min(MAX_RETAKES_PER_SESSION, Math.round(Number(count) || 0)),
+    );
+    retakesPerSession.value = n;
+    localStorage.setItem(STORAGE_KEY_RETAKES_PER_SESSION, String(n));
+  }
 
   function loadTimingSettings() {
     const clamp = (n: number, min: number, max: number) =>
@@ -1064,6 +1117,11 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     }
     const qrEnabled = localStorage.getItem(STORAGE_KEY_QR_AUTO_ADVANCE);
     if (qrEnabled !== null) qrAutoAdvanceEnabled.value = qrEnabled === "true";
+    const retakes = localStorage.getItem(STORAGE_KEY_RETAKES_PER_SESSION);
+    if (retakes !== null) {
+      const n = parseInt(retakes, 10);
+      if (!isNaN(n)) retakesPerSession.value = clamp(n, 0, MAX_RETAKES_PER_SESSION);
+    }
   }
 
   function setShootingFirstCountdown(seconds: number) {
@@ -1204,15 +1262,28 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     Record<KioskScreenId, ReturnType<typeof setTimeout>>
   > = {};
 
+  function layoutKeySuffix(): string {
+    return screenOrientation.value === "portrait" ? "-portrait" : "";
+  }
+
+  function welcomeLayoutStorageKey(): string {
+    return STORAGE_KEY_WELCOME_LAYOUT + layoutKeySuffix();
+  }
+
+  function kioskLayoutStorageKey(id: KioskScreenId): string {
+    return STORAGE_KEY_KIOSK_LAYOUT + id + layoutKeySuffix();
+  }
+
   function persistWelcomeLayout() {
     try {
+      const key = welcomeLayoutStorageKey();
       if (!welcomeLayout.value) {
-        localStorage.removeItem(STORAGE_KEY_WELCOME_LAYOUT);
+        localStorage.removeItem(key);
         lastPersistedWelcomeLayout.value = "";
         return;
       }
       const raw = JSON.stringify(welcomeLayout.value);
-      localStorage.setItem(STORAGE_KEY_WELCOME_LAYOUT, raw);
+      localStorage.setItem(key, raw);
       lastPersistedWelcomeLayout.value = raw;
     } catch (e) {
       console.error("Failed to save welcome layout:", e);
@@ -1238,8 +1309,9 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
 
   function loadWelcomeLayout() {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY_WELCOME_LAYOUT);
+      const raw = localStorage.getItem(welcomeLayoutStorageKey());
       if (!raw) {
+        welcomeLayout.value = null;
         lastPersistedWelcomeLayout.value = "";
         return;
       }
@@ -1282,7 +1354,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     if (!layout) return;
     const cur = layout[id];
     const aspect = cur.h / cur.w || 1;
-    const w = (nativeW * scale) / WELCOME_CANVAS_W;
+    const w = (nativeW * scale) / activeCanvas().w;
     const h = w * aspect;
     const cx = cur.x + cur.w / 2;
     const cy = cur.y + cur.h / 2;
@@ -1313,12 +1385,12 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
       commitWelcomeLayout(normalizeWelcomeLayout({ ...layout, [id]: next }));
       if (id === "logo") {
         titleLogoScale.value = clampScale(
-          (next.w * WELCOME_CANVAS_W) / WELCOME_LOGO_NATIVE_W,
+          (next.w * activeCanvas().w) / WELCOME_LOGO_NATIVE_W,
         );
         localStorage.setItem(STORAGE_KEY_LOGO_SCALE, String(titleLogoScale.value));
       } else {
         startButtonScale.value = clampScale(
-          (next.w * WELCOME_CANVAS_W) / WELCOME_START_NATIVE_W,
+          (next.w * activeCanvas().w) / WELCOME_START_NATIVE_W,
         );
         localStorage.setItem(
           STORAGE_KEY_START_BTN_SCALE,
@@ -1441,10 +1513,10 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     const next = normalizeWelcomeLayout(layout);
     commitWelcomeLayout(next);
     titleLogoScale.value = clampScale(
-      (next.logo.w * WELCOME_CANVAS_W) / WELCOME_LOGO_NATIVE_W,
+      (next.logo.w * activeCanvas().w) / WELCOME_LOGO_NATIVE_W,
     );
     startButtonScale.value = clampScale(
-      (next.start.w * WELCOME_CANVAS_W) / WELCOME_START_NATIVE_W,
+      (next.start.w * activeCanvas().w) / WELCOME_START_NATIVE_W,
     );
   }
 
@@ -1484,7 +1556,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   function persistKioskLayout(id: KioskScreenId) {
     try {
       const layout = kioskLayouts.value[id];
-      const key = STORAGE_KEY_KIOSK_LAYOUT + id;
+      const key = kioskLayoutStorageKey(id);
       if (!layout) {
         localStorage.removeItem(key);
         lastPersistedKiosk.value = { ...lastPersistedKiosk.value, [id]: "" };
@@ -1522,12 +1594,17 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     }
   }
 
+  function reloadScreenLayouts() {
+    loadWelcomeLayout();
+    loadKioskLayouts();
+  }
+
   function loadKioskLayouts() {
     const next = emptyKioskLayouts();
     const snaps = emptyKioskSnaps();
     for (const id of KIOSK_SCREEN_IDS) {
       try {
-        const raw = localStorage.getItem(STORAGE_KEY_KIOSK_LAYOUT + id);
+        const raw = localStorage.getItem(kioskLayoutStorageKey(id));
         if (!raw) continue;
         const parsed = parseKioskLayout(id, JSON.parse(raw));
         next[id] = parsed;
@@ -3285,6 +3362,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
       | "thumbnailDefaultUrl"
       | "thumbnailActiveUrl"
       | "printerSlot"
+      | "boothModes"
     >
   >;
 
@@ -3338,6 +3416,9 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
         ...(patch.cells !== undefined ? { cells: patch.cells } : {}),
         ...(patch.printerSlot !== undefined
           ? { printerSlot: patch.printerSlot }
+          : {}),
+        ...(patch.boothModes !== undefined
+          ? { boothModes: patch.boothModes }
           : {}),
       };
       builtinTemplateOverrides.value = next;
@@ -3403,6 +3484,24 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     capturedPhotos.value = [];
     clearHighlightClips();
     currentPhotoIndex.value = 0;
+    retakesUsed.value = 0;
+  }
+
+  /**
+   * Spend one retake: drop the newest shot (and its highlight clip) so
+   * the same slot is shot again. Returns false when none are left.
+   */
+  function retakeLastPhoto(): boolean {
+    if (retakesLeft.value <= 0 || capturedPhotos.value.length === 0) return false;
+    const index = capturedPhotos.value.length - 1;
+    capturedPhotos.value = capturedPhotos.value.slice(0, index);
+    currentPhotoIndex.value = capturedPhotos.value.length;
+    if (index < highlightClips.value.length) {
+      revokeMediaUrl(highlightClips.value[index]);
+      highlightClips.value = highlightClips.value.slice(0, index);
+    }
+    retakesUsed.value += 1;
+    return true;
   }
 
   function addPhoto(
@@ -3459,6 +3558,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     capturedPhotos.value = [];
     clearHighlightClips();
     currentPhotoIndex.value = 0;
+    retakesUsed.value = 0;
     selectedTemplate.value = null;
     // Critical: clearing this is what stops the next guest inheriting this
     // guest's QR if anything goes wrong during their save.
@@ -3672,6 +3772,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
         recentStrips.value = parsed.map((s) => ({
           ...s,
           timestamp: new Date(s.timestamp),
+          boothMode: isBoothMode(s.boothMode) ? s.boothMode : undefined,
         }));
       } catch (e) {
         console.error("Failed to load recent strips:", e);
@@ -3747,6 +3848,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     // -----------------------------
     templates,
     activeTemplates,
+    boothTemplates,
     customTemplates,
     selectedTemplate,
     sessionTemplate,
@@ -3874,6 +3976,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     saveWelcomeLayout,
     revertWelcomeLayout,
     flushScreenLayouts,
+    reloadScreenLayouts,
     kioskLayouts,
     kioskLayoutOf,
     kioskLayoutDirty,
@@ -3970,6 +4073,11 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     printingCountdownSeconds,
     qrCountdownSeconds,
     qrAutoAdvanceEnabled,
+    retakesPerSession,
+    retakesUsed,
+    retakesLeft,
+    setRetakesPerSession,
+    retakeLastPhoto,
     setShootingFirstCountdown,
     setShootingSubsequentCountdown,
     setShootingPreviewCountdown,

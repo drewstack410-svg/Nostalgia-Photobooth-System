@@ -45,6 +45,8 @@ export type PaperSize =
   | "8x4-landscape" // 8×4 wide
   | "3.96x2.64-portrait"
   | "3.96x2.64-landscape"
+  | "a3-portrait" //   A3 (297×420 mm) — newspaper sheets on an A3 printer
+  | "a3-landscape"
   | "custom";
 
 /** Preset families shown in the template size picker (not orientation). */
@@ -54,6 +56,7 @@ export type PaperFamily =
   | "8x4"
   | "3.96x2.64"
   | "2x6"
+  | "a3"
   | "custom";
 
 export type PaperOrientation = "portrait" | "landscape";
@@ -153,7 +156,27 @@ export const PAPER_SIZES: Record<Exclude<PaperSize, "custom">, PaperSizeSpec> = 
   "8x4-landscape": inchesToPxSpec(8, 4, "8×4 landscape"),
   "3.96x2.64-portrait": inchesToPxSpec(2.64, 3.96, "2.64×3.96 portrait"),
   "3.96x2.64-landscape": inchesToPxSpec(3.96, 2.64, "3.96×2.64 landscape"),
+  // 297 × 420 mm at 300 DPI.
+  "a3-portrait": {
+    width: 3508,
+    height: 4961,
+    inchesWide: 11.69,
+    inchesTall: 16.54,
+    label: "A3 portrait",
+    driverLayout: "portrait",
+  },
+  "a3-landscape": {
+    width: 4961,
+    height: 3508,
+    inchesWide: 16.54,
+    inchesTall: 11.69,
+    label: "A3 landscape",
+    driverLayout: "landscape",
+  },
 };
+
+/** Sheet newspaper-booth templates are printed on. */
+export const NEWSPAPER_PAPER_SIZE: PaperSize = "a3-portrait";
 
 /** UI chips for the template size editor. */
 export const PAPER_FAMILY_OPTIONS: Array<{
@@ -167,6 +190,7 @@ export const PAPER_FAMILY_OPTIONS: Array<{
   { value: "8x4", label: "8×4" },
   { value: "3.96x2.64", label: "3.96×2.64" },
   { value: "2x6", label: "2×6", hint: "Strip" },
+  { value: "a3", label: "A3", hint: "Newspaper" },
   { value: "custom", label: "Custom" },
 ];
 
@@ -186,6 +210,7 @@ export function paperFamilyOf(paperSize?: PaperSize): PaperFamily {
   if (paperSize.startsWith("8x4")) return "8x4";
   if (paperSize.startsWith("3.96x2.64")) return "3.96x2.64";
   if (paperSize.startsWith("2x6")) return "2x6";
+  if (paperSize.startsWith("a3")) return "a3";
   return "4x6";
 }
 

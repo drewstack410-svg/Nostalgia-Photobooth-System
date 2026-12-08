@@ -15,7 +15,7 @@ const { laidOut, boxStyle, textOf, textStyle, buttonLabel, buttonLook, buttonArt
   useKioskScreen("templates");
 
 const currentIndex = ref(0);
-const templates = computed(() => store.activeTemplates);
+const templates = computed(() => store.boothTemplates);
 const showInactivityWarning = ref(false);
 const inactivityCountdown = ref(10);
 let inactivityTimer: ReturnType<typeof setTimeout> | null = null;
@@ -892,5 +892,63 @@ onUnmounted(() => {
     0 2px 0 var(--color-brown),
     0 3px 8px rgba(61, 43, 31, 0.3);
   transform: translateY(2px);
+}
+
+/* One large template — newspaper and receipt layouts are tall. */
+html[data-orientation="portrait"] .template-screen:not(.kiosk-laid-out) {
+  padding: 1.35rem 1.25rem 7.5rem;
+}
+
+html[data-orientation="portrait"]
+  .template-screen:not(.kiosk-laid-out)
+  .template-header {
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+}
+
+html[data-orientation="portrait"]
+  .template-screen:not(.kiosk-laid-out)
+  .screen-title {
+  text-align: center;
+}
+
+html[data-orientation="portrait"]
+  .template-screen:not(.kiosk-laid-out)
+  .template-indicator {
+  margin-top: 0;
+}
+
+html[data-orientation="portrait"]
+  .template-screen:not(.kiosk-laid-out)
+  .template-side {
+  display: none;
+}
+
+html[data-orientation="portrait"]
+  .template-screen:not(.kiosk-laid-out)
+  .template-center,
+html[data-orientation="portrait"]
+  .template-screen:not(.kiosk-laid-out)
+  .template-carousel.single-template
+  .template-center {
+  width: min(78%, 680px);
+  max-width: 680px;
+  flex: 1 1 auto;
+  height: 100%;
+}
+
+html[data-orientation="portrait"]
+  .template-screen:not(.kiosk-laid-out)
+  .tpl-back-btn {
+  left: 1.15rem;
+  bottom: 1.15rem;
+}
+
+html[data-orientation="portrait"]
+  .template-screen:not(.kiosk-laid-out)
+  .tpl-select-btn {
+  right: 1.15rem;
+  bottom: 1.15rem;
 }
 </style>

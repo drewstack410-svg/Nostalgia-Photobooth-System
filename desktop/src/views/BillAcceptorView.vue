@@ -5,7 +5,7 @@ import { storeToRefs } from "pinia";
 import { usePaymentStore } from "@/stores/payment";
 import { usePhotoboothStore } from "@/stores/photobooth";
 import { useDashboardStore } from "@/stores/dashboard";
-import { useVoucherStore, voucherLabel } from "@/stores/vouchers";
+import { useVoucherStore, voucherLabel, type Voucher } from "@/stores/vouchers";
 import {
   createBillAcceptorAdapter,
   type BillAcceptorAdapter,
@@ -266,21 +266,64 @@ function publishDue(due: number) {
   paymentStore.setDue(due);
 }
 
+interface RedeemPreview {
+  voucher: Voucher;
+  label: string;
+  listPrice: number;
+  due: number;
+}
+
+/** Shown before the voucher is applied, so the guest sees what it gives. */
+const redeemPreview = ref<RedeemPreview | null>(null);
+
+function money(amount: number): string {
+  const n = Math.max(0, amount);
+  return `${currency.value}${Number.isInteger(n) ? n : n.toFixed(2)}`;
+}
+
+function formatValidUntil(key: string): string {
+  const [y, m, d] = key.split("-").map(Number);
+  return new Date(y, m - 1, d).toLocaleDateString(undefined, {
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
+const voucherSavings = computed(() =>
+  Math.max(0, paymentStore.listPrice - amountRequired.value),
+);
+
 function applyVoucherCode() {
   const result = voucherStore.quote(voucherCode.value, paymentStore.listPrice);
   if (!result.ok) {
     voucherMessage.value = result.message;
     return;
   }
-  const label = voucherLabel(result.voucher, paymentStore.currency);
+  voucherMessage.value = "";
+  redeemPreview.value = {
+    voucher: result.voucher,
+    label: voucherLabel(result.voucher, paymentStore.currency),
+    listPrice: paymentStore.listPrice,
+    due: result.due,
+  };
+}
+
+function confirmRedeem() {
+  const preview = redeemPreview.value;
+  if (!preview) return;
+  redeemPreview.value = null;
   paymentStore.setAppliedVoucher({
-    id: result.voucher.id,
-    code: result.voucher.code,
-    label,
+    id: preview.voucher.id,
+    code: preview.voucher.code,
+    label: preview.label,
   });
   voucherCode.value = "";
-  voucherMessage.value = "";
-  publishDue(result.due);
+  publishDue(preview.due);
+}
+
+function cancelRedeem() {
+  redeemPreview.value = null;
 }
 
 function clearVoucher() {
@@ -467,7 +510,9 @@ onUnmounted(() => {
       >
         <template v-if="paymentStore.appliedVoucher">
           <p class="voucher-applied">
-            {{ paymentStore.appliedVoucher.code }} · {{ paymentStore.appliedVoucher.label }}
+            <strong>{{ paymentStore.appliedVoucher.code }}</strong>
+            · {{ paymentStore.appliedVoucher.label }}
+            <template v-if="voucherSavings > 0"> · You save {{ money(voucherSavings) }}</template>
           </p>
           <button type="button" class="voucher-apply" @click="clearVoucher">
             Remove
@@ -570,6 +615,57 @@ onUnmounted(() => {
           <button class="proceed-btn dev" @click="simulateBill(100)">
             + {{ currency }} 100
           </button>
+        </div>
+      </div>
+    </div>
+
+    <div
+      v-if="redeemPreview"
+      class="inactivity-modal-overlay"
+      @click.self="cancelRedeem"
+    >
+      <div
+        class="inactivity-modal redeem-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="redeem-title"
+      >
+        <div class="modal-content">
+          <p class="redeem-code">{{ redeemPreview.voucher.code }}</p>
+          <h2 id="redeem-title" class="modal-title">
+            {{ redeemPreview.voucher.kind === "complimentary" ? "Free session" : redeemPreview.label }}
+          </h2>
+          <p class="redeem-what">
+            <template v-if="redeemPreview.voucher.kind === 'complimentary'">
+              This voucher covers your whole photo session.
+            </template>
+            <template v-else>Discount on your photo session.</template>
+          </p>
+          <dl class="redeem-lines">
+            <div>
+              <dt>Regular price</dt>
+              <dd>{{ money(redeemPreview.listPrice) }}</dd>
+            </div>
+            <div>
+              <dt>Voucher</dt>
+              <dd>− {{ money(redeemPreview.listPrice - redeemPreview.due) }}</dd>
+            </div>
+            <div class="redeem-lines__total">
+              <dt>You pay</dt>
+              <dd>{{ redeemPreview.due <= 0 ? "Free" : money(redeemPreview.due) }}</dd>
+            </div>
+          </dl>
+          <p v-if="redeemPreview.voucher.expiresOn" class="redeem-valid">
+            Valid until {{ formatValidUntil(redeemPreview.voucher.expiresOn) }}
+          </p>
+          <div class="redeem-actions">
+            <button type="button" class="redeem-cancel" @click="cancelRedeem">
+              Not now
+            </button>
+            <button type="button" class="modal-button" @click="confirmRedeem">
+              {{ redeemPreview.due <= 0 ? "Start my session" : "Use voucher" }}
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -1027,6 +1123,106 @@ onUnmounted(() => {
   transform: translateY(0);
 }
 
+.redeem-modal {
+  max-width: 440px;
+  background: var(--color-cream, #fdf6e9);
+  border: 3px solid var(--color-brown-dark, #3b2a14);
+}
+
+.redeem-modal .modal-content {
+  padding: 2rem 2rem 1.75rem;
+}
+
+.redeem-code {
+  display: inline-block;
+  margin: 0 0 0.75rem;
+  padding: 0.3rem 0.8rem;
+  border: 2px dashed var(--color-brown-light);
+  border-radius: 8px;
+  background: #fff;
+  font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--color-brown-dark);
+}
+
+.redeem-modal .modal-title {
+  margin-bottom: 0.35rem;
+  font-family: var(--font-display);
+  color: var(--color-brown-dark);
+}
+
+.redeem-what {
+  margin: 0 0 1.25rem;
+  font-family: var(--font-body);
+  font-size: 1.05rem;
+  color: var(--color-brown);
+}
+
+.redeem-lines {
+  margin: 0 0 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--color-brown-light);
+  border-radius: 12px;
+  background: #fff;
+  font-family: var(--font-body);
+  font-size: 1rem;
+  color: var(--color-brown-dark);
+}
+
+.redeem-lines div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.3rem 0;
+}
+
+.redeem-lines dt,
+.redeem-lines dd {
+  margin: 0;
+}
+
+.redeem-lines__total {
+  margin-top: 0.3rem;
+  padding-top: 0.6rem !important;
+  border-top: 1px solid rgba(139, 109, 80, 0.3);
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.redeem-valid {
+  margin: 0 0 1.25rem;
+  font-family: var(--font-body);
+  font-size: 0.9rem;
+  color: var(--color-brown);
+}
+
+.redeem-actions {
+  display: flex;
+  justify-content: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+.redeem-actions .modal-button {
+  padding: 1rem 1.6rem;
+  font-family: var(--font-display);
+}
+
+.redeem-cancel {
+  padding: 1rem 1.6rem;
+  border: 2px solid var(--color-brown-light);
+  border-radius: 12px;
+  background: #fff;
+  font-family: var(--font-display);
+  font-size: 1.125rem;
+  font-weight: 600;
+  color: var(--color-brown-dark);
+  cursor: pointer;
+}
+
 /* Responsive adjustments */
 @media (max-width: 900px) {
   .pay-instruction {
@@ -1041,5 +1237,25 @@ onUnmounted(() => {
     font-size: 1.25rem;
     padding: 1.25rem 2.5rem;
   }
+}
+
+html[data-orientation="portrait"] .bill-acceptor-screen:not(.kiosk-laid-out) .back-btn {
+  left: 1.15rem;
+  bottom: 1.15rem;
+}
+
+html[data-orientation="portrait"]
+  .bill-acceptor-screen:not(.kiosk-laid-out)
+  .pay-instruction {
+  font-size: 1.85rem;
+  padding: 0 0.5rem;
+}
+
+html[data-orientation="portrait"] .bill-acceptor-screen:not(.kiosk-laid-out) .pay-frame {
+  width: min(62vw, 440px);
+}
+
+html[data-orientation="portrait"] .bill-acceptor-screen:not(.kiosk-laid-out) .pay-wordmark {
+  width: min(52vw, 360px);
 }
 </style>

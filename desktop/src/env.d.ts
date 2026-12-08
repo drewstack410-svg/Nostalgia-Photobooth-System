@@ -122,6 +122,11 @@ interface BoothConfigValues {
   kioskId: string;
   /** Base URL of the shared PocketBase server. Empty = local default. */
   pocketBaseUrl: string;
+  /**
+   * Older booth-config files may still store this. The app ignores it
+   * and follows the live window instead.
+   */
+  screenOrientation?: "landscape" | "portrait";
 }
 
 interface BoothConfig extends Partial<BoothConfigValues> {

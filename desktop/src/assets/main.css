@@ -458,7 +458,33 @@ input[type="range"]::-moz-range-thumb {
   cursor: pointer;
 }
 
+html[data-orientation="portrait"] .kiosk-action-btn {
+  width: min(13.75rem, 42vw);
+  height: 4.1rem;
+  font-size: var(--btn-font-size, 1.35rem);
+}
+
 input[type="range"]:focus-visible {
   outline: 2px solid var(--color-gold);
   outline-offset: 3px;
+}
+
+/* On-screen keyboard open: dialogs and admin pages end at its top edge,
+   so the field being typed into stays visible. */
+html.osk-open
+  :is(
+    .vch-modal,
+    .add-item-modal-overlay,
+    .dashboard-reset-overlay,
+    .modal-overlay,
+    .pin-modal-overlay,
+    .admin-form-modal__overlay
+  ) {
+  bottom: var(--osk-inset, 0px) !important;
+  overflow-y: auto !important;
+  align-items: safe center !important;
+}
+
+html.osk-open .admin-main {
+  padding-bottom: var(--osk-inset, 0px);
 }

@@ -14,7 +14,12 @@ import type {
   FilterAdjustments,
   BlendMode,
 } from "@/stores/photobooth";
-import { BLEND_MODES, filterMediaOverlays } from "@/stores/photobooth";
+import {
+  BLEND_MODES,
+  MAX_RETAKES_PER_SESSION,
+  filterMediaOverlays,
+} from "@/stores/photobooth";
+import { BOOTH_MODES, boothModeShort, type BoothMode } from "@/stores/galleryEvents";
 import { applyBoothConfig, saveBoothConfig } from "@/lib/boothConfig";
 import {
   getPaperSizePx,
@@ -24,6 +29,7 @@ import {
   paperOrientationOf,
   paperSizeFromFamily,
   PAPER_FAMILY_OPTIONS,
+  NEWSPAPER_PAPER_SIZE,
 } from "@/utils/printLayout";
 import type {
   PaperSize,
@@ -84,6 +90,7 @@ const boothIdInput = ref("");
 const pocketBaseInput = ref("");
 const boothSaved = ref(false);
 const boothSaveError = ref("");
+
 const boothWarning = computed(() =>
   boothIdInput.value.trim()
     ? ""
@@ -202,6 +209,55 @@ const bridgeState = computed(() => {
   if (!b.listening) return { label: "Not running", tone: "bad" };
   if (b.signalCount > 0) return { label: "Connected", tone: "good" };
   return { label: "Ready — waiting for first payment", tone: "warn" };
+});
+
+// One-line current values for the settings list.
+const FRAME_LABELS: Record<CameraFrameStyle, string> = {
+  wooden: "Wooden",
+  blur: "Blur",
+  color: "Solid color",
+  svg: "Custom image",
+  none: "No border",
+};
+
+const summary = computed(() => {
+  const activeFilters = store.filters.filter((f) => f.isActive).length;
+  const copies = store.printCopies;
+  return {
+    payment: store.paymentEnabled
+      ? "Guests pay before shooting"
+      : "Free — payment screen skipped",
+    countdowns: `Shoot ${store.shootingFirstCountdownSeconds}s · Print ${store.printingCountdownSeconds}s · QR ${
+      store.qrAutoAdvanceEnabled ? `${store.qrCountdownSeconds}s` : "off"
+    }`,
+    templates: `${store.activeTemplates.length} of ${store.templates.length} active`,
+    retakes: store.retakesPerSession
+      ? `${store.retakesPerSession} per session · every booth type`
+      : "Off — no retakes",
+    filters: `${activeFilters} of ${store.filters.length} on`,
+    logo: store.customLogoUrl ? "Custom logo" : "Default logo",
+    titleBg: store.titleBackgroundUrl
+      ? store.titleBackgroundType === "video"
+        ? "Custom video"
+        : "Custom image"
+      : "Default",
+    paymentBg: store.paymentBackgroundUrl ? "Custom background" : "Film strips",
+    paymentQr: store.paymentQrUrl ? "QR uploaded" : "Not set — shows the amount",
+    frame: FRAME_LABELS[cameraFrameStyle.value] ?? "Wooden",
+    camera: store.cameraDetectionEnabled ? "Canon, then webcam" : "Webcam only",
+    printer: `${store.primaryPrinterName || "System default"}${
+      store.secondaryPrinterName ? ` + ${store.secondaryPrinterName}` : ""
+    } · ${copies} ${copies === 1 ? "copy" : "copies"}`,
+    pin: `${store.adminPin.length}-digit PIN`,
+  };
+});
+
+const middlewareSummary = computed(() => {
+  const b = bridge.value;
+  if (!b) return "Checking connection…";
+  const port = b.port ? `127.0.0.1:${b.port}` : "Not listening";
+  const n = b.signalCount ?? 0;
+  return `${port} · ${n} payment${n === 1 ? "" : "s"}`;
 });
 
 function formatSignalTime(ts: number | null) {
@@ -1055,8 +1111,10 @@ function fillAddTemplateForm(partial: {
   cells?: TemplateCell[];
   printerSlot?: TemplatePrinterSlot;
   mediaOverlays?: FilterMediaOverlay[];
+  boothModes?: BoothMode[];
 }) {
   if (partial.name !== undefined) newTemplateName.value = partial.name;
+  if (partial.boothModes) newTemplateBoothModes.value = [...partial.boothModes];
   if (partial.paperSize) {
     applyPaperSizeToForm(
       partial.paperSize,
@@ -1128,6 +1186,7 @@ function openLayoutEditor(t: Template) {
     cells: t.cells || [],
     printerSlot: t.printerSlot === "secondary" ? "secondary" : "primary",
     mediaOverlays: t.mediaOverlays || [],
+    boothModes: t.boothModes ?? [],
   });
 }
 
@@ -1598,6 +1657,60 @@ const newTemplatePaperOrientation = ref<PaperOrientation>("portrait");
 const newTemplatePaperWidthIn = ref(4);
 const newTemplatePaperHeightIn = ref(6);
 const newTemplatePrinterSlot = ref<TemplatePrinterSlot>("primary");
+/** Booth types offering this template; empty = every type. */
+const newTemplateBoothModes = ref<BoothMode[]>([]);
+
+function toggleTemplateBoothMode(mode: BoothMode | null) {
+  if (!mode) {
+    newTemplateBoothModes.value = [];
+    return;
+  }
+  const picked = new Set(newTemplateBoothModes.value);
+  if (picked.has(mode)) picked.delete(mode);
+  else picked.add(mode);
+  const next = BOOTH_MODES.map((m) => m.id).filter((id) => picked.has(id));
+  newTemplateBoothModes.value = next.length === BOOTH_MODES.length ? [] : next;
+  if (
+    newTemplateBoothModes.value.length === 1 &&
+    newTemplateBoothModes.value[0] === "newspaper" &&
+    newTemplatePaperFamily.value !== "a3"
+  ) {
+    applyPaperSizeToForm(NEWSPAPER_PAPER_SIZE);
+  }
+}
+
+function templateBoothLabel(t: Pick<Template, "boothModes">): string {
+  const modes = t.boothModes ?? [];
+  if (!modes.length) return "All booth types";
+  return modes.map((m) => boothModeShort(m)).join(", ");
+}
+
+const templatePaperNote = computed((): { text: string; warn: boolean } | null => {
+  const newspaperOnly =
+    newTemplateBoothModes.value.length === 1 &&
+    newTemplateBoothModes.value[0] === "newspaper";
+  if (newTemplatePaperFamily.value === "a3") {
+    return {
+      text: "Prints on A3 — choose the A3 printer under Print on and load A3 paper.",
+      warn: false,
+    };
+  }
+  if (newspaperOnly) {
+    return { text: "Newspaper templates print on A3. Pick A3 as the size.", warn: true };
+  }
+  return null;
+});
+
+const templateBoothHint = computed(() => {
+  const modes = newTemplateBoothModes.value;
+  if (!modes.length) return "Guests see it on every booth type.";
+  const names = modes.map((m) => boothModeShort(m));
+  const list =
+    names.length > 1
+      ? `${names.slice(0, -1).join(", ")} or ${names[names.length - 1]}`
+      : names[0];
+  return `Guests only see it when the booth runs as ${list}.`;
+});
 
 function applyPaperSizeToForm(
   size: PaperSize,
@@ -2092,6 +2205,7 @@ function openAddTemplateModal() {
   newTemplateFrameCols.value = 2;
   applyPaperSizeToForm("4x6-portrait");
   newTemplatePrinterSlot.value = "primary";
+  newTemplateBoothModes.value = [];
   newTemplateCellMargin.value = 24;
   newTemplateCellGap.value = 24;
   newTemplateCellZoom.value = 1;
@@ -2256,6 +2370,7 @@ async function submitAddTemplate() {
     cells,
     printerSlot: newTemplatePrinterSlot.value,
     mediaOverlays: layoutMediaPayload(),
+    boothModes: [...newTemplateBoothModes.value],
   };
   const price = Number(newTemplatePrice.value);
   if (addTemplateEditId.value) {
@@ -2339,35 +2454,158 @@ function templatePriceLabel(id: string): string {
 
 <template>
   <div class="tab-content settings-content">
-    <!-- General: Logo, Title background, Fonts -->
-    <section class="section general-container">
-      <h2 class="section-title">General</h2>
-      <div class="general-grid">
-        <button
-          type="button"
-          class="general-card general-card--clickable"
-          @click="showLogoModal = true"
-        >
-          <h3 class="subsection-title">Logo</h3>
-          <p class="section-desc">
-            Upload a logo to show on the title screen (replaces the default).
-          </p>
-        </button>
-
-        <!-- Live proof that the client's middleware is talking to us.
-             Its own window is a separate Windows app and cannot be
-             embedded here, so this shows the connection instead. -->
-        <div class="general-card">
-          <h3 class="subsection-title">
-            Payment middleware
-            <span class="bridge-pill" :class="`bridge-pill--${bridgeState.tone}`">
-              {{ bridgeState.label }}
+    <div class="set-groups">
+      <section class="set-group" aria-labelledby="set-sessions">
+        <h2 id="set-sessions" class="set-group__title">Sessions</h2>
+        <div class="set-list">
+          <label class="set-row set-row--toggle">
+            <span class="set-row__text">
+              <span class="set-row__title">Charge for sessions</span>
+              <span class="set-row__value">{{ summary.payment }}</span>
             </span>
-          </h3>
-          <p class="section-desc">
-            The middleware (LumaBooth Middleware) runs as its own program and
-            handles the bill acceptor and QR payments. It connects to this app
-            automatically whenever both are open — there is nothing to set up.
+            <input
+              type="checkbox"
+              class="set-switch"
+              role="switch"
+              :checked="store.paymentEnabled"
+              aria-label="Charge for sessions"
+              @change="togglePaymentEnabled"
+            />
+          </label>
+          <button type="button" class="set-row" @click="showTemplatesModal = true">
+            <span class="set-row__text">
+              <span class="set-row__title">Templates</span>
+              <span class="set-row__value">{{ summary.templates }}</span>
+            </span>
+            <span class="set-row__chev" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="set-row" @click="showFiltersModal = true">
+            <span class="set-row__text">
+              <span class="set-row__title">Filters</span>
+              <span class="set-row__value">{{ summary.filters }}</span>
+            </span>
+            <span class="set-row__chev" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="set-row" @click="showTimingModal = true">
+            <span class="set-row__text">
+              <span class="set-row__title">Countdowns</span>
+              <span class="set-row__value">{{ summary.countdowns }}</span>
+            </span>
+            <span class="set-row__chev" aria-hidden="true">›</span>
+          </button>
+          <div class="set-row set-row--static">
+            <span class="set-row__text">
+              <span id="set-retakes-title" class="set-row__title">Retakes</span>
+              <span class="set-row__value">{{ summary.retakes }}</span>
+            </span>
+            <div class="set-stepper" role="group" aria-labelledby="set-retakes-title">
+              <button
+                type="button"
+                aria-label="Fewer retakes"
+                :disabled="store.retakesPerSession <= 0"
+                @click="store.setRetakesPerSession(store.retakesPerSession - 1)"
+              >
+                −
+              </button>
+              <output aria-live="polite">{{ store.retakesPerSession }}</output>
+              <button
+                type="button"
+                aria-label="More retakes"
+                :disabled="store.retakesPerSession >= MAX_RETAKES_PER_SESSION"
+                @click="store.setRetakesPerSession(store.retakesPerSession + 1)"
+              >
+                +
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="set-group" aria-labelledby="set-look">
+        <h2 id="set-look" class="set-group__title">Look</h2>
+        <div class="set-list">
+          <button type="button" class="set-row" @click="showLogoModal = true">
+            <span class="set-row__text">
+              <span class="set-row__title">Logo</span>
+              <span class="set-row__value">{{ summary.logo }}</span>
+            </span>
+            <span class="set-row__chev" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="set-row" @click="showTitleBgModal = true">
+            <span class="set-row__text">
+              <span class="set-row__title">Title screen background</span>
+              <span class="set-row__value">{{ summary.titleBg }}</span>
+            </span>
+            <span class="set-row__chev" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="set-row" @click="showPaymentBgModal = true">
+            <span class="set-row__text">
+              <span class="set-row__title">Payment screen background</span>
+              <span class="set-row__value">{{ summary.paymentBg }}</span>
+            </span>
+            <span class="set-row__chev" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="set-row" @click="showPaymentQrModal = true">
+            <span class="set-row__text">
+              <span class="set-row__title">Payment QR code</span>
+              <span class="set-row__value">{{ summary.paymentQr }}</span>
+            </span>
+            <span class="set-row__chev" aria-hidden="true">›</span>
+          </button>
+          <button type="button" class="set-row" @click="showCameraFrameModal = true">
+            <span class="set-row__text">
+              <span class="set-row__title">Camera frame</span>
+              <span class="set-row__value">{{ summary.frame }}</span>
+            </span>
+            <span class="set-row__chev" aria-hidden="true">›</span>
+          </button>
+        </div>
+      </section>
+
+      <section class="set-group" aria-labelledby="set-hardware">
+        <h2 id="set-hardware" class="set-group__title">Hardware</h2>
+        <div class="set-list">
+          <label class="set-row set-row--toggle">
+            <span class="set-row__text">
+              <span class="set-row__title">Detect Canon camera</span>
+              <span class="set-row__value">{{ summary.camera }}</span>
+            </span>
+            <input
+              type="checkbox"
+              class="set-switch"
+              role="switch"
+              :checked="store.cameraDetectionEnabled"
+              aria-label="Detect Canon camera"
+              @change="toggleCameraDetection"
+            />
+          </label>
+          <button type="button" class="set-row" @click="openPrinterModal">
+            <span class="set-row__text">
+              <span class="set-row__title">Printers</span>
+              <span class="set-row__value">{{ summary.printer }}</span>
+            </span>
+            <span class="set-row__chev" aria-hidden="true">›</span>
+          </button>
+
+          <!-- The middleware is a separate Windows app; this shows the link
+               to it, and a view of its window on request. -->
+          <details class="set-details">
+            <summary class="set-row">
+              <span class="set-row__text">
+                <span class="set-row__title">
+                  Payment middleware
+                  <span class="bridge-pill" :class="`bridge-pill--${bridgeState.tone}`">
+                    {{ bridgeState.label }}
+                  </span>
+                </span>
+                <span class="set-row__value">{{ middlewareSummary }}</span>
+              </span>
+              <span class="set-row__chev set-row__chev--down" aria-hidden="true">›</span>
+            </summary>
+            <div class="set-details__body">
+          <p class="set-hint">
+            LumaBooth Middleware runs the bill acceptor and QR payments. It
+            connects on its own whenever both apps are open.
           </p>
 
           <dl class="bridge-facts">
@@ -2433,251 +2671,67 @@ function templatePriceLabel(id: string): string {
               <span class="bridge-log-detail">{{ s.detail }}</span>
             </li>
           </ul>
+            </div>
+          </details>
         </div>
+      </section>
 
-        <!-- Free-event switch: when off, choosing a template goes
-             straight to shooting and the Payment screen never shows. -->
-        <div class="general-card">
-          <h3 class="subsection-title">Charge for sessions</h3>
-          <p class="section-desc">
-            Turn off for free events — the booth skips the payment screen and
-            goes straight from template selection to shooting.
-          </p>
-          <label class="filters-table-status">
-            <input
-              type="checkbox"
-              :checked="store.paymentEnabled"
-              aria-label="Toggle payment"
-              @change="togglePaymentEnabled"
-            />
-            <span>{{ store.paymentEnabled ? "On (payment required)" : "Off (free sessions)" }}</span>
-          </label>
-        </div>
-
-        <button
-          type="button"
-          class="general-card general-card--clickable"
-          @click="showPaymentQrModal = true"
-        >
-          <h3 class="subsection-title">Payment QR code</h3>
-
-          <p class="section-desc">
-            Shown inside the frame on the payment screen.
-            <span class="current-setting">
-              {{ store.paymentQrUrl ? "QR uploaded." : "No QR — shows the amount instead." }}
+      <!-- Every dashboard record is filtered by kiosk id, so two booths
+           sharing one id have their sales merged. Set per machine. -->
+      <section class="set-group" aria-labelledby="set-booth">
+        <h2 id="set-booth" class="set-group__title">This booth</h2>
+        <div class="set-list">
+          <div class="set-row set-row--form">
+            <div class="set-form">
+              <label class="booth-field">
+                <span>Booth ID</span>
+                <input
+                  v-model="boothIdInput"
+                  type="text"
+                  placeholder="e.g. booth-07"
+                  spellcheck="false"
+                  @keydown.enter.prevent="saveBooth"
+                />
+              </label>
+              <label class="booth-field">
+                <span>PocketBase server</span>
+                <input
+                  v-model="pocketBaseInput"
+                  type="text"
+                  placeholder="Blank = this machine"
+                  spellcheck="false"
+                  @keydown.enter.prevent="saveBooth"
+                />
+              </label>
+            </div>
+            <div class="set-form__foot">
+              <p v-if="boothSaveError" class="booth-warning">{{ boothSaveError }}</p>
+              <p v-else-if="boothWarning" class="booth-warning">
+                No booth ID — sales report as “default”.
+              </p>
+              <p v-else-if="boothSaved" class="booth-saved">Saved on this machine.</p>
+              <p v-else class="booth-saved">Names this machine in sales.</p>
+              <button
+                type="button"
+                class="btn btn-primary booth-save-btn"
+                @click="saveBooth"
+              >
+                Save
+              </button>
+            </div>
+          </div>
+          <button type="button" class="set-row" @click="openSecurityModal">
+            <span class="set-row__text">
+              <span class="set-row__title">Admin PIN</span>
+              <span class="set-row__value">{{ summary.pin }}</span>
             </span>
-          </p>
-        </button>
-
-        <button
-          type="button"
-          class="general-card general-card--clickable"
-          @click="showPaymentBgModal = true"
-        >
-          <h3 class="subsection-title">Payment screen background</h3>
-          <p class="section-desc">
-            Upload an MP4 (or image) for the payment screen. Replaces the
-            animated photo film strips there.
-            <span class="current-setting">
-              {{ store.paymentBackgroundUrl ? "Background set." : "Using the film strips." }}
-            </span>
-          </p>
-        </button>
-
-        <button
-          type="button"
-          class="general-card general-card--clickable"
-          @click="showTitleBgModal = true"
-        >
-          <h3 class="subsection-title">Title screen background</h3>
-          <p class="section-desc">
-            Upload an image or video for the title screen background.
-          </p>
-        </button>
-
-        <!-- Custom fonts import — hidden for now
-        <button
-          type="button"
-          class="general-card general-card--clickable"
-          @click="showFontsModal = true"
-        >
-          <h3 class="subsection-title">Fonts</h3>
-          <p class="section-desc">
-            Display font for headings; body font for paragraphs and UI text.
-          </p>
-        </button>
-        -->
-
-        <!-- Booth identity. Every dashboard record is filtered by kiosk id,
-             so two booths sharing one id have their sales merged and become
-             impossible to tell apart. Set this per machine before it ships. -->
-        <div class="general-card">
-          <h3 class="subsection-title">Booth</h3>
-          <p class="section-desc">
-            Identifies this machine in the sales dashboard, and points it at
-            the shared PocketBase server. Set once per booth — it is stored on
-            this machine and survives app updates.
-          </p>
-          <label class="booth-field">
-            <span>Booth ID</span>
-            <input
-              v-model="boothIdInput"
-              type="text"
-              placeholder="e.g. booth-07"
-              spellcheck="false"
-              @keydown.enter.prevent="saveBooth"
-            />
-          </label>
-          <label class="booth-field">
-            <span>PocketBase server</span>
-            <input
-              v-model="pocketBaseInput"
-              type="text"
-              placeholder="http://192.168.1.10:8090 (blank = this machine)"
-              spellcheck="false"
-              @keydown.enter.prevent="saveBooth"
-            />
-          </label>
-          <button
-            type="button"
-            class="btn btn-primary booth-save-btn"
-            @click="saveBooth"
-          >
-            Save booth settings
+            <span class="set-row__chev" aria-hidden="true">›</span>
           </button>
-          <p v-if="boothSaveError" class="booth-warning">{{ boothSaveError }}</p>
-          <p v-else-if="boothWarning" class="booth-warning">{{ boothWarning }}</p>
-          <p v-else-if="boothSaved" class="booth-saved">Saved on this machine.</p>
         </div>
+      </section>
+    </div>
 
-        <button
-          type="button"
-          class="general-card general-card--clickable"
-          @click="openSecurityModal"
-        >
-          <h3 class="subsection-title">Admin PIN</h3>
-          <p class="section-desc">
-            The hidden admin gesture always asks for this PIN before opening
-            the panel.
-            <span class="current-setting">
-              PIN is set ({{ store.adminPin.length }} digits). Default is 1234.
-            </span>
-          </p>
-        </button>
-      </div>
-    </section>
-
-    <!-- Timing: shooting, printing, QR auto-advance countdowns -->
-    <section class="section general-container">
-      <h2 class="section-title">Timing</h2>
-      <div class="general-grid">
-        <button
-          type="button"
-          class="general-card general-card--clickable"
-          @click="showTimingModal = true"
-        >
-          <h3 class="subsection-title">Countdowns</h3>
-          <p class="section-desc">
-            How long the shooting, printing, and QR screens count down before
-            advancing automatically.
-          </p>
-        </button>
-      </div>
-    </section>
-
-    <!-- Camera: Filters, Camera frame -->
-    <section class="section general-container">
-      <h2 class="section-title">Camera</h2>
-      <div class="general-grid">
-        <button
-          type="button"
-          class="general-card general-card--clickable"
-          @click="showFiltersModal = true"
-        >
-          <h3 class="subsection-title">Filters</h3>
-          <p class="section-desc">
-            Manage camera filters. Add, remove, and activate or deactivate
-            filters shown on the camera screen.
-          </p>
-        </button>
-
-        <button
-          type="button"
-          class="general-card general-card--clickable"
-          @click="showCameraFrameModal = true"
-        >
-          <h3 class="subsection-title">Camera frame</h3>
-          <p class="section-desc">
-            Customize the border: wooden, blur, color, custom image, or no
-            border.
-          </p>
-        </button>
-
-        <div class="general-card">
-          <h3 class="subsection-title">Camera detection</h3>
-          <p class="section-desc">
-            Detect and connect the Canon camera. When no Canon is found,
-            the app uses this computer's webcam. Turn OFF to skip Canon
-            and go straight to the webcam.
-          </p>
-          <label class="filters-table-status" style="margin-top: 0.75rem;">
-            <input
-              type="checkbox"
-              :checked="store.cameraDetectionEnabled"
-              aria-label="Toggle camera detection"
-              @change="toggleCameraDetection"
-            />
-            <span>{{ store.cameraDetectionEnabled ? "On (Canon, then webcam)" : "Off (webcam only)" }}</span>
-          </label>
-        </div>
-      </div>
-    </section>
-
-    <!-- Printer -->
-    <section class="section general-container">
-      <h2 class="section-title">Printer</h2>
-      <div class="general-grid">
-        <button
-          type="button"
-          class="general-card general-card--clickable"
-          @click="openPrinterModal"
-        >
-          <h3 class="subsection-title">Printer settings</h3>
-          <p class="section-desc">
-            Primary and secondary printers. Use Configure printer for driver
-            options. Templates pick which slot.
-            <span class="current-setting">
-              Primary:
-              <strong>{{ store.primaryPrinterName || "System default" }}</strong>
-              &nbsp;·&nbsp; Secondary:
-              <strong>{{ store.secondaryPrinterName || "Same as primary" }}</strong>
-              &nbsp;·&nbsp; {{ store.printCopies }}
-              {{ store.printCopies === 1 ? "copy" : "copies" }}
-            </span>
-          </p>
-        </button>
-      </div>
-    </section>
-
-    <!-- Image: Templates -->
-    <section class="section general-container">
-      <h2 class="section-title">Image</h2>
-      <div class="general-grid">
-        <button
-          type="button"
-          class="general-card general-card--clickable"
-          @click="showTemplatesModal = true"
-        >
-          <h3 class="subsection-title">Templates</h3>
-          <p class="section-desc">
-            Manage photo strip templates. Add or edit a template using the
-            same layout editor, then set which are active for the picker.
-          </p>
-        </button>
-      </div>
-    </section>
-
-    <!-- Modals (General + Image) -->
+    <!-- Modals -->
     <AdminFormModal
       v-model:open="showPaymentBgModal"
       title="Payment screen background"
@@ -4043,6 +4097,7 @@ function templatePriceLabel(id: string): string {
               t.photoCount === 1 ? "" : "s"
             }}
           </p>
+          <p class="template-booths">{{ templateBoothLabel(t) }}</p>
 
           <div
             class="template-status-badge"
@@ -4074,27 +4129,82 @@ function templatePriceLabel(id: string): string {
       </div>
       <p v-if="templateImportError" class="form-error">{{ templateImportError }}</p>
 
-      <!-- Add-template modal — lets an admin define a custom rows×cols
-           grid on any paper size, with an optional frame image. -->
+      <!-- Add / edit template: layout canvas beside a grouped settings
+           panel; stacks into one column on narrow or portrait screens. -->
       <div
         v-if="TEMPLATE_UPLOAD_ENABLED && showAddTemplateModal"
         class="modal-overlay"
         @click.self="closeAddTemplateModal"
       >
-        <div class="modal add-template-modal">
-          <h3 class="modal-title add-template-modal__header">
-            {{ addTemplateEditId ? "Edit template" : "Add new template" }}
-          </h3>
+        <div
+          class="modal add-template-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="tpl-edit-title"
+          @keydown.esc="closeAddTemplateModal"
+        >
+          <header class="tpl-head">
+            <div class="tpl-head__titles">
+              <h3 id="tpl-edit-title" class="tpl-head__title">
+                {{ addTemplateEditId ? "Edit template" : "New template" }}
+              </h3>
+              <p class="tpl-head__meta">
+                {{ shotPlan.shots }} shot{{ shotPlan.shots === 1 ? "" : "s" }}
+                · {{ currentTemplatePaperSpec.label }}
+                · {{ templateBoothLabel({ boothModes: newTemplateBoothModes }) }}
+              </p>
+            </div>
+            <button
+              type="button"
+              class="tpl-head__close"
+              aria-label="Close"
+              @click="closeAddTemplateModal"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                <path d="M6 6l12 12M18 6L6 18" stroke-linecap="round" />
+              </svg>
+            </button>
+          </header>
+
           <form
             id="add-template-form"
-            class="add-template-form"
+            class="add-template-form tpl-body"
             @submit.prevent="submitAddTemplate"
           >
-            <div class="add-template-columns">
-              <div class="add-template-col add-template-col--left">
-                <div class="form-row form-row--layout-and-number">
-                  <div class="form-row-field form-row-field--grow">
-                    <label class="form-label">Name</label>
+            <div class="tpl-stage">
+              <TemplateLayoutEditor
+                :key="addTemplateEditId || 'new-template'"
+                ref="layoutEditorRef"
+                v-model="newTemplateCells"
+                :photo-count="shotPlan.shots"
+                :frame-image-url="newTemplateFrameImageUrl || undefined"
+                :paper-size="newTemplatePaperSize"
+                :paper-width-in="newTemplatePaperWidthIn"
+                :paper-height-in="newTemplatePaperHeightIn"
+                :frame-rows="newTemplateFrameRows"
+                :frame-cols="newTemplateFrameCols"
+                :layout-name="newTemplateName"
+                :cell-margin="newTemplateCellMargin"
+                :cell-gap="newTemplateCellGap"
+                :cell-zoom="newTemplateCellZoom"
+                :cell-offset-x="newTemplateOffsetX"
+                :cell-offset-y="newTemplateOffsetY"
+                :fit-mode="newTemplateFitMode"
+                embedded
+                @slot-zoom-state="onSlotZoomState"
+                @update:frame-image-url="(url) => { newTemplateFrameImageUrl = url; }"
+                @update:paper-size="(size) => { applyPaperSizeToForm(size); }"
+                @update:photo-count="(n) => { newTemplateShots = n; }"
+                @update:layout-name="(n) => { if (n) newTemplateName = n; }"
+              />
+            </div>
+
+            <div class="tpl-panel">
+              <section class="tpl-sec" aria-labelledby="tpl-sec-details">
+                <h4 id="tpl-sec-details" class="tpl-sec__title">Details</h4>
+                <div class="tpl-grid tpl-grid--name">
+                  <label class="tpl-field">
+                    <span class="tpl-label">Name</span>
                     <input
                       id="template-name-input"
                       v-model="newTemplateName"
@@ -4103,9 +4213,9 @@ function templatePriceLabel(id: string): string {
                       placeholder="e.g. My Strip 5"
                       required
                     />
-                  </div>
-                  <div class="form-row-field form-row-field--price">
-                    <label class="form-label">Price (₱)</label>
+                  </label>
+                  <label class="tpl-field">
+                    <span class="tpl-label">Price (₱)</span>
                     <input
                       v-model.number="newTemplatePrice"
                       type="number"
@@ -4114,125 +4224,150 @@ function templatePriceLabel(id: string): string {
                       step="0.01"
                       placeholder="0"
                     />
+                  </label>
+                </div>
+                <div class="tpl-field">
+                  <span id="tpl-booth-label" class="tpl-label">Available for</span>
+                  <div class="tpl-chips" role="group" aria-labelledby="tpl-booth-label">
+                    <button
+                      type="button"
+                      class="tpl-chip"
+                      :class="{ 'is-on': !newTemplateBoothModes.length }"
+                      :aria-pressed="!newTemplateBoothModes.length"
+                      @click="toggleTemplateBoothMode(null)"
+                    >
+                      All types
+                    </button>
+                    <button
+                      v-for="m in BOOTH_MODES"
+                      :key="m.id"
+                      type="button"
+                      class="tpl-chip"
+                      :class="{ 'is-on': newTemplateBoothModes.includes(m.id) }"
+                      :aria-pressed="newTemplateBoothModes.includes(m.id)"
+                      :title="m.label"
+                      @click="toggleTemplateBoothMode(m.id)"
+                    >
+                      {{ m.short }}
+                    </button>
                   </div>
+                  <p class="tpl-hint">{{ templateBoothHint }}</p>
                 </div>
+              </section>
 
-                <div class="form-row paper-size-editor">
-                  <label class="form-label">Template size</label>
-                  <div class="paper-size-row">
-                    <label class="paper-size-row__field paper-size-row__field--grow">
-                      <span class="form-sublabel">Default size</span>
-                      <select
-                        class="form-select"
-                        :value="newTemplatePaperFamily"
-                        aria-label="Default template size"
-                        @change="
-                          selectPaperFamily(
-                            ($event.target as HTMLSelectElement)
-                              .value as PaperFamily,
-                          )
-                        "
+              <section class="tpl-sec" aria-labelledby="tpl-sec-paper">
+                <h4 id="tpl-sec-paper" class="tpl-sec__title">
+                  Paper
+                  <span class="tpl-sec__aside">
+                    {{ currentTemplatePaperSpec.width }}×{{ currentTemplatePaperSpec.height }}px
+                  </span>
+                </h4>
+                <div class="tpl-grid tpl-grid--2">
+                  <label class="tpl-field">
+                    <span class="tpl-label">Size</span>
+                    <select
+                      class="form-select"
+                      :value="newTemplatePaperFamily"
+                      aria-label="Default template size"
+                      @change="
+                        selectPaperFamily(
+                          ($event.target as HTMLSelectElement).value as PaperFamily,
+                        )
+                      "
+                    >
+                      <option
+                        v-for="opt in PAPER_FAMILY_OPTIONS"
+                        :key="opt.value"
+                        :value="opt.value"
                       >
-                        <option
-                          v-for="opt in PAPER_FAMILY_OPTIONS"
-                          :key="opt.value"
-                          :value="opt.value"
-                        >
-                          {{
-                            opt.hint ? `${opt.label} — ${opt.hint}` : opt.label
-                          }}
-                        </option>
-                      </select>
-                    </label>
-                    <label class="paper-size-row__field paper-size-row__field--orient">
-                      <span class="form-sublabel">Orientation</span>
-                      <select
-                        class="form-select"
-                        :value="newTemplatePaperOrientation"
-                        :disabled="newTemplatePaperFamily === '2x6'"
-                        aria-label="Template orientation"
-                        @change="
-                          selectPaperOrientation(
-                            ($event.target as HTMLSelectElement)
-                              .value as PaperOrientation,
-                          )
-                        "
-                      >
-                        <option value="portrait">Portrait</option>
-                        <option value="landscape">Landscape</option>
-                      </select>
-                    </label>
-                    <label class="paper-size-row__field paper-size-row__field--inch">
-                      <span class="form-sublabel">Width (in)</span>
-                      <input
-                        v-model.number="newTemplatePaperWidthIn"
-                        type="number"
-                        class="form-input"
-                        min="0.5"
-                        max="24"
-                        step="0.01"
-                        aria-label="Template width in inches"
-                        @change="onCustomSizeInput"
-                      />
-                    </label>
-                    <span class="paper-size-row__x" aria-hidden="true">×</span>
-                    <label class="paper-size-row__field paper-size-row__field--inch">
-                      <span class="form-sublabel">Height (in)</span>
-                      <input
-                        v-model.number="newTemplatePaperHeightIn"
-                        type="number"
-                        class="form-input"
-                        min="0.5"
-                        max="24"
-                        step="0.01"
-                        aria-label="Template height in inches"
-                        @change="onCustomSizeInput"
-                      />
-                    </label>
-                    <label class="paper-size-row__field paper-size-row__field--printer">
-                      <span class="form-sublabel">Print on</span>
-                      <select
-                        v-model="newTemplatePrinterSlot"
-                        class="form-select"
-                        aria-label="Printer for this template"
-                      >
-                        <option value="primary">
-                          Primary —
-                          {{ store.primaryPrinterName || "System default" }}
-                        </option>
-                        <option value="secondary">
-                          Secondary —
-                          {{
-                            store.secondaryPrinterName || "Falls back to primary"
-                          }}
-                        </option>
-                      </select>
-                    </label>
-                  </div>
-                  <p class="form-hint paper-size-row__meta">
-                    {{ currentTemplatePaperSpec.width }}×{{
-                      currentTemplatePaperSpec.height
-                    }}px
-                    · {{ currentTemplatePaperSpec.label }}
-                  </p>
+                        {{ opt.hint ? `${opt.label} — ${opt.hint}` : opt.label }}
+                      </option>
+                    </select>
+                  </label>
+                  <label class="tpl-field">
+                    <span class="tpl-label">Orientation</span>
+                    <select
+                      class="form-select"
+                      :value="newTemplatePaperOrientation"
+                      :disabled="newTemplatePaperFamily === '2x6'"
+                      aria-label="Template orientation"
+                      @change="
+                        selectPaperOrientation(
+                          ($event.target as HTMLSelectElement).value as PaperOrientation,
+                        )
+                      "
+                    >
+                      <option value="portrait">Portrait</option>
+                      <option value="landscape">Landscape</option>
+                    </select>
+                  </label>
                 </div>
+                <div class="tpl-grid tpl-grid--size">
+                  <label class="tpl-field">
+                    <span class="tpl-label">Width (in)</span>
+                    <input
+                      v-model.number="newTemplatePaperWidthIn"
+                      type="number"
+                      class="form-input"
+                      min="0.5"
+                      max="24"
+                      step="0.01"
+                      aria-label="Template width in inches"
+                      @change="onCustomSizeInput"
+                    />
+                  </label>
+                  <span class="tpl-x" aria-hidden="true">×</span>
+                  <label class="tpl-field">
+                    <span class="tpl-label">Height (in)</span>
+                    <input
+                      v-model.number="newTemplatePaperHeightIn"
+                      type="number"
+                      class="form-input"
+                      min="0.5"
+                      max="24"
+                      step="0.01"
+                      aria-label="Template height in inches"
+                      @change="onCustomSizeInput"
+                    />
+                  </label>
+                </div>
+                <label class="tpl-field">
+                  <span class="tpl-label">Print on</span>
+                  <select
+                    v-model="newTemplatePrinterSlot"
+                    class="form-select"
+                    aria-label="Printer for this template"
+                  >
+                    <option value="primary">
+                      Primary — {{ store.primaryPrinterName || "System default" }}
+                    </option>
+                    <option value="secondary">
+                      Secondary —
+                      {{ store.secondaryPrinterName || "Falls back to primary" }}
+                    </option>
+                  </select>
+                </label>
+                <p
+                  v-if="templatePaperNote"
+                  class="tpl-hint"
+                  :class="{ 'tpl-hint--warn': templatePaperNote.warn }"
+                >
+                  {{ templatePaperNote.text }}
+                </p>
+              </section>
 
-                <div class="grid-heading">
-                  <label class="form-label">Grid</label>
-                  <p class="form-hint grid-heading__status">
-                    <strong>
-                      {{ shotPlan.shots }} shot{{
-                        shotPlan.shots === 1 ? "" : "s"
-                      }}
-                      <template v-if="shotPlan.cells > shotPlan.shots">
-                        · {{ shotPlan.cells }} windows
-                      </template>
-                    </strong>
-                  </p>
-                </div>
-                <div class="frame-layout-fields">
-                  <div class="frame-layout-field">
-                    <label class="form-sublabel">Rows</label>
+              <section class="tpl-sec" aria-labelledby="tpl-sec-photos">
+                <h4 id="tpl-sec-photos" class="tpl-sec__title">
+                  Photos
+                  <span class="tpl-sec__aside">
+                    {{ shotPlan.shots }} shot{{ shotPlan.shots === 1 ? "" : "s" }}<template
+                      v-if="shotPlan.cells > shotPlan.shots"
+                    > · {{ shotPlan.cells }} windows</template>
+                  </span>
+                </h4>
+                <div class="tpl-grid tpl-grid--4">
+                  <label class="tpl-field">
+                    <span class="tpl-label">Rows</span>
                     <input
                       v-model.number="newTemplateFrameRows"
                       type="number"
@@ -4240,9 +4375,9 @@ function templatePriceLabel(id: string): string {
                       min="1"
                       :max="GRID_AXIS_MAX"
                     />
-                  </div>
-                  <div class="frame-layout-field">
-                    <label class="form-sublabel">Cols</label>
+                  </label>
+                  <label class="tpl-field">
+                    <span class="tpl-label">Cols</span>
                     <input
                       v-model.number="newTemplateFrameCols"
                       type="number"
@@ -4250,56 +4385,68 @@ function templatePriceLabel(id: string): string {
                       min="1"
                       :max="GRID_AXIS_MAX"
                     />
-                  </div>
-                  <div class="frame-layout-field">
-                    <label class="form-sublabel">Photo fit</label>
-                    <select v-model="newTemplateFitMode" class="form-input">
-                      <option value="contain">Whole photo (no crop)</option>
-                      <option value="cover">Fill window (crops)</option>
-                    </select>
-                  </div>
-                  <div class="frame-layout-field">
-                    <label class="form-sublabel">Shots</label>
-                    <div class="form-input shots-display" aria-readonly="true">
-                      {{ shotPlan.shots }}
-                    </div>
-                  </div>
-                  <div class="frame-layout-field">
-                    <label class="form-sublabel">Margin (px)</label>
+                  </label>
+                  <label class="tpl-field">
+                    <span class="tpl-label">Margin</span>
                     <input
                       v-model.number="newTemplateCellMargin"
                       type="number"
                       class="form-input"
                       min="0"
+                      aria-label="Margin in pixels"
                     />
-                  </div>
-                  <div class="frame-layout-field">
-                    <label class="form-sublabel">Gap (px)</label>
+                  </label>
+                  <label class="tpl-field">
+                    <span class="tpl-label">Gap</span>
                     <input
                       v-model.number="newTemplateCellGap"
                       type="number"
                       class="form-input"
                       min="0"
+                      aria-label="Gap in pixels"
                     />
+                  </label>
+                </div>
+                <div class="tpl-field">
+                  <span id="tpl-fit-label" class="tpl-label">Photo fit</span>
+                  <div class="tpl-seg" role="group" aria-labelledby="tpl-fit-label">
+                    <button
+                      type="button"
+                      :class="{ 'is-on': newTemplateFitMode === 'contain' }"
+                      :aria-pressed="newTemplateFitMode === 'contain'"
+                      @click="newTemplateFitMode = 'contain'"
+                    >
+                      Whole photo
+                    </button>
+                    <button
+                      type="button"
+                      :class="{ 'is-on': newTemplateFitMode === 'cover' }"
+                      :aria-pressed="newTemplateFitMode === 'cover'"
+                      @click="newTemplateFitMode = 'cover'"
+                    >
+                      Fill window
+                    </button>
                   </div>
-                  <div class="frame-layout-field frame-layout-field--wide">
-                    <label class="form-sublabel">{{ templateZoomLabel }}</label>
-                    <input
-                      :value="templateZoomValue"
-                      type="range"
-                      class="form-range"
-                      min="0.5"
-                      max="2"
-                      step="0.01"
-                      :style="{ '--range-pct': `${((templateZoomValue - 0.5) / 1.5) * 100}%` }"
-                      @pointerdown="onTemplateZoomPointerDown"
-                      @pointerup="onTemplateZoomPointerUp"
-                      @pointercancel="onTemplateZoomPointerUp"
-                      @input="onTemplateZoomInput"
-                    />
-                  </div>
-                  <div class="frame-layout-field">
-                    <label class="form-sublabel">{{ templateAcrossLabel }}</label>
+                </div>
+                <label class="tpl-field">
+                  <span class="tpl-label">{{ templateZoomLabel }}</span>
+                  <input
+                    :value="templateZoomValue"
+                    type="range"
+                    class="form-range"
+                    min="0.5"
+                    max="2"
+                    step="0.01"
+                    :style="{ '--range-pct': `${((templateZoomValue - 0.5) / 1.5) * 100}%` }"
+                    @pointerdown="onTemplateZoomPointerDown"
+                    @pointerup="onTemplateZoomPointerUp"
+                    @pointercancel="onTemplateZoomPointerUp"
+                    @input="onTemplateZoomInput"
+                  />
+                </label>
+                <div class="tpl-grid tpl-grid--2">
+                  <label class="tpl-field">
+                    <span class="tpl-label">{{ templateAcrossLabel }}</span>
                     <input
                       :value="templateOffsetXValue"
                       type="range"
@@ -4313,9 +4460,9 @@ function templatePriceLabel(id: string): string {
                       @pointercancel="onTemplateZoomPointerUp"
                       @input="onTemplateOffsetInput('x', $event)"
                     />
-                  </div>
-                  <div class="frame-layout-field">
-                    <label class="form-sublabel">{{ templateDownLabel }}</label>
+                  </label>
+                  <label class="tpl-field">
+                    <span class="tpl-label">{{ templateDownLabel }}</span>
                     <input
                       :value="templateOffsetYValue"
                       type="range"
@@ -4329,58 +4476,123 @@ function templatePriceLabel(id: string): string {
                       @pointercancel="onTemplateZoomPointerUp"
                       @input="onTemplateOffsetInput('y', $event)"
                     />
-                  </div>
+                  </label>
                 </div>
-                <p
-                  class="form-hint cell-preview"
-                  :class="{ 'cell-preview--warn': cellSizeWarning }"
-                >
-                  Cells print ~{{ cellPreview.cellWIn.toFixed(1) }}" ×
-                  {{ cellPreview.cellHIn.toFixed(1) }}"
-                  ({{ cellPreview.totalCells }} photo{{
-                    cellPreview.totalCells === 1 ? "" : "s"
-                  }}).
-                  <template v-if="cellSizeWarning"> ⚠️ {{ cellSizeWarning }}</template>
+                <p class="cell-preview" :class="{ 'cell-preview--warn': cellSizeWarning }">
+                  Each photo prints ~{{ cellPreview.cellWIn.toFixed(1) }}" ×
+                  {{ cellPreview.cellHIn.toFixed(1) }}".
+                  <template v-if="cellSizeWarning"> {{ cellSizeWarning }}</template>
                 </p>
-              </div>
+              </section>
 
-              <div class="add-template-visual">
-              <div class="add-template-col add-template-col--media">
-                <label class="form-label">Frame image (optional)</label>
-                <div
-                  class="upload-card upload-card--frame"
-                  :class="{
-                    'upload-card--filled': newTemplateFrameImageUrl,
-                  }"
-                  @click="triggerFrameInput()"
-                >
-                  <input
-                    ref="frameImageInputRef"
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                    class="upload-card-input"
-                    @change="onFrameImageChange"
-                  />
-                  <template v-if="newTemplateFrameImageUrl">
-                    <img
-                      :src="newTemplateFrameImageUrl"
-                      alt="Frame"
-                      class="upload-card-preview"
-                    />
-                    <button
-                      type="button"
-                      class="upload-card-remove"
-                      aria-label="Remove"
-                      @click.stop="clearFrameImage"
+              <section class="tpl-sec" aria-labelledby="tpl-sec-art">
+                <h4 id="tpl-sec-art" class="tpl-sec__title">Artwork</h4>
+                <div class="tpl-art">
+                  <div class="tpl-art__item">
+                    <span class="tpl-label">Frame</span>
+                    <div
+                      class="upload-card tpl-tile"
+                      :class="{ 'upload-card--filled': newTemplateFrameImageUrl }"
+                      role="button"
+                      tabindex="0"
+                      aria-label="Frame image, PNG with transparent windows"
+                      @click="triggerFrameInput()"
+                      @keydown.enter.prevent="triggerFrameInput()"
                     >
-                      ×
-                    </button>
-                  </template>
-                  <template v-else>
-                    <span class="upload-card-icon">+</span>
-                    <span class="upload-card-text">Add frame image</span>
-                    <span class="upload-card-hint">PNG with transparent windows</span>
-                  </template>
+                      <input
+                        ref="frameImageInputRef"
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                        class="upload-card-input"
+                        @change="onFrameImageChange"
+                      />
+                      <template v-if="newTemplateFrameImageUrl">
+                        <img :src="newTemplateFrameImageUrl" alt="Frame" class="upload-card-preview" />
+                        <button
+                          type="button"
+                          class="upload-card-remove"
+                          aria-label="Remove frame image"
+                          @click.stop="clearFrameImage"
+                        >
+                          ×
+                        </button>
+                      </template>
+                      <template v-else>
+                        <span class="upload-card-icon">+</span>
+                        <span class="upload-card-hint">Transparent PNG</span>
+                      </template>
+                    </div>
+                  </div>
+                  <div class="tpl-art__item">
+                    <span class="tpl-label">Thumbnail</span>
+                    <div
+                      class="upload-card tpl-tile"
+                      :class="{ 'upload-card--filled': newTemplateThumbnailDefaultUrl }"
+                      role="button"
+                      tabindex="0"
+                      aria-label="Thumbnail shown on the template screen"
+                      @click="triggerThumbnailDefaultInput()"
+                      @keydown.enter.prevent="triggerThumbnailDefaultInput()"
+                    >
+                      <input
+                        ref="thumbnailDefaultInputRef"
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                        class="upload-card-input"
+                        @change="onThumbnailDefaultChange"
+                      />
+                      <template v-if="newTemplateThumbnailDefaultUrl">
+                        <img :src="newTemplateThumbnailDefaultUrl" alt="Default" class="upload-card-preview" />
+                        <button
+                          type="button"
+                          class="upload-card-remove"
+                          aria-label="Remove thumbnail"
+                          @click.stop="clearThumbnailDefault"
+                        >
+                          ×
+                        </button>
+                      </template>
+                      <template v-else>
+                        <span class="upload-card-icon">+</span>
+                        <span class="upload-card-hint">Default</span>
+                      </template>
+                    </div>
+                  </div>
+                  <div class="tpl-art__item">
+                    <span class="tpl-label">Selected</span>
+                    <div
+                      class="upload-card tpl-tile"
+                      :class="{ 'upload-card--filled': newTemplateThumbnailActiveUrl }"
+                      role="button"
+                      tabindex="0"
+                      aria-label="Thumbnail shown when the template is selected"
+                      @click="triggerThumbnailActiveInput()"
+                      @keydown.enter.prevent="triggerThumbnailActiveInput()"
+                    >
+                      <input
+                        ref="thumbnailActiveInputRef"
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                        class="upload-card-input"
+                        @change="onThumbnailActiveChange"
+                      />
+                      <template v-if="newTemplateThumbnailActiveUrl">
+                        <img :src="newTemplateThumbnailActiveUrl" alt="Active" class="upload-card-preview" />
+                        <button
+                          type="button"
+                          class="upload-card-remove"
+                          aria-label="Remove selected thumbnail"
+                          @click.stop="clearThumbnailActive"
+                        >
+                          ×
+                        </button>
+                      </template>
+                      <template v-else>
+                        <span class="upload-card-icon">+</span>
+                        <span class="upload-card-hint">Active</span>
+                      </template>
+                    </div>
+                  </div>
                 </div>
 
                 <MediaOverlayList
@@ -4391,168 +4603,58 @@ function templatePriceLabel(id: string): string {
                   @delete="onLayoutOverlayDelete"
                   @delete-all="removeAllLayoutMedia"
                 />
-                <div
-                  class="upload-card upload-card--thumb"
-                  :class="{ 'upload-card--busy': layoutMediaBusy }"
-                  role="button"
-                  tabindex="0"
-                  aria-label="Add PNG, JPEG, MP4, or MOV overlays"
+                <button
+                  type="button"
+                  class="tpl-add-overlay"
+                  :disabled="layoutMediaBusy"
                   @click="triggerLayoutMediaUpload"
-                  @keydown.enter.prevent="triggerLayoutMediaUpload"
                 >
-                  <input
-                    ref="layoutMediaInputRef"
-                    type="file"
-                    multiple
-                    accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm,.png,.jpg,.jpeg,.webp,.gif,.mp4,.mov,.m4v,.webm"
-                    class="upload-card-input"
-                    aria-hidden="true"
-                    tabindex="-1"
-                    @change="onLayoutMediaChange"
-                    @click.stop
-                  />
-                  <span class="upload-card-text">
-                    {{ layoutMediaBusy ? "Saving…" : "PNG / JPEG / MP4 / MOV" }}
-                  </span>
-                </div>
-                <p v-if="layoutMediaError" class="booth-warning">{{ layoutMediaError }}</p>
-
-                <label class="form-label">Thumbnail (selection preview)</label>
-                <div class="upload-cards-row">
-                  <div
-                    class="upload-card upload-card--thumb"
-                    :class="{
-                      'upload-card--filled': newTemplateThumbnailDefaultUrl,
-                    }"
-                    @click="triggerThumbnailDefaultInput()"
-                  >
-                    <input
-                      ref="thumbnailDefaultInputRef"
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                      class="upload-card-input"
-                      @change="onThumbnailDefaultChange"
-                    />
-                    <template v-if="newTemplateThumbnailDefaultUrl">
-                      <img
-                        :src="newTemplateThumbnailDefaultUrl"
-                        alt="Default"
-                        class="upload-card-preview"
-                      />
-                      <button
-                        type="button"
-                        class="upload-card-remove"
-                        aria-label="Remove"
-                        @click.stop="clearThumbnailDefault"
-                      >
-                        ×
-                      </button>
-                    </template>
-                    <template v-else>
-                      <span class="upload-card-icon">+</span>
-                      <span class="upload-card-text">Default</span>
-                    </template>
-                  </div>
-                  <div
-                    class="upload-card upload-card--thumb"
-                    :class="{
-                      'upload-card--filled': newTemplateThumbnailActiveUrl,
-                    }"
-                    @click="triggerThumbnailActiveInput()"
-                  >
-                    <input
-                      ref="thumbnailActiveInputRef"
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp,image/svg+xml"
-                      class="upload-card-input"
-                      @change="onThumbnailActiveChange"
-                    />
-                    <template v-if="newTemplateThumbnailActiveUrl">
-                      <img
-                        :src="newTemplateThumbnailActiveUrl"
-                        alt="Active"
-                        class="upload-card-preview"
-                      />
-                      <button
-                        type="button"
-                        class="upload-card-remove"
-                        aria-label="Remove"
-                        @click.stop="clearThumbnailActive"
-                      >
-                        ×
-                      </button>
-                    </template>
-                    <template v-else>
-                      <span class="upload-card-icon">+</span>
-                      <span class="upload-card-text">Active</span>
-                    </template>
-                  </div>
-                </div>
-              </div>
-
-              <div class="add-template-col add-template-col--preview">
-                <TemplateLayoutEditor
-                  :key="addTemplateEditId || 'new-template'"
-                  ref="layoutEditorRef"
-                  v-model="newTemplateCells"
-                  :photo-count="shotPlan.shots"
-                  :frame-image-url="newTemplateFrameImageUrl || undefined"
-                  :paper-size="newTemplatePaperSize"
-                  :paper-width-in="newTemplatePaperWidthIn"
-                  :paper-height-in="newTemplatePaperHeightIn"
-                  :frame-rows="newTemplateFrameRows"
-                  :frame-cols="newTemplateFrameCols"
-                  :layout-name="newTemplateName"
-                  :cell-margin="newTemplateCellMargin"
-                  :cell-gap="newTemplateCellGap"
-                  :cell-zoom="newTemplateCellZoom"
-                  :cell-offset-x="newTemplateOffsetX"
-                  :cell-offset-y="newTemplateOffsetY"
-                  :fit-mode="newTemplateFitMode"
-                  embedded
-                  @slot-zoom-state="onSlotZoomState"
-                  @update:frame-image-url="(url) => { newTemplateFrameImageUrl = url; }"
-                  @update:paper-size="(size) => { applyPaperSizeToForm(size); }"
-                  @update:photo-count="(n) => { newTemplateShots = n; }"
-                  @update:layout-name="(n) => { if (n) newTemplateName = n; }"
+                  {{ layoutMediaBusy ? "Saving…" : "+ Add overlay" }}
+                  <span class="tpl-add-overlay__hint">PNG, JPEG, MP4, MOV</span>
+                </button>
+                <input
+                  ref="layoutMediaInputRef"
+                  type="file"
+                  multiple
+                  accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm,.png,.jpg,.jpeg,.webp,.gif,.mp4,.mov,.m4v,.webm"
+                  class="upload-card-input"
+                  aria-hidden="true"
+                  tabindex="-1"
+                  @change="onLayoutMediaChange"
                 />
-              </div>
-              </div>
+                <p v-if="layoutMediaError" class="booth-warning">{{ layoutMediaError }}</p>
+              </section>
             </div>
           </form>
-          <!-- Outside the scrollable <form> so it stays pinned as a
-               footer regardless of scroll position — see
-               .add-template-modal's flex-column layout below. The
-               submit button targets the form by id since it's no
-               longer a DOM descendant of it. -->
-          <div class="modal-actions add-template-modal__footer">
-            <button
-              v-if="addTemplateEditing"
-              type="button"
-              class="btn btn-secondary"
-              @click="toggleAddTemplateActive"
-            >
-              {{ addTemplateEditingIsActive ? "Set inactive" : "Set active" }}
-            </button>
-            <button
-              v-if="addTemplateEditing && !store.isBuiltinTemplate(addTemplateEditing.id)"
-              type="button"
-              class="btn btn-danger"
-              @click="deleteAddTemplate"
-            >
-              Delete
-            </button>
-            <button
-              type="button"
-              class="btn btn-secondary"
-              @click="closeAddTemplateModal"
-            >
-              Cancel
-            </button>
-            <button type="submit" form="add-template-form" class="btn btn-primary">
-              {{ addTemplateEditId ? "Save template" : "Add template" }}
-            </button>
-          </div>
+
+          <footer class="tpl-foot">
+            <div class="tpl-foot__side">
+              <button
+                v-if="addTemplateEditing"
+                type="button"
+                class="btn btn-secondary"
+                @click="toggleAddTemplateActive"
+              >
+                {{ addTemplateEditingIsActive ? "Set inactive" : "Set active" }}
+              </button>
+              <button
+                v-if="addTemplateEditing && !store.isBuiltinTemplate(addTemplateEditing.id)"
+                type="button"
+                class="btn btn-danger"
+                @click="deleteAddTemplate"
+              >
+                Delete
+              </button>
+            </div>
+            <div class="tpl-foot__main">
+              <button type="button" class="btn btn-secondary" @click="closeAddTemplateModal">
+                Cancel
+              </button>
+              <button type="submit" form="add-template-form" class="btn btn-primary">
+                {{ addTemplateEditId ? "Save template" : "Add template" }}
+              </button>
+            </div>
+          </footer>
         </div>
       </div>
     </AdminFormModal>
@@ -5478,6 +5580,288 @@ function templatePriceLabel(id: string): string {
   margin-top: 12px;
 }
 
+html[data-orientation="portrait"] .general-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+/* ── Settings list ─────────────────────────────────────────────── */
+.settings-content {
+  padding: 1rem 1.25rem 1.5rem;
+  gap: 1rem;
+}
+
+.set-row__title .bridge-pill {
+  margin: 0;
+}
+
+.set-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem 1.25rem;
+  align-items: start;
+}
+
+html[data-orientation="portrait"] .set-groups {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.set-group__title {
+  margin: 0 0 0.4rem 0.2rem;
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-brown);
+}
+
+.set-list {
+  border: 1px solid var(--color-brown-light);
+  border-radius: 12px;
+  background: var(--color-cream);
+  overflow: hidden;
+}
+
+.set-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  min-height: 3.25rem;
+  padding: 0.55rem 0.9rem;
+  border: 0;
+  border-top: 1px solid rgba(139, 109, 80, 0.22);
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: background 0.15s ease;
+}
+
+.set-list > :first-child,
+.set-list > :first-child > summary {
+  border-top: 0;
+}
+
+.set-row:hover {
+  background: rgba(92, 64, 51, 0.05);
+}
+
+.set-row:focus-visible {
+  outline: 2px solid var(--color-brown);
+  outline-offset: -2px;
+}
+
+.set-row__text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.set-row__title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--color-brown-dark);
+}
+
+.set-row__value {
+  font-family: var(--font-body);
+  font-size: 0.82rem;
+  color: var(--color-brown);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.set-row__chev {
+  flex-shrink: 0;
+  font-size: 1.35rem;
+  line-height: 1;
+  color: var(--color-brown-light);
+  transition: transform 0.15s ease;
+}
+
+.set-row__chev--down {
+  transform: rotate(90deg);
+}
+
+.set-details[open] .set-row__chev--down {
+  transform: rotate(-90deg);
+}
+
+.set-details > summary {
+  list-style: none;
+}
+
+.set-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.set-details {
+  border-top: 1px solid rgba(139, 109, 80, 0.22);
+}
+
+.set-details > .set-row {
+  border-top: 0;
+}
+
+.set-details__body {
+  padding: 0.25rem 0.9rem 0.9rem;
+}
+
+.set-hint {
+  margin: 0 0 0.6rem;
+  font-family: var(--font-body);
+  font-size: 0.82rem;
+  color: var(--color-brown);
+}
+
+.set-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex-shrink: 0;
+  width: 2.6rem;
+  height: 1.5rem;
+  margin: 0;
+  border-radius: 999px;
+  background: #cbbfb0;
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+
+.set-switch::after {
+  content: "";
+  position: absolute;
+  top: 0.18rem;
+  left: 0.18rem;
+  width: 1.14rem;
+  height: 1.14rem;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: transform 0.2s ease;
+}
+
+.set-switch:checked {
+  background: var(--color-brown-dark);
+}
+
+.set-switch:checked::after {
+  transform: translateX(1.1rem);
+}
+
+.set-switch:focus-visible {
+  outline: 2px solid var(--color-brown);
+  outline-offset: 2px;
+}
+
+.set-row--static {
+  cursor: default;
+}
+
+.set-row--static:hover {
+  background: transparent;
+}
+
+.set-stepper {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  border: 2px solid var(--color-brown-light);
+  border-radius: 10px;
+  background: var(--color-cream);
+  overflow: hidden;
+}
+
+.set-stepper button {
+  width: 2.4rem;
+  height: 2.2rem;
+  border: none;
+  background: transparent;
+  font-size: 1.2rem;
+  font-weight: 700;
+  color: var(--color-brown-dark);
+  cursor: pointer;
+}
+
+.set-stepper button:hover:not(:disabled) {
+  background: var(--color-cream-dark);
+}
+
+.set-stepper button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.set-stepper output {
+  min-width: 1.8rem;
+  text-align: center;
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--color-brown-dark);
+}
+
+.set-row--form {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.5rem;
+  cursor: default;
+  padding-bottom: 0.75rem;
+}
+
+.set-row--form:hover {
+  background: transparent;
+}
+
+.set-form {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+  gap: 0.6rem;
+}
+
+.set-form .booth-field {
+  margin-top: 0;
+  font-family: var(--font-display);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.set-form .booth-field input:not([type="range"]) {
+  font-family: var(--font-body);
+  font-weight: 400;
+  background: #fff;
+}
+
+.set-form__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.set-form__foot .booth-warning,
+.set-form__foot .booth-saved {
+  margin: 0;
+  font-size: 0.8rem;
+}
+
+.set-form__foot .booth-save-btn {
+  margin-top: 0;
+  padding: 0.45rem 1.1rem;
+  flex-shrink: 0;
+}
+
 .filter-overlay-cell {
   display: flex;
   align-items: center;
@@ -5844,14 +6228,19 @@ function templatePriceLabel(id: string): string {
  * moves from the shared `.modal` rule (padding: 1.5rem) onto the
  * header/form/footer individually so each can control its own edges. */
 .add-template-modal {
-  width: 98vw;
-  max-width: 98vw;
-  height: 96vh;
-  max-height: 96vh;
+  width: min(1480px, 100%);
+  max-width: none;
+  height: 100%;
+  max-height: 960px;
   padding: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  container: tpledit / size;
+}
+
+html[data-orientation="portrait"] .add-template-modal {
+  max-height: none;
 }
 
 .modal-title {
@@ -5862,34 +6251,419 @@ function templatePriceLabel(id: string): string {
   margin: 0 0 1.5rem 0;
 }
 
-.add-template-modal__header {
+.tpl-head {
   flex-shrink: 0;
-  margin: 0;
-  padding: 0.85rem 1.25rem 0.7rem;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.7rem 0.9rem 0.65rem 1.25rem;
   border-bottom: 2px solid var(--color-brown-light);
-  background: var(--color-cream);
-  font-size: 1.35rem;
 }
 
-.add-template-form {
-  display: flex;
-  flex-direction: column;
-  gap: 0.65rem;
-  width: 100%;
+.tpl-head__titles {
+  flex: 1;
+  min-width: 0;
+}
+
+.tpl-head__title {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.3rem;
+  font-weight: 700;
+  line-height: 1.15;
+  color: var(--color-brown-dark);
+}
+
+.tpl-head__meta {
+  margin: 0.1rem 0 0;
+  font-size: 0.82rem;
+  color: var(--color-brown-light);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tpl-head__close {
+  flex: 0 0 auto;
+  width: 38px;
+  height: 38px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--color-brown);
+  cursor: pointer;
+}
+
+.tpl-head__close:hover {
+  background: var(--color-cream-dark);
+  color: var(--color-brown-dark);
+}
+
+.tpl-head__close svg {
+  width: 22px;
+  height: 22px;
+}
+
+/* Canvas left, settings right; each pane scrolls on its own. */
+.add-template-form.tpl-body {
   flex: 1 1 auto;
   min-height: 0;
-  overflow-y: auto;
-  padding: 0.85rem 1.25rem;
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(320px, 34%, 420px);
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+  padding: 0;
 }
 
-.add-template-modal__footer {
-  flex-shrink: 0;
+.tpl-stage {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0.85rem 1rem;
+}
+
+/* The sheet fills whatever the toolbar and slot controls leave over,
+ * keeping the paper aspect (width and height are never both forced). */
+.tpl-stage :deep(.layout-editor:not(.layout-editor--fs)) {
+  height: 100%;
+}
+
+.tpl-stage :deep(.layout-editor:not(.layout-editor--fs) .stage-wrap) {
+  flex: 1 1 auto;
+  min-height: 0;
+  align-items: center;
+  container-type: size;
+}
+
+.tpl-stage :deep(.layout-editor:not(.layout-editor--fs) .stage) {
+  height: auto;
+  width: min(100cqw, 100cqh * var(--paper-aspect, 0.667));
+}
+
+.tpl-panel {
+  min-height: 0;
+  overflow-y: auto;
+  padding: 0.6rem 1.1rem 1.1rem;
+  border-left: 2px solid var(--color-brown-light);
+  background: rgba(255, 255, 255, 0.28);
+  display: flex;
+  flex-direction: column;
+}
+
+.tpl-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 0.75rem 0;
+}
+
+.tpl-sec + .tpl-sec {
+  border-top: 1px solid rgba(139, 115, 85, 0.3);
+}
+
+.tpl-sec__title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
   margin: 0;
-  padding: 0.7rem 1.25rem;
-  border-top: 2px solid var(--color-brown-light);
-  background: var(--color-cream);
+  font-family: var(--font-display);
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--color-brown);
+}
+
+.tpl-sec__aside {
+  font-family: var(--font-body);
+  font-size: 0.78rem;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--color-brown-light);
+}
+
+.tpl-grid {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.tpl-grid--name {
+  grid-template-columns: minmax(0, 1fr) 6.5rem;
+}
+
+.tpl-grid--2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.tpl-grid--4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.tpl-grid--size {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: end;
+}
+
+.tpl-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  min-width: 0;
+}
+
+.tpl-label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--color-brown);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tpl-hint {
+  margin: 0.1rem 0 0;
+  font-size: 0.78rem;
+  color: var(--color-brown-light);
+}
+
+.tpl-hint--warn {
+  padding: 0.3rem 0.55rem;
+  border-radius: 8px;
+  background: #fbe8d3;
+  color: #8a4a1f;
+}
+
+.tpl-x {
+  padding-bottom: 0.5rem;
+  font-weight: 700;
+  color: var(--color-brown-light);
+}
+
+.tpl-chips {
+  display: flex;
   flex-wrap: wrap;
-  gap: 0.65rem;
+  gap: 0.35rem;
+}
+
+.tpl-chip {
+  padding: 0.38rem 0.75rem;
+  border: 2px solid var(--color-brown-light);
+  border-radius: 999px;
+  background: var(--color-cream);
+  font-family: var(--font-body);
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--color-brown);
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.tpl-chip:hover {
+  border-color: var(--color-brown);
+}
+
+.tpl-chip.is-on {
+  background: var(--color-brown-dark);
+  border-color: var(--color-brown-dark);
+  color: var(--color-cream);
+}
+
+.tpl-seg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 3px;
+  border: 2px solid var(--color-brown-light);
+  border-radius: 10px;
+  background: var(--color-cream-dark);
+}
+
+.tpl-seg button {
+  padding: 0.38rem 0.5rem;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  font-family: var(--font-body);
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--color-brown);
+  cursor: pointer;
+}
+
+.tpl-seg button.is-on {
+  background: var(--color-cream);
+  color: var(--color-brown-dark);
+  box-shadow: 0 1px 3px rgba(61, 43, 31, 0.25);
+}
+
+.tpl-art {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.tpl-art__item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+  min-width: 0;
+}
+
+.add-template-form .tpl-tile {
+  height: 92px;
+  min-height: 0;
+  padding: 0.35rem;
+}
+
+.add-template-form .tpl-tile .upload-card-preview {
+  min-height: 0;
+  max-height: 100%;
+}
+
+.tpl-tile .upload-card-icon {
+  font-size: 1.4rem;
+  line-height: 1;
+}
+
+.tpl-add-overlay {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+  border: 2px dashed var(--color-brown-light);
+  border-radius: 10px;
+  background: transparent;
+  font-family: var(--font-body);
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--color-brown);
+  cursor: pointer;
+}
+
+.tpl-add-overlay:hover:not(:disabled) {
+  border-color: var(--color-brown);
+  color: var(--color-brown-dark);
+}
+
+.tpl-add-overlay:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.tpl-add-overlay__hint {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--color-brown-light);
+}
+
+.tpl-foot {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.65rem 1.25rem;
+  border-top: 2px solid var(--color-brown-light);
+}
+
+.tpl-foot__side,
+.tpl-foot__main {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.tpl-foot__main {
+  margin-left: auto;
+}
+
+.template-booths {
+  margin: 0.15rem 0 0;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--color-brown);
+  text-align: center;
+}
+
+/* Narrow or portrait: one scrolling column, canvas on top. */
+@container tpledit (max-width: 860px) or (orientation: portrait) {
+  .add-template-form.tpl-body {
+    display: flex;
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .tpl-stage {
+    flex: 0 0 auto;
+    height: clamp(340px, 58svh, 960px);
+    padding: 0.7rem 0.75rem 0.5rem;
+  }
+
+  .tpl-stage :deep(.layout-editor:not(.layout-editor--fs) .editor-toolbar) {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    padding-bottom: 2px;
+  }
+
+  .tpl-stage :deep(.layout-editor:not(.layout-editor--fs) .tool-btn) {
+    flex: 0 0 auto;
+    min-width: 2.9rem;
+    padding: 0.3rem 0.35rem 0.25rem;
+  }
+
+  .tpl-panel {
+    flex: 0 0 auto;
+    overflow: visible;
+    border-left: none;
+    border-top: 2px solid var(--color-brown-light);
+    padding: 0.25rem 1rem 1rem;
+  }
+
+  .tpl-head {
+    padding-left: 1rem;
+  }
+
+  .tpl-foot {
+    padding: 0.6rem 1rem;
+  }
+}
+
+@container tpledit (orientation: portrait) and (min-width: 700px) {
+  .tpl-panel {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 1.5rem;
+    align-items: start;
+  }
+
+  .tpl-sec + .tpl-sec {
+    border-top: none;
+  }
+
+  .tpl-sec:nth-child(n + 3) {
+    border-top: 1px solid rgba(139, 115, 85, 0.3);
+  }
+}
+
+@container tpledit (max-width: 520px) {
+  .tpl-grid--4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .tpl-foot .btn {
+    padding-inline: 0.85rem;
+  }
 }
 
 .form-row {
@@ -6091,48 +6865,6 @@ function templatePriceLabel(id: string): string {
   margin: 0.5rem 0 0.25rem 0;
 }
 
-/* Landscape two-column layout — see the template above: left column
- * is compact/text-driven (name, paper size, grid numbers), right
- * column is visual (frame upload + live preview canvas), so the form
- * grows WIDE rather than TALL and fits on screen without clipping. */
-.add-template-columns {
-  display: flex;
-  flex-direction: column;
-  gap: 0.85rem;
-}
-
-.add-template-visual {
-  display: grid;
-  grid-template-columns: minmax(280px, 0.9fr) minmax(420px, 1.4fr);
-  gap: 1.25rem;
-  align-items: stretch;
-  min-height: 52vh;
-}
-
-.add-template-col {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-}
-
-.add-template-col--media .upload-card--frame {
-  min-height: 180px;
-  flex: 1 1 auto;
-}
-
-.add-template-col--media .upload-card-preview {
-  max-height: 220px;
-}
-
-.add-template-col--preview {
-  min-height: 0;
-}
-
-.add-template-col--preview .layout-editor {
-  min-height: 52vh;
-}
-
 .preview-heading {
   display: flex;
   align-items: center;
@@ -6196,13 +6928,6 @@ function templatePriceLabel(id: string): string {
 
 .add-template-form .upload-cards-row {
   gap: 0.5rem;
-}
-
-@media (max-width: 900px) {
-  .add-template-visual {
-    grid-template-columns: 1fr;
-    min-height: 0;
-  }
 }
 
 .preview-photo-btn {

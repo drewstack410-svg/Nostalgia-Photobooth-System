@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, computed, watch } from "vue";
+import { ref, onMounted, onUnmounted, computed, watch, nextTick } from "vue";
 import { useRouter } from "vue-router";
 import { usePhotoboothStore } from "@/stores/photobooth";
 import type { MediaUploadStatus } from "@/stores/photobooth";
@@ -7,6 +7,8 @@ import { useDashboardStore } from "@/stores/dashboard";
 import {
   BOOTH_MODES,
   boothModeLabel,
+  boothModeShort,
+  isBoothMode,
   useGalleryEventsStore,
   type BoothMode,
 } from "@/stores/galleryEvents";
@@ -45,6 +47,8 @@ interface GalleryPhoto {
   // a real reprint. "saved"-view raw files won't have these.
   sessionId?: string;
   templateId?: string;
+  /** Photobooth product this sitting was shot as. */
+  boothMode?: BoothMode;
   sessionIndex?: number;
   /** True for the finished templated print (frame applied), shown
    *  alongside the individual captures. */
@@ -69,6 +73,8 @@ interface GallerySessionCard {
   photos: GalleryPhoto[];
   thumb: GalleryPhoto;
   count: number;
+  /** Enclose, newspaper, receipt, or polaroid — when known. */
+  boothMode?: BoothMode;
 }
 
 const router = useRouter();
@@ -261,6 +267,7 @@ const allPhotos = computed(() => {
         isLocal: true,
         sessionId: p.sessionId,
         templateId: p.templateId,
+        boothMode: isBoothMode(p.boothMode) ? p.boothMode : undefined,
         sessionIndex: p.sessionIndex,
         isComposite: p.isComposite,
         isOriginal: p.isOriginal,
@@ -378,6 +385,18 @@ function pickSessionThumb(photos: GalleryPhoto[]): GalleryPhoto {
   );
 }
 
+/**
+ * Type for a sitting: the stamp written at save time, otherwise the
+ * event this card is filed under.
+ */
+function boothModeForSession(photos: GalleryPhoto[]): BoothMode | undefined {
+  for (const photo of photos) {
+    if (isBoothMode(photo.boothMode)) return photo.boothMode;
+  }
+  const eventMode = eventsStore.selectedEvent?.mode;
+  return isBoothMode(eventMode) ? eventMode : undefined;
+}
+
 /** Browse grid: one card per session (not every individual file). */
 const gridSessions = computed((): GallerySessionCard[] => {
   const map = new Map<string, GalleryPhoto[]>();
@@ -398,6 +417,7 @@ const gridSessions = computed((): GallerySessionCard[] => {
       photos: ordered,
       thumb,
       count: ordered.length,
+      boothMode: boothModeForSession(ordered),
     });
   }
   return cards.sort(
@@ -611,6 +631,51 @@ function eventCountLabel(eventId: string): number {
   return eventCountById.value[eventId] ?? 0;
 }
 
+/** Sittings per event — one sitting saves several files. */
+const eventSessionCountById = computed(() => {
+  const map: Record<string, number> = {};
+  for (const [id, photos] of photosByEventId.value) {
+    map[id] = new Set(photos.map(photoSessionKey)).size;
+  }
+  return map;
+});
+
+function eventMetaLine(event: { id: string; date?: string }): string {
+  const n = eventSessionCountById.value[event.id] ?? 0;
+  const sessions = `${n} session${n === 1 ? "" : "s"}`;
+  return event.date ? `${formatDateKey(event.date)} · ${sessions}` : sessions;
+}
+
+const eventSearch = ref("");
+const eventsListEl = ref<HTMLElement | null>(null);
+
+/** In the horizontal strip the selected event can sit off-screen. */
+watch(
+  () => eventsStore.selectedEventId,
+  () =>
+    void nextTick(() =>
+      eventsListEl.value
+        ?.querySelector(".gallery-event-item--active")
+        ?.scrollIntoView({ block: "nearest", inline: "nearest" }),
+    ),
+  { immediate: true },
+);
+
+/** Live event first, then newest; search matches name or description. */
+const visibleEvents = computed(() => {
+  const q = eventSearch.value.trim().toLowerCase();
+  const list = eventsStore.eventsForSelectedMode.filter(
+    (e) =>
+      !q ||
+      e.name.toLowerCase().includes(q) ||
+      e.description.toLowerCase().includes(q),
+  );
+  const liveId = eventsStore.activeEventId;
+  return liveId
+    ? [...list.filter((e) => e.id === liveId), ...list.filter((e) => e.id !== liveId)]
+    : list;
+});
+
 function launchSelectedEvent() {
   const event = eventsStore.selectedEvent;
   if (!event) return;
@@ -736,14 +801,18 @@ function sessionFolderOf(filePath?: string): string {
   return filePath.replace(/\\/g, "/").replace(/\/[^/]+$/, "").toLowerCase();
 }
 
-/** Absolute/normalized folder path → { sessionId, templateId } from session.json. */
-const sessionMetaByFolder = ref<
-  Record<string, { sessionId?: string; templateId?: string }>
->({});
+interface SessionDiskMeta {
+  sessionId?: string;
+  templateId?: string;
+  boothMode?: BoothMode;
+}
+
+/** Absolute/normalized folder path → metadata from session.json. */
+const sessionMetaByFolder = ref<Record<string, SessionDiskMeta>>({});
 
 async function readSessionMeta(
   folderAbsPath: string,
-): Promise<{ sessionId?: string; templateId?: string } | null> {
+): Promise<SessionDiskMeta | null> {
   const parent = folderAbsPath.replace(/\\/g, "/").replace(/\/$/, "");
   const folderKey = parent.toLowerCase();
   if (!folderKey || !window.electronAPI?.readSessionFile) return null;
@@ -760,10 +829,12 @@ async function readSessionMeta(
     const parsed = JSON.parse(new TextDecoder().decode(bytes)) as {
       sessionId?: string;
       templateId?: string | null;
+      boothMode?: string | null;
     };
-    const meta = {
+    const meta: SessionDiskMeta = {
       sessionId: parsed.sessionId || undefined,
       templateId: parsed.templateId || undefined,
+      boothMode: isBoothMode(parsed.boothMode) ? parsed.boothMode : undefined,
     };
     sessionMetaByFolder.value = {
       ...sessionMetaByFolder.value,
@@ -1006,6 +1077,9 @@ async function hydrateSessionFromDisk() {
         isOriginal: looksLikeOriginalFile(name),
         sessionId: sib?.sessionId || diskMeta?.sessionId,
         templateId: sib?.templateId || diskMeta?.templateId,
+        boothMode: isBoothMode(sib?.boothMode)
+          ? sib.boothMode
+          : diskMeta?.boothMode,
         sessionIndex: sessionIndexFromName(name),
         shareUrl: sib?.shareableUrl || "",
       });
@@ -1023,10 +1097,7 @@ async function hydrateSessionFromDisk() {
     // session.json in the background — one write, not one per folder.
     void (async () => {
       const metaStarted = performance.now();
-      const metaByFolder = new Map<
-        string,
-        { sessionId?: string; templateId?: string }
-      >();
+      const metaByFolder = new Map<string, SessionDiskMeta>();
       for (const folder of foldersNeedingMeta) {
         if (gen !== hydrateGeneration) return;
         const sample = extras.find((p) => sessionFolderOf(p.path) === folder);
@@ -1049,7 +1120,8 @@ async function hydrateSessionFromDisk() {
         if (!meta) return p;
         if (
           (p.sessionId || !meta.sessionId) &&
-          (p.templateId || !meta.templateId)
+          (p.templateId || !meta.templateId) &&
+          (p.boothMode || !meta.boothMode)
         ) {
           return p;
         }
@@ -1057,6 +1129,7 @@ async function hydrateSessionFromDisk() {
           ...p,
           sessionId: p.sessionId || meta.sessionId,
           templateId: p.templateId || meta.templateId,
+          boothMode: p.boothMode || meta.boothMode,
         };
       });
     })();
@@ -2054,7 +2127,10 @@ onUnmounted(() => {
     <template v-else>
     <aside class="gallery-events" aria-label="Gallery events">
       <div class="gallery-events__head">
-        <h2 class="gallery-events__title">Events</h2>
+        <h2 class="gallery-events__title">
+          Events
+          <span class="gallery-events__total">{{ eventsStore.eventsForSelectedMode.length }}</span>
+        </h2>
         <button
           type="button"
           class="gallery-icon-btn gallery-icon-btn--accent"
@@ -2067,37 +2143,48 @@ onUnmounted(() => {
           </svg>
         </button>
       </div>
-      <button
-        v-for="event in eventsStore.eventsForSelectedMode"
-        :key="event.id"
-        type="button"
-        class="gallery-event-item"
-        :class="{
-          'gallery-event-item--active': eventsStore.selectedEventId === event.id,
-          'gallery-event-item--launched': eventsStore.activeEventId === event.id,
-        }"
-        @click="
-          eventsStore.selectEvent(event.id);
-          closeSession();
-          cancelSelectionMode();
-        "
-      >
-        <span class="gallery-event-item__text">
-          <span class="gallery-event-item__name">
-            {{ event.name }}
-            <span
-              v-if="eventsStore.activeEventId === event.id"
-              class="gallery-event-item__live"
-            >Live</span>
+      <input
+        v-if="eventsStore.eventsForSelectedMode.length > 5"
+        v-model="eventSearch"
+        type="search"
+        class="gallery-events__search"
+        placeholder="Search events"
+        aria-label="Search events"
+      />
+      <div ref="eventsListEl" class="gallery-events__list">
+        <button
+          v-for="event in visibleEvents"
+          :key="event.id"
+          type="button"
+          class="gallery-event-item"
+          :class="{
+            'gallery-event-item--active': eventsStore.selectedEventId === event.id,
+            'gallery-event-item--launched': eventsStore.activeEventId === event.id,
+          }"
+          :title="event.description || event.name"
+          @click="
+            eventsStore.selectEvent(event.id);
+            closeSession();
+            cancelSelectionMode();
+          "
+        >
+          <span class="gallery-event-item__text">
+            <span class="gallery-event-item__name">
+              <span
+                v-if="eventsStore.activeEventId === event.id"
+                class="gallery-event-item__live"
+              >Live</span>
+              {{ event.name }}
+            </span>
+            <span class="gallery-event-item__date">{{ eventMetaLine(event) }}</span>
           </span>
-          <span v-if="event.date" class="gallery-event-item__date">
-            {{ formatDateKey(event.date) }}
-          </span>
-        </span>
-        <span class="gallery-event-item__count">{{ eventCountLabel(event.id) }}</span>
-      </button>
+        </button>
+      </div>
       <p v-if="!eventsStore.eventsForSelectedMode.length" class="gallery-events__empty">
-        No events for this mode yet — create one to Launch a shoot night.
+        No events for this mode yet — tap + to create one.
+      </p>
+      <p v-else-if="!visibleEvents.length" class="gallery-events__empty">
+        No events match “{{ eventSearch }}”.
       </p>
     </aside>
 
@@ -2126,12 +2213,22 @@ onUnmounted(() => {
           <p v-if="isAddingExisting" class="gallery-current__desc">
             Choose existing Session or Saved photos to attach.
           </p>
-          <p
-            v-else-if="eventsStore.selectedEvent?.description"
-            class="gallery-current__desc"
-          >
-            {{ eventsStore.selectedEvent.description }}
-          </p>
+          <template v-else-if="eventsStore.selectedEvent">
+            <p class="gallery-current__meta">
+              <span
+                v-if="eventsStore.activeEventId === eventsStore.selectedEvent.id"
+                class="gallery-event-item__live"
+              >Live</span>
+              {{ eventMetaLine(eventsStore.selectedEvent) }}
+              · {{ eventCountLabel(eventsStore.selectedEvent.id) }} files
+            </p>
+            <p
+              v-if="eventsStore.selectedEvent.description"
+              class="gallery-current__desc"
+            >
+              {{ eventsStore.selectedEvent.description }}
+            </p>
+          </template>
         </div>
         <div class="view-toggle" v-if="isElectron && isAddingExisting">
           <button
@@ -2477,6 +2574,11 @@ onUnmounted(() => {
           decoding="async"
         />
         <div v-else class="photo-thumb photo-thumb--placeholder" aria-hidden="true" />
+        <span
+          v-if="session.boothMode"
+          class="session-type-badge"
+          :class="`session-type-badge--${session.boothMode}`"
+        >{{ boothModeShort(session.boothMode) }}</span>
         <span class="photo-badge">{{ session.count }} photo{{ session.count === 1 ? "" : "s" }}</span>
         <div class="photo-overlay photo-overlay--always">
           <span class="photo-date">{{ session.label }}</span>
@@ -2539,6 +2641,11 @@ onUnmounted(() => {
         <button type="button" class="close-btn" @click="closeSession">✕</button>
         <h2 class="session-modal-title">{{ selectedSession.label }}</h2>
         <p class="session-modal-meta">
+          <span
+            v-if="selectedSession.boothMode"
+            class="session-type-chip"
+            :class="`session-type-badge--${selectedSession.boothMode}`"
+          >{{ boothModeShort(selectedSession.boothMode) }}</span>
           {{ selectedSession.count }} photo{{
             selectedSession.count === 1 ? "" : "s"
           }}
@@ -3035,14 +3142,14 @@ onUnmounted(() => {
   --evt-muted: #8a6f4f;
   --evt-gold: #e0b45a;
   --evt-gold-deep: #c2822e;
-  flex: 0 0 300px;
-  width: 300px;
-  max-width: 300px;
+  flex: 0 0 260px;
+  width: 260px;
+  max-width: 260px;
   align-self: stretch;
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
-  padding: 1.25rem 1rem;
+  padding: 1rem 0.75rem;
   border-right: 2px solid var(--evt-line);
   background: linear-gradient(180deg, #fffaf2 0%, var(--evt-bg) 100%);
   overflow-x: hidden;
@@ -3179,16 +3286,52 @@ onUnmounted(() => {
   text-align: center;
 }
 
+.gallery-events__total {
+  margin-left: 0.35rem;
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  background: rgba(194, 130, 46, 0.18);
+  font-family: var(--font-body);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0;
+  vertical-align: middle;
+}
+
+.gallery-events__search {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 0.25rem;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid var(--evt-line);
+  border-radius: 8px;
+  background: #fff;
+  font-family: var(--font-body);
+  font-size: 0.85rem;
+  color: var(--evt-text);
+}
+
+.gallery-events__search:focus {
+  outline: none;
+  border-color: var(--evt-gold-deep);
+}
+
+.gallery-events__list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
 .gallery-event-item {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
   width: 100%;
-  padding: 0.7rem 0.8rem;
-  border: 1px solid #e0d0b8;
-  border-radius: 10px;
-  background: #e8d7c0;
+  padding: 0.5rem 0.7rem;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
   color: #5c4033;
   text-align: left;
   cursor: pointer;
@@ -3200,9 +3343,8 @@ onUnmounted(() => {
 }
 
 .gallery-event-item:hover {
-  background: #5c4033;
-  border-color: #3b2a14;
-  color: #f7efe3;
+  background: rgba(194, 130, 46, 0.14);
+  border-color: var(--evt-line);
 }
 
 .gallery-event-item--active,
@@ -3219,7 +3361,7 @@ onUnmounted(() => {
 
 .gallery-event-item__live {
   display: inline-block;
-  margin-left: 0.35rem;
+  margin-right: 0.3rem;
   padding: 0.05rem 0.35rem;
   border-radius: 999px;
   background: var(--evt-gold-deep);
@@ -3251,25 +3393,145 @@ onUnmounted(() => {
   color: #8a6f4f;
 }
 
-.gallery-event-item:hover .gallery-event-item__date,
 .gallery-event-item--active .gallery-event-item__date {
   color: #e0d0b8;
 }
 
-.gallery-event-item__count {
-  flex: 0 0 auto;
-  font-size: 0.8rem;
-  font-weight: 700;
-  color: #3b2a14;
-  background: rgba(255, 250, 242, 0.65);
-  border-radius: 999px;
-  padding: 0.15rem 0.45rem;
+.gallery-current__meta {
+  margin: 0;
+  font-family: var(--font-body);
+  font-size: 0.85rem;
+  color: var(--color-brown);
 }
 
-.gallery-event-item:hover .gallery-event-item__count,
-.gallery-event-item--active .gallery-event-item__count {
-  color: #3b2a14;
-  background: var(--evt-gold);
+/* Portrait or narrow window: events become a scrollable strip above the photos. */
+@media (max-width: 1100px) {
+  .gallery-view {
+    flex-direction: column !important;
+  }
+}
+
+html[data-orientation="portrait"] .gallery-view {
+  flex-direction: column !important;
+}
+
+@media (max-width: 1100px) {
+  .gallery-events {
+    flex: 0 0 auto;
+    width: auto;
+    max-width: none;
+    flex-direction: row;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.6rem 0.9rem;
+    border-right: 0;
+    border-bottom: 2px solid var(--evt-line);
+    overflow: hidden;
+  }
+
+  .gallery-events__head {
+    flex: 0 0 auto;
+    gap: 0.5rem;
+    margin: 0;
+  }
+
+  .gallery-events__search {
+    flex: 0 0 9rem;
+    margin: 0;
+  }
+
+  .gallery-events__list {
+    flex: 1 1 auto;
+    flex-direction: row;
+    overflow-x: auto;
+    min-width: 0;
+    padding-bottom: 2px;
+  }
+
+  .gallery-event-item {
+    flex: 0 0 auto;
+    width: auto;
+    max-width: 15rem;
+  }
+
+  .gallery-event-item:not(.gallery-event-item--active) {
+    border-color: var(--evt-line);
+    background: #fffaf2;
+  }
+
+  .gallery-events__empty {
+    margin: 0;
+  }
+
+  .gallery-main {
+    padding: 1rem;
+  }
+}
+
+html[data-orientation="portrait"] .gallery-events {
+  flex: 0 0 auto;
+  width: auto;
+  max-width: none;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.6rem 0.9rem;
+  border-right: 0;
+  border-bottom: 2px solid var(--evt-line);
+  overflow: hidden;
+}
+
+html[data-orientation="portrait"] .gallery-events__head {
+  flex: 0 0 auto;
+  gap: 0.5rem;
+  margin: 0;
+}
+
+html[data-orientation="portrait"] .gallery-events__search {
+  flex: 0 0 9rem;
+  margin: 0;
+}
+
+html[data-orientation="portrait"] .gallery-events__list {
+  flex: 1 1 auto;
+  flex-direction: row;
+  overflow-x: auto;
+  min-width: 0;
+  padding-bottom: 2px;
+}
+
+html[data-orientation="portrait"] .gallery-event-item {
+  flex: 0 0 auto;
+  width: auto;
+  max-width: 15rem;
+}
+
+html[data-orientation="portrait"] .gallery-event-item:not(.gallery-event-item--active) {
+  border-color: var(--evt-line);
+  background: #fffaf2;
+}
+
+html[data-orientation="portrait"] .gallery-events__empty {
+  margin: 0;
+}
+
+@media (max-width: 760px) {
+  .gallery-events {
+    flex-wrap: wrap;
+    row-gap: 0.45rem;
+  }
+
+  html[data-orientation] .gallery-events__search {
+    flex: 1 1 8rem;
+  }
+
+  html[data-orientation] .gallery-events__list {
+    flex: 1 1 100%;
+  }
+}
+
+html[data-orientation="portrait"] .gallery-main {
+  padding: 1rem;
 }
 
 .gallery-events__empty {
@@ -3779,6 +4041,57 @@ onUnmounted(() => {
 .photo-badge--failed {
   background: #8a3a2a;
   color: var(--color-cream);
+}
+
+.session-type-badge {
+  position: absolute;
+  top: 0.5rem;
+  left: 0.5rem;
+  z-index: 2;
+  padding: 0.2rem 0.55rem;
+  font-family: var(--font-display);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border-radius: 999px;
+  pointer-events: none;
+  background: rgba(107, 63, 18, 0.92);
+  color: #f4e6c3;
+}
+
+.session-type-chip {
+  display: inline-block;
+  position: static;
+  margin-right: 0.45rem;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  font-family: var(--font-display);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  vertical-align: middle;
+  background: rgba(107, 63, 18, 0.92);
+  color: #f4e6c3;
+}
+
+.session-type-badge--newspaper,
+.session-type-chip.session-type-badge--newspaper {
+  background: rgba(61, 79, 107, 0.92);
+  color: #f4efe4;
+}
+
+.session-type-badge--receipt,
+.session-type-chip.session-type-badge--receipt {
+  background: rgba(69, 99, 53, 0.92);
+  color: #f3f6ee;
+}
+
+.session-type-badge--polaroid,
+.session-type-chip.session-type-badge--polaroid {
+  background: rgba(138, 58, 58, 0.92);
+  color: #f8efe8;
 }
 
 .photo-badge--original {

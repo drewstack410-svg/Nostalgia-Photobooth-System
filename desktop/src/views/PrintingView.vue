@@ -1503,6 +1503,7 @@ async function saveComposite() {
       const preparedClips = await highlightPreparePromise;
       const sessionId = `session_${sessionTs}`;
       const templateId = store.selectedTemplate?.id;
+      const boothMode = useGalleryEventsStore().captureBoothMode || undefined;
       // Persist session metadata next to the captures so Gallery reprint
       // still works after localStorage quota drops recentStrips.
       if (sessionFolder && window.electronAPI?.saveSessionBytes) {
@@ -1511,6 +1512,7 @@ async function saveComposite() {
             JSON.stringify({
               sessionId,
               templateId: templateId || null,
+              boothMode: boothMode || null,
               createdAt: sessionTs,
             }),
           );
@@ -1600,6 +1602,7 @@ async function saveComposite() {
           printPath: r.printPath,
           sessionId,
           templateId,
+          boothMode,
           sessionIndex: r.idx,
           uploadStatus: "pending",
         });
@@ -1616,6 +1619,7 @@ async function saveComposite() {
           path: r.originalPath,
           sessionId,
           templateId,
+          boothMode,
           sessionIndex: r.idx,
           isOriginal: true,
         });
@@ -1636,6 +1640,7 @@ async function saveComposite() {
           path: stripPath,
           sessionId,
           templateId,
+          boothMode,
           sessionIndex: -1,
           isComposite: true,
           uploadStatus: "pending",
@@ -2462,5 +2467,21 @@ onUnmounted(() => {
 
 .preview-btn--print:hover {
   background: #553820;
+}
+
+html[data-orientation="portrait"] .printing-screen:not(.kiosk-laid-out) .done-btn {
+  top: 1.15rem;
+  right: 1.15rem;
+}
+
+html[data-orientation="portrait"] .printing-screen:not(.kiosk-laid-out) .slot-frame {
+  width: min(78vw, 640px);
+}
+
+html[data-orientation="portrait"]
+  .printing-screen:not(.kiosk-laid-out)
+  .slot-screen-content {
+  height: min(48vh, 760px);
+  min-height: 420px;
 }
 </style>
