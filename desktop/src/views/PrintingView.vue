@@ -37,6 +37,18 @@ import TemplateLivePreview from "@/components/TemplateLivePreview.vue";
 import KioskDecor from "@/components/KioskDecor.vue";
 import { useKioskScreen } from "@/composables/useKioskScreen";
 
+const props = defineProps<{
+  /** Run the print job with no screen of its own. Portrait uses this
+   *  while the template page plays the drop animation. */
+  embedded?: boolean;
+}>();
+
+const emit = defineEmits<{
+  settled: [];
+  /** The printer accepted the job and returned. */
+  printed: [];
+}>();
+
 const router = useRouter();
 const store = usePhotoboothStore();
 const dashboardStore = useDashboardStore();
@@ -88,8 +100,18 @@ const printOrientation = ref<"landscape" | "portrait">("landscape");
 // for its job. Without it, the kiosk-wide printCopies setting applies —
 // and a reprint that ALSO looped would print reprintCopies × printCopies
 // sheets (the bug this parameter fixes).
+let toldHardware = false;
+function noteHardwarePrinted() {
+  if (!props.embedded || toldHardware) return;
+  toldHardware = true;
+  emit("printed");
+}
+
 async function printSavedPhoto(filePath: string, copiesOverride?: number) {
-  if (!window.electronAPI?.printPhoto) return;
+  if (!window.electronAPI?.printPhoto) {
+    noteHardwarePrinted();
+    return;
+  }
 
   printStatus.value = "printing";
   printError.value = "";
@@ -134,6 +156,8 @@ async function printSavedPhoto(filePath: string, copiesOverride?: number) {
     printStatus.value = "error";
     printError.value = err instanceof Error ? err.message : "Print error";
     console.error("[Print] Exception:", err);
+  } finally {
+    noteHardwarePrinted();
   }
 }
 
@@ -684,7 +708,7 @@ async function createCompositeImage(
     // ── Finalize: draw frame overlay last (on top), then export
     const finalize = (loadedImages: HTMLImageElement[]) => {
       console.log(`[Composite] finalize() called with ${loadedImages.length} images, frameImageUrl=${template.frameImageUrl || 'none'}`);
-      if (template.frameImageUrl) {
+      if (template.frameImageUrl && !template.sheetBackgroundUrl) {
         void (async () => {
           let frameCanvas: HTMLCanvasElement;
           try {
@@ -978,6 +1002,15 @@ async function createCompositeImage(
         // for cut sheets → two identical strips; one full sheet
         // otherwise).
         void (async () => {
+          if (template.sheetBackgroundUrl) {
+            const bg = await new Promise<HTMLImageElement | null>((resolve) => {
+              const img = new Image();
+              img.onload = () => resolve(img);
+              img.onerror = () => resolve(null);
+              img.src = template.sheetBackgroundUrl || "";
+            });
+            if (bg) ctx.drawImage(bg, 0, 0, CANVAS_W, CANVAS_H);
+          }
           for (const printArea of printAreas) {
             drawPhotosIntoArea(loadedImages, printArea);
           }
@@ -1850,12 +1883,18 @@ onMounted(async () => {
   }
 
   if (!store.hasAllPhotos) {
-    router.push("/");
+    if (!props.embedded) router.push("/");
     return;
   }
 
-  await saveComposite();
-  startCountdown();
+  let saved = false;
+  try {
+    await saveComposite();
+    saved = true;
+  } finally {
+    if (props.embedded) emit("settled");
+  }
+  if (saved && !props.embedded) startCountdown();
 });
 
 // This view previously had NO teardown hook at all, which is what let
@@ -1872,7 +1911,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="printing-screen" :class="{ 'kiosk-laid-out': laidOut }">
+  <div v-if="embedded" class="print-embed" aria-hidden="true"></div>
+  <div v-else class="printing-screen" :class="{ 'kiosk-laid-out': laidOut }">
     <KioskDecor screen-id="printing" />
     <!-- Done Button — hidden while a print job is in flight so the guest
          can't leave the screen mid-print. -->
@@ -2130,6 +2170,10 @@ onUnmounted(() => {
 .falling-photo-strip {
   animation: fall-into-slot 0.7s cubic-bezier(0.34, 1.2, 0.64, 1) 14 forwards;
   transform: translateY(-100%) rotate(10deg);
+}
+
+.print-embed {
+  display: none;
 }
 
 @keyframes fall-into-slot {

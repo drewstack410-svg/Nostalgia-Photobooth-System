@@ -51,6 +51,7 @@ const props = withDefaults(
     modelValue: TemplateCell[];
     photoCount: number;
     frameImageUrl?: string;
+    sheetBackgroundUrl?: string;
     paperSize?: PaperSize;
     paperWidthIn?: number;
     paperHeightIn?: number;
@@ -87,6 +88,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: "update:modelValue", cells: TemplateCell[]): void;
   (e: "update:frameImageUrl", url: string): void;
+  (e: "update:backgroundImageUrl", url: string): void;
   (e: "update:paperSize", size: PaperSize): void;
   (e: "update:paperWidthIn", inches: number): void;
   (e: "update:paperHeightIn", inches: number): void;
@@ -121,6 +123,7 @@ const paperAspect = computed(() => {
 });
 
 const displayFrameUrl = ref("");
+
 watch(
   () => props.frameImageUrl,
   async (url) => {
@@ -394,6 +397,16 @@ async function exportLayout() {
 const store = usePhotoboothStore();
 const testShotOn = ref(false);
 const testShotUrl = ref("");
+/** Imported still — one image behind the whole sheet, not a copy in each slot. */
+const canvasPhotoUrl = ref("");
+
+watch(
+  () => props.sheetBackgroundUrl,
+  (url) => {
+    if (url) canvasPhotoUrl.value = url;
+  },
+  { immediate: true },
+);
 const placeholderShotUrl = ref("");
 const testShotInputRef = ref<HTMLInputElement | null>(null);
 const testCameraStream = ref<MediaStream | null>(null);
@@ -549,9 +562,11 @@ function onTestShotFile(event: Event) {
   void stopTestCamera();
   const reader = new FileReader();
   reader.onload = () => {
-    testShotUrl.value = String(reader.result || "");
-    testShotOn.value = true;
-    seedNote.value = `Test shot using ${file.name}.`;
+    const url = String(reader.result || "");
+    canvasPhotoUrl.value = url;
+    emit("update:backgroundImageUrl", url);
+    emit("update:frameImageUrl", "");
+    seedNote.value = `${file.name} is the canvas background. The frame is not used.`;
   };
   reader.readAsDataURL(file);
 }
@@ -1321,10 +1336,10 @@ defineExpose({
         <span class="tool-btn__label">{{ testCameraBusy ? "…" : "Live" }}</span>
       </button>
       <button
-        v-if="testShotOn"
         type="button"
         class="tool-btn"
-        title="Use a still photo instead of the placeholder"
+        :class="{ 'tool-btn--on': !!canvasPhotoUrl }"
+        title="Use a photo as the canvas background"
         @click="triggerTestShotPhoto"
       >
         <svg class="tool-btn__icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -1351,7 +1366,7 @@ defineExpose({
         type="file"
         accept="image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp"
         class="tool-file"
-        aria-label="Choose a test shot photo"
+        aria-label="Choose a canvas background photo"
         @change="onTestShotFile"
       />
       <button
@@ -1403,6 +1418,13 @@ defineExpose({
         :style="{ aspectRatio: String(paperAspect) }"
         @pointerdown="selected = -1"
       >
+        <img
+          v-if="canvasPhotoUrl && !testCameraStream"
+          :src="canvasPhotoUrl"
+          class="stage-photo"
+          alt=""
+          draggable="false"
+        />
         <template v-if="testCameraStream">
           <div
             v-for="(cell, i) in cells"
@@ -1420,7 +1442,7 @@ defineExpose({
             />
           </div>
         </template>
-        <template v-else>
+        <template v-else-if="!canvasPhotoUrl">
           <template v-for="(cell, i) in cells" :key="`shot-${i}`">
             <div
               v-if="cellPreviewOn(i, cell)"
@@ -1438,7 +1460,7 @@ defineExpose({
           </template>
         </template>
         <img
-          v-if="displayFrameUrl"
+          v-if="displayFrameUrl && !canvasPhotoUrl"
           :src="displayFrameUrl"
           class="stage-frame"
           alt=""
@@ -1630,6 +1652,16 @@ defineExpose({
   overflow: hidden;
   touch-action: none;
   user-select: none;
+}
+
+.stage-photo {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+  z-index: 0;
 }
 
 .stage-frame {

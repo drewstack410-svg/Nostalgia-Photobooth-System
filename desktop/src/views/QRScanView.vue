@@ -503,7 +503,10 @@ html[data-orientation="portrait"] .qr-scan-screen {
 }
 
 html[data-orientation="portrait"] .qr-scan-screen:not(.kiosk-laid-out) .done-btn {
-  top: 1.15rem;
-  right: 1.15rem;
+  top: auto;
+  right: auto;
+  left: 50%;
+  bottom: 1.35rem;
+  transform: translateX(-50%);
 }
 </style>

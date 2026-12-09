@@ -19,6 +19,8 @@ import { getFrameWindows } from "@/utils/frameWindows";
 import type { WindowRect } from "@/utils/frameWindows";
 import { prepareFrameDataUrl } from "@/utils/pngAlpha";
 import { cellCaptureIndex, cellShotNumber, templateShotCount } from "@/utils/photoLayoutFile";
+import FilterOverlayLayers from "@/components/FilterOverlayLayers.vue";
+import type { StackedMedia } from "@/components/FilterOverlayLayers.vue";
 
 const store = usePhotoboothStore();
 
@@ -62,6 +64,14 @@ const props = withDefaults(
     liveCanon?: boolean;
     /** Match the guest mirror toggle. */
     mirror?: boolean;
+    /** CSS filter for the live slot only (frame art stays untouched). */
+    liveFilter?: string;
+    liveOverlayStyle?: Record<string, string> | null;
+    liveMedias?: StackedMedia[] | null;
+    liveVignetteStyle?: Record<string, string> | null;
+    liveGrainStyle?: Record<string, string> | null;
+    /** Capture index to flash white. -1 flashes nothing. */
+    flashShot?: number;
     /** Seconds left in the pose countdown. Shown inside the blinking slot. */
     countdown?: number;
   }>(),
@@ -74,6 +84,12 @@ const props = withDefaults(
     liveStream: null,
     liveCanon: false,
     mirror: false,
+    liveFilter: "none",
+    liveOverlayStyle: null,
+    liveMedias: null,
+    liveVignetteStyle: null,
+    liveGrainStyle: null,
+    flashShot: -1,
     countdown: 0,
   },
 );
@@ -202,6 +218,13 @@ function photoFor(i: number): string | undefined {
 }
 
 /** The slot about to be taken, while a live camera is connected. */
+function flashingCell(i: number): boolean {
+  if (props.flashShot < 0) return false;
+  const s = shots.value;
+  if (s <= 0) return false;
+  return cellCaptureIndex(props.template.cells?.[i], i, s) === props.flashShot;
+}
+
 function showLive(i: number): boolean {
   if (photoFor(i)) return false;
   if (!props.liveStream && !props.liveCanon) return false;
@@ -214,8 +237,10 @@ function showLive(i: number): boolean {
 
 function liveStyle(i: number) {
   const base = photoStyleFor(i);
-  if (!props.mirror) return base;
-  return { ...base, transform: `${base.transform} scaleX(-1)` };
+  const transform = props.mirror ? `${base.transform} scaleX(-1)` : base.transform;
+  const filter = props.liveFilter;
+  if (!filter || filter === "none") return { ...base, transform };
+  return { ...base, transform, filter };
 }
 
 const liveVideos: HTMLVideoElement[] = [];
@@ -267,12 +292,19 @@ const activeCells = computed(() => {
 
 <template>
   <div class="tlp" :class="{ 'tlp--fluid': fluid }" :style="boxStyle">
+    <img
+      v-if="template.sheetBackgroundUrl"
+      class="tlp-sheet"
+      :src="template.sheetBackgroundUrl"
+      alt=""
+      aria-hidden="true"
+    />
     <!-- 1. One layer per print cell: the capture, or a numbered slot. -->
     <div
       v-for="(cell, i) in cells"
       :key="i"
       class="tlp-cell"
-      :class="{ 'tlp-cell--empty': !photoFor(i) }"
+      :class="{ 'tlp-cell--empty': !photoFor(i), 'is-flash': flashingCell(i) }"
       :style="cell"
     >
       <video
@@ -291,6 +323,13 @@ const activeCells = computed(() => {
         :style="liveStyle(i)"
         alt=""
       />
+      <FilterOverlayLayers
+        v-if="showLive(i) && (liveStream || liveCanon)"
+        :overlay-style="liveOverlayStyle"
+        :medias="liveMedias"
+        :vignette-style="liveVignetteStyle"
+        :grain-style="liveGrainStyle"
+      />
       <img
         v-else-if="photoFor(i)"
         class="tlp-photo"
@@ -303,11 +342,9 @@ const activeCells = computed(() => {
       }}</span>
     </div>
 
-    <!-- 2. Frame artwork on top — its transparent windows reveal the
-            photos beneath, exactly as the print composite draws it
-            (stretched to the print area, NOT contain-fit). -->
+    <!-- 2. Frame artwork on top — skipped when the sheet art is a background. -->
     <img
-      v-if="displayFrameUrl"
+      v-if="displayFrameUrl && !template.sheetBackgroundUrl"
       class="tlp-frame"
       :src="displayFrameUrl"
       alt=""
@@ -370,12 +407,24 @@ const activeCells = computed(() => {
   min-height: 12rem;
 }
 
+.tlp-sheet {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+  z-index: 0;
+}
+
 .tlp-cell {
   position: absolute;
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
+  z-index: 1;
+  isolation: isolate;
 }
 
 /* Pending slot: cream so it reads as an empty frame window. */
@@ -412,6 +461,11 @@ const activeCells = computed(() => {
   height: 100%;
   display: block;
   pointer-events: none;
+  z-index: 2;
+}
+
+.tlp-frame {
+  object-fit: fill;
 }
 
 .tlp-media {
@@ -420,6 +474,7 @@ const activeCells = computed(() => {
 
 .tlp-active {
   position: absolute;
+  z-index: 5;
   pointer-events: none;
   display: flex;
   align-items: center;
@@ -437,13 +492,39 @@ const activeCells = computed(() => {
   animation: tlpPulse 1.4s ease-in-out infinite;
 }
 
+.tlp-active:has(.tlp-countdown) {
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.tlp-cell.is-flash::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  background: #fff;
+  pointer-events: none;
+}
+
 .tlp-countdown {
   font-family: var(--font-display);
-  font-size: 58cqmin;
+  font-size: 46cqmin;
   font-weight: 700;
   line-height: 1;
   color: #fff;
-  text-shadow: 0 0 16px rgba(0, 0, 0, 0.75);
+  text-shadow: 0 0 24px rgba(201, 162, 39, 0.8);
+  animation: tlpCountPulse 1s ease-in-out infinite;
+}
+
+@keyframes tlpCountPulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 0.8;
+  }
 }
 
 @keyframes tlpPulse {

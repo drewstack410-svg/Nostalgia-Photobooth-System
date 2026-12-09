@@ -4,7 +4,7 @@ import { storeToRefs } from "pinia";
 import { useRouter } from "vue-router";
 import { usePhotoboothStore } from "@/stores/photobooth";
 import type { CameraFilter, Template } from "@/stores/photobooth";
-import { filterMediaOverlays } from "@/stores/photobooth";
+import { filterMediaOverlays, preferredFilterId } from "@/stores/photobooth";
 import { usePaymentStore } from "@/stores/payment";
 import { loadLut } from "@/utils/lut";
 import type { ParsedLut } from "@/utils/lut";
@@ -144,7 +144,14 @@ const freezeNextLabel = computed(() =>
   store.hasAllPhotos ? "Ending in.." : "Next shoot will start in",
 );
 
-const activeFilterOptions = computed(() => store.activeFilters);
+const activeFilterOptions = computed(() => {
+  const newspaperShoot =
+    useGalleryEventsStore().captureBoothMode === "newspaper";
+  return store.guestFilters.filter(
+    (f) =>
+      newspaperShoot || (f.effectType !== "bw" && f.id !== "default-bw"),
+  );
+});
 
 /**
  * Per-filter colour "tone" class for the camera filter buttons, so each
@@ -166,11 +173,18 @@ function filterToneClass(f: CameraFilter): string {
 
 // Track selected filter by ID (unique per filter, even for multiple cube LUTs)
 const selectedFilterId = ref<string>(
-  store.activeFilters[0]?.id ?? "default-original",
+  preferredFilterId(
+    store.guestFilters.filter(
+      (f) =>
+        useGalleryEventsStore().captureBoothMode === "newspaper" ||
+        (f.effectType !== "bw" && f.id !== "default-bw"),
+    ),
+    useGalleryEventsStore().captureBoothMode,
+  ),
 );
 const selectedFilter = computed<CameraFilter | undefined>(
-  () => store.activeFilters.find((f) => f.id === selectedFilterId.value)
-       ?? store.activeFilters[0],
+  () => activeFilterOptions.value.find((f) => f.id === selectedFilterId.value)
+       ?? activeFilterOptions.value[0],
 );
 
 /**
@@ -355,16 +369,25 @@ const vignetteOverlayStyle = computed(() =>
   vignettePreviewStyle(selectedAdjustments.value.vignette),
 );
 
-// If selected filter is removed, fall back to first available
+// Newspaper starts on B&W. Other booth types start on Original, and
+// B&W is not in their filter list.
 watch(
-  () => store.activeFilters,
-  (filters) => {
+  () => useGalleryEventsStore().captureBoothMode,
+  (mode) => {
+    selectedFilterId.value = preferredFilterId(activeFilterOptions.value, mode);
+  },
+);
+
+watch(
+  () => activeFilterOptions.value.map((f) => f.id).join("\0"),
+  () => {
+    const filters = activeFilterOptions.value;
+    const mode = useGalleryEventsStore().captureBoothMode;
     const stillExists = filters.some((f) => f.id === selectedFilterId.value);
-    if (!stillExists && filters.length) {
-      selectedFilterId.value = filters[0].id;
+    if (!stillExists) {
+      selectedFilterId.value = preferredFilterId(filters, mode);
     }
   },
-  { deep: true },
 );
 
 // When frame style becomes blur, attach stream to the blur video (it may have just mounted)
@@ -1590,7 +1613,6 @@ onUnmounted(() => {
     class="camera-screen"
     :class="{ 'kiosk-laid-out': laidOut, 'camera-screen--paper': newspaper }"
   >
-    :class="{ 'kiosk-laid-out': laidOut, 'camera-screen--paper': paperLayout }"
     <!-- The live preview's colour, built from the same definition the
          capture uses (see filterPreview.ts). Zero-sized and hidden: it only
          carries the filter definition the feed elements reference.
@@ -1652,8 +1674,6 @@ onUnmounted(() => {
     <div
       v-if="newspaper && !laidOut && paperTemplates.length > 1 && canSwitchPaper"
       class="paper-picker"
-      v-if="paperLayout && !laidOut && paperTemplates.length > 1 && canSwitchPaper"
-      class="paper-picker"
       role="listbox"
       aria-label="Newspaper templates"
     >
@@ -1686,21 +1706,19 @@ onUnmounted(() => {
             :template="liveTemplate"
             :photos="capturedPhotoUrls"
             :active-index="store.capturedPhotos.length"
-            :live-stream="paperLayout ? stream : null"
-            :live-canon="paperLayout && !stream && canonCameraConnected"
+            :live-stream="newspaper ? stream : null"
+            :live-canon="newspaper && !stream && canonCameraConnected"
           />
         </div>
       </div>
       <div
         v-if="newspaper && isCountingDown && countdownValue > 0"
         class="paper-countdown"
-        v-if="paperLayout && isCountingDown && countdownValue > 0"
-        class="paper-countdown"
       >
         <div class="countdown-number">{{ countdownValue }}</div>
       </div>
-      <div v-if="paperLayout && showFlash" class="flash-overlay"></div>
-      <div v-if="paperLayout && isReviewing" class="paper-review">
+      <div v-if="newspaper && showFlash" class="flash-overlay"></div>
+      <div v-if="newspaper && isReviewing" class="paper-review">
         <button
           v-if="store.retakesLeft > 0"
           type="button"
@@ -3202,16 +3220,11 @@ html[data-orientation="portrait"]
 
 .camera-screen.camera-screen--paper:not(.kiosk-laid-out) .paper-thumb.is-on {
   border-color: var(--color-brown-dark);
-html[data-orientation="portrait"]
-  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
-  .paper-thumb.is-on {
 }
 
 .camera-screen.camera-screen--paper:not(.kiosk-laid-out) .paper-thumb__name {
   max-width: 100%;
-html[data-orientation="portrait"]
-  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
-  .paper-thumb__name {
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--font-display);
@@ -3221,38 +3234,23 @@ html[data-orientation="portrait"]
 
 .camera-screen.camera-screen--paper:not(.kiosk-laid-out) .paper-thumb :deep(.template-preview-root) {
   width: 4.4rem;
-html[data-orientation="portrait"]
-  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
-  .paper-thumb :deep(.template-preview-root) {
 }
 
-html[data-orientation="portrait"]
-  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
-  .strip-preview,
 .camera-screen.camera-screen--paper:not(.kiosk-laid-out) .strip-preview {
-  .strip-preview {
+  grid-column: 1;
   grid-row: 2;
 }
 
 .camera-screen.camera-screen--paper:not(.kiosk-laid-out) .strip-preview-tilt {
   width: 100%;
-html[data-orientation="portrait"]
-  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
-  .strip-preview-tilt {
   transform: none;
 }
 
 .camera-screen.camera-screen--paper:not(.kiosk-laid-out) .camera-container {
   display: contents;
-html[data-orientation="portrait"]
-  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
-  .camera-container {
+}
 
-html[data-orientation="portrait"]
-  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
-  .camera-stage,
 .camera-screen.camera-screen--paper:not(.kiosk-laid-out) .camera-stage {
-  .camera-stage {
   top: 0;
   width: 960px;
   height: 640px;
@@ -3261,18 +3259,7 @@ html[data-orientation="portrait"]
   pointer-events: none;
 }
 
-html[data-orientation="portrait"]
-  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
-  .filter-controls,
-.camera-screen.camera-screen--paper:not(.kiosk-laid-out) .filter-controls {
-  .filter-controls {
-}
-
-html[data-orientation="portrait"]
-  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
-  .action-area,
 .camera-screen.camera-screen--paper:not(.kiosk-laid-out) .action-area {
-  .action-area {
   flex-direction: row;
   justify-content: center;
   gap: 1rem;
@@ -3280,9 +3267,6 @@ html[data-orientation="portrait"]
 
 .camera-screen.camera-screen--paper:not(.kiosk-laid-out) .start-btn {
   width: 92px;
-html[data-orientation="portrait"]
-  .camera-screen.camera-screen--paper:not(.kiosk-laid-out)
-  .start-btn {
   border-width: 5px;
   font-size: 1.15rem;
 }

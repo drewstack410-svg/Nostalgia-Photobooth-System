@@ -2,16 +2,44 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import type { Template } from "@/stores/photobooth";
-import { usePhotoboothStore } from "@/stores/photobooth";
+import {
+  filterFitsBoothMode,
+  filterMediaOverlays,
+  preferredFilterId,
+  usePhotoboothStore,
+} from "@/stores/photobooth";
+import { applyCaptureLook } from "@/utils/applyCaptureLook";
+import {
+  BW_MATRIX,
+  buildAdjustmentTable,
+  glowPreviewSvg,
+  grainPreviewStyle,
+  saturationPreviewAmount,
+  vignettePreviewStyle,
+} from "@/utils/filterPreview";
 import { usePaymentStore } from "@/stores/payment";
 import { useDashboardStore } from "@/stores/dashboard";
 import { useVoucherStore, voucherLabel } from "@/stores/vouchers";
 import { createBillAcceptorAdapter, type BillAcceptorAdapter } from "@/services/billAcceptor";
-import TemplatePreview from "@/components/TemplatePreview.vue";
+/* import TemplatePreview from "@/components/TemplatePreview.vue"; */
 import TemplateLivePreview from "@/components/TemplateLivePreview.vue";
+import PrintingView from "@/views/PrintingView.vue";
+import QRScanView from "@/views/QRScanView.vue";
 import { screenOrientation } from "@/lib/boothConfig";
 import { onCanonLiveViewFrames, paintCanonEvfImages } from "@/utils/liveViewFrames";
 import { openVideoStream, stopWebcamTracks } from "@/utils/openCamera";
+import { mediaUrlToBytes, revokeMediaUrl } from "@/utils/mediaBytes";
+import { isPlayableMp4, remuxToGuestMp4 } from "@/utils/guestMp4";
+import {
+  HIGHLIGHT_LEAD_MS,
+  abortHighlightCapture,
+  freezeHighlightCapture,
+  isHighlightFinalizing,
+  isHighlightRecording,
+  startHighlightCapture,
+  stopHighlightCapture,
+  waitForHighlightLead,
+} from "@/utils/highlightRecorder";
 
 const props = defineProps<{
   templates: Template[];
@@ -32,17 +60,87 @@ const paymentStore = usePaymentStore();
 const dashboardStore = useDashboardStore();
 const voucherStore = useVoucherStore();
 const portrait = computed(() => screenOrientation.value === "portrait");
+
+/** Newspaper starts on B & W, including this in-page portrait shoot. */
+const paperFilter = computed(() => {
+  const filters = store.activeFilters.filter((f) =>
+    filterFitsBoothMode(f, "newspaper"),
+  );
+  const id = preferredFilterId(filters, "newspaper");
+  return filters.find((f) => f.id === id);
+});
+const paperAdjustments = computed(() =>
+  paperFilter.value
+    ? store.resolvedAdjustments(paperFilter.value)
+    : store.DEFAULT_ADJUSTMENTS,
+);
+const paperPreviewMatrix = computed(() =>
+  paperFilter.value?.effectType === "bw" ? BW_MATRIX : null,
+);
+const paperAdjustmentTable = computed(() =>
+  buildAdjustmentTable(paperAdjustments.value),
+);
+const paperGlow = computed(() => glowPreviewSvg(paperAdjustments.value.glow));
+const paperSaturation = computed(() =>
+  saturationPreviewAmount(paperAdjustments.value.saturation),
+);
+const paperHasLook = computed(
+  () =>
+    !!paperPreviewMatrix.value ||
+    !!paperAdjustmentTable.value ||
+    !!paperSaturation.value ||
+    !!paperGlow.value,
+);
+const paperLiveFilter = computed(() =>
+  paperHasLook.value ? "url(#portrait-paper-bw)" : "none",
+);
+const paperOverlayStyle = computed(() => {
+  const overlay = paperFilter.value?.overlay;
+  if (!overlay || overlay.opacity <= 0) return null;
+  return {
+    backgroundColor: overlay.color,
+    mixBlendMode: overlay.blendMode,
+    opacity: String(overlay.opacity),
+  };
+});
+const paperMediaLayers = computed(() => {
+  const filter = paperFilter.value;
+  if (!filter) return [];
+  return filterMediaOverlays(filter).flatMap((layer) => {
+    const runtime = store.overlayMediaFor(filter.id, layer.id);
+    if (!runtime || layer.opacity <= 0) return [];
+    return [
+      {
+        id: layer.id,
+        url: runtime.url,
+        kind: runtime.type,
+        style: {
+          mixBlendMode: layer.blendMode,
+          opacity: String(layer.opacity),
+        },
+      },
+    ];
+  });
+});
+const paperVignetteStyle = computed(() =>
+  vignettePreviewStyle(paperAdjustments.value.vignette),
+);
+const paperGrainStyle = computed(() =>
+  grainPreviewStyle(paperAdjustments.value.grain),
+);
 const current = computed(() => props.templates[props.modelValue]);
 const hasMany = computed(() => props.templates.length > 1);
 
+/* Bottom template strip — commented out.
 const PAPER_VISIBLE = 4;
 const CATALOG_GAP = 4;
 const SWIPE_START_PX = 10;
+*/
 const SWIPE_COMMIT_PX = 48;
-const SWIPE_MS = 340;
+const SWIPE_START_PX = 10;
 
-const paperShowClip = ref<HTMLElement | null>(null);
 const paperHero = ref<HTMLElement | null>(null);
+/* const paperShowClip = ref<HTMLElement | null>(null);
 const catalogDrag = ref(0);
 const catalogDragging = ref(false);
 const catalogGlide = ref(true);
@@ -53,6 +151,7 @@ let catalogStartX = 0;
 let catalogStartY = 0;
 let catalogAxis: "h" | "v" | null = null;
 let suppressCatalogClick = false;
+*/
 
 const heroDrag = ref(0);
 const heroDragging = ref(false);
@@ -64,28 +163,45 @@ let suppressHeroClick = false;
 let heroToken = 0;
 let heroTimer = 0;
 let heroDir: -1 | 0 | 1 = 0;
+let heroEntering = false;
+const heroOpacity = ref(1);
 
 const paperStream = ref<MediaStream | null>(null);
 const paperCanon = ref(false);
 const shooting = ref(false);
+const printJob = ref(false);
+const feeding = ref(false);
+const showQr = ref(false);
+const showFlash = ref(false);
+const flashShot = ref(-1);
+const feed = ref(0);
+const hardwarePrinted = ref(false);
 const countdownValue = ref(0);
+let feedRaf = 0;
 let stopped = false;
-
-function noteCatalogStep(next: number) {
-  catalogGlide.value = Math.abs(next - props.modelValue) === 1;
-  if (catalogGlide.value) return;
-  nextTick(() => {
-    catalogGlide.value = true;
-  });
-}
 
 function step(delta: number) {
   if (shooting.value) return;
   const n = props.templates.length;
   if (n < 2) return;
   const next = (props.modelValue + delta + n) % n;
-  noteCatalogStep(next);
   emit("update:modelValue", next);
+}
+
+function nudge(direction: -1 | 1) {
+  if (shooting.value || !hasMany.value || heroDragging.value || heroSettling.value || heroEntering) {
+    return;
+  }
+  beginHero(direction === 1 ? -1 : 1);
+}
+
+/* Bottom template strip — commented out.
+function noteCatalogStep(next: number) {
+  catalogGlide.value = Math.abs(next - props.modelValue) === 1;
+  if (catalogGlide.value) return;
+  nextTick(() => {
+    catalogGlide.value = true;
+  });
 }
 
 function measureCatalog() {
@@ -194,10 +310,14 @@ function pick(index: number) {
   noteCatalogStep(index);
   emit("update:modelValue", index);
 }
+*/
 
 const heroStyle = computed(() => {
-  if (!heroDrag.value && !heroSettling.value && !heroDragging.value) return undefined;
-  return { transform: `translate3d(${heroDrag.value}px, 0, 0)` };
+  if (heroDragging.value) {
+    const fade = Math.min(1, Math.abs(heroDrag.value) / 140);
+    return { opacity: 1 - fade * 0.85 };
+  }
+  return { opacity: heroOpacity.value };
 });
 
 function clearHeroTimer() {
@@ -215,34 +335,29 @@ function detachHeroListeners() {
 function finishHero(token: number) {
   if (token !== heroToken || stopped) return;
   const dir = heroDir;
-  heroToken += 1;
   heroDir = 0;
-  clearHeroTimer();
-  heroSettling.value = false;
   heroDrag.value = 0;
   if (dir < 0) step(1);
   else if (dir > 0) step(-1);
+  heroEntering = dir !== 0;
+  heroOpacity.value = 1;
+  clearHeroTimer();
+  heroTimer = window.setTimeout(() => {
+    if (token !== heroToken) return;
+    heroEntering = false;
+    heroSettling.value = false;
+  }, 280);
 }
 
-function beginHero(dir: -1 | 0 | 1, fromX: number) {
-  const width = paperHero.value?.clientWidth ?? 0;
-  const distance = Math.max(180, Math.round(width * 0.36));
+function beginHero(dir: -1 | 0 | 1) {
   const token = ++heroToken;
   heroDir = dir;
   heroDragging.value = false;
-  if (dir !== 0 && Math.abs(fromX) >= distance) {
-    finishHero(token);
-    return;
-  }
   heroSettling.value = true;
-  heroDrag.value = fromX;
-  const target = dir < 0 ? -distance : dir > 0 ? distance : 0;
-  window.setTimeout(() => {
-    if (token !== heroToken) return;
-    heroDrag.value = target;
-    clearHeroTimer();
-    heroTimer = window.setTimeout(() => finishHero(token), SWIPE_MS + 50);
-  }, 32);
+  heroEntering = false;
+  heroOpacity.value = dir === 0 ? 1 : 0;
+  clearHeroTimer();
+  heroTimer = window.setTimeout(() => finishHero(token), 280);
 }
 
 function onHeroPointerDown(e: PointerEvent) {
@@ -251,6 +366,8 @@ function onHeroPointerDown(e: PointerEvent) {
     heroToken += 1;
     clearHeroTimer();
     heroSettling.value = false;
+    heroEntering = false;
+    heroOpacity.value = 1;
     heroDrag.value = 0;
     heroDir = 0;
   }
@@ -284,11 +401,11 @@ function onHeroPointerUp(e: PointerEvent) {
   heroAxis = null;
   heroDragging.value = false;
   if (!swiped) {
-    if (heroDrag.value !== 0) beginHero(0, heroDrag.value);
+    if (heroDrag.value !== 0) beginHero(0);
     return;
   }
   suppressHeroClick = true;
-  beginHero(dx < 0 ? -1 : 1, dx);
+  beginHero(dx < 0 ? -1 : 1);
 }
 
 function onHeroPointerCancel() {
@@ -297,14 +414,8 @@ function onHeroPointerCancel() {
   const x = heroDrag.value;
   heroAxis = null;
   heroDragging.value = false;
-  if (x !== 0) beginHero(0, x);
+  if (x !== 0) beginHero(0);
   else heroDrag.value = 0;
-}
-
-function onHeroTransitionEnd(e: TransitionEvent) {
-  if (e.target !== paperHero.value) return;
-  if (e.propertyName !== "transform" || !heroSettling.value) return;
-  finishHero(heroToken);
 }
 
 function onHeroClickCapture(e: MouseEvent) {
@@ -393,7 +504,193 @@ function grabFrame(): string | null {
     ctx.scale(-1, 1);
   }
   ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  const filter = paperFilter.value;
+  if (filter && filter.effectType !== "original") {
+    const overlay = filter.overlay;
+    const cell = hero.querySelector(".tlp-cell");
+    const mediaEls = cell
+      ? [
+          ...cell.querySelectorAll<HTMLImageElement | HTMLVideoElement>(
+            "img.filter-stack-media, video.filter-stack-media",
+          ),
+        ]
+      : [];
+    const mediaLayers = filterMediaOverlays(filter)
+      .filter(
+        (layer) => layer.opacity > 0 && store.overlayMediaFor(filter.id, layer.id),
+      )
+      .flatMap((layer, i) => {
+        const el = mediaEls[i];
+        if (el instanceof HTMLVideoElement && el.readyState >= 2) {
+          return [{ source: el, blendMode: layer.blendMode, opacity: layer.opacity }];
+        }
+        if (el instanceof HTMLImageElement && el.complete && el.naturalWidth >= 2) {
+          return [{ source: el, blendMode: layer.blendMode, opacity: layer.opacity }];
+        }
+        return [];
+      });
+    applyCaptureLook(ctx, {
+      effectType: filter.effectType,
+      baseFilter: filter.baseFilter,
+      lut: null,
+      overlay:
+        overlay && overlay.opacity > 0
+          ? {
+              color: overlay.color,
+              blendMode: overlay.blendMode,
+              opacity: overlay.opacity,
+            }
+          : null,
+      mediaLayers,
+      adjustments: store.resolvedAdjustments(filter),
+      lrSpatial: filter.lrSpatial,
+    });
+  }
   return canvas.toDataURL("image/jpeg", 0.92);
+}
+
+const highlightRecording = ref(false);
+let highlightLeadTimer = 0;
+
+function cancelHighlightLead() {
+  if (!highlightLeadTimer) return;
+  window.clearTimeout(highlightLeadTimer);
+  highlightLeadTimer = 0;
+}
+
+function portraitVideo(): HTMLVideoElement | null {
+  const el = paperHero.value?.querySelector("video");
+  return el instanceof HTMLVideoElement ? el : null;
+}
+
+function portraitEvfImage(): HTMLImageElement | null {
+  const el = paperHero.value?.querySelector("img.js-canon-evf");
+  if (el instanceof HTMLImageElement && el.naturalWidth >= 2) return el;
+  return null;
+}
+
+function applyHighlightLook(ctx: CanvasRenderingContext2D) {
+  const filter = paperFilter.value;
+  if (!filter || filter.effectType === "original") return;
+  const overlay = filter.overlay;
+  applyCaptureLook(ctx, {
+    effectType: filter.effectType,
+    baseFilter: filter.baseFilter,
+    lut: null,
+    overlay:
+      overlay && overlay.opacity > 0
+        ? {
+            color: overlay.color,
+            blendMode: overlay.blendMode,
+            opacity: overlay.opacity,
+          }
+        : null,
+    adjustments: (() => {
+      const adj = store.resolvedAdjustments(filter);
+      return { ...adj, grain: 0, glow: 0 };
+    })(),
+    lrSpatial: filter.lrSpatial,
+    skipSpatial: true,
+  });
+}
+
+function armHighlightRecording(countdownSeconds: number) {
+  cancelHighlightLead();
+  const delay = Math.max(0, countdownSeconds * 1000 - HIGHLIGHT_LEAD_MS);
+  const tryStart = () => {
+    highlightLeadTimer = 0;
+    if (stopped) return;
+    if (isHighlightRecording() || isHighlightFinalizing()) {
+      if (!stopped && shooting.value) {
+        highlightLeadTimer = window.setTimeout(tryStart, 200);
+      }
+      return;
+    }
+    void (async () => {
+      let ok = false;
+      try {
+        ok = await startHighlightCapture({
+          stream: paperStream.value,
+          video: portraitVideo(),
+          getStillImage: () => portraitEvfImage(),
+          getMirror: () => props.mirror,
+          applyLook: applyHighlightLook,
+          cropBarPercent: 0,
+        });
+      } catch (e) {
+        console.warn("[Highlight] Start failed:", e);
+      }
+      if (ok) {
+        highlightRecording.value = true;
+        return;
+      }
+      if (!stopped && shooting.value) {
+        highlightLeadTimer = window.setTimeout(tryStart, 200);
+      }
+    })();
+  };
+  highlightLeadTimer = window.setTimeout(tryStart, delay);
+}
+
+async function ensureGuestMp4Clip(clipUrl: string): Promise<string> {
+  const parsed = await mediaUrlToBytes(clipUrl);
+  if (parsed && isPlayableMp4(parsed.bytes)) return clipUrl;
+  const remuxed = await remuxToGuestMp4(clipUrl);
+  if (remuxed && remuxed !== clipUrl) {
+    revokeMediaUrl(clipUrl);
+    return remuxed;
+  }
+  return clipUrl;
+}
+
+async function saveHighlightLocally(clipUrl: string, shot: number) {
+  const api = window.electronAPI;
+  if (!api?.saveHighlightVideo) return;
+  const parsed = await mediaUrlToBytes(clipUrl);
+  if (!parsed) return;
+  const now = new Date();
+  const stamp = `${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}-${String(now.getFullYear()).slice(-2)}`;
+  const time = `${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}${String(now.getSeconds()).padStart(2, "0")}`;
+  try {
+    await api.saveHighlightVideo({
+      bytes: parsed.bytes,
+      filename: `${stamp}/highlight-${shot}-${time}.${parsed.ext}`,
+    });
+  } catch (e) {
+    console.warn("[Highlight] Local save error:", e);
+  }
+}
+
+async function finishHighlightClip(
+  shotNumber: number,
+  opts?: { awaitRemux?: boolean },
+) {
+  const shotIndex = Math.max(0, shotNumber - 1);
+  if (!highlightRecording.value) {
+    store.addHighlightClip("", shotIndex);
+    return;
+  }
+  highlightRecording.value = false;
+  try {
+    const clip = await stopHighlightCapture();
+    if (!clip) {
+      store.addHighlightClip("", shotIndex);
+      return;
+    }
+    store.addHighlightClip(clip, shotIndex);
+    const finalize = async () => {
+      const guest = await ensureGuestMp4Clip(clip);
+      if (guest !== clip) store.addHighlightClip(guest, shotIndex);
+      await saveHighlightLocally(guest, shotNumber);
+    };
+    if (opts?.awaitRemux) await finalize();
+    else void finalize();
+  } catch (e) {
+    console.warn("[Highlight] Stop failed:", e);
+    store.addHighlightClip("", shotIndex);
+    if (!isHighlightFinalizing()) abortHighlightCapture();
+  }
 }
 
 async function shoot() {
@@ -417,6 +714,7 @@ async function shoot() {
   for (let shot = 0; shot < shots; shot += 1) {
     if (stopped) return;
     const seconds = Math.max(1, store.shootingFirstCountdownSeconds);
+    armHighlightRecording(seconds);
     for (let n = seconds; n >= 1; n -= 1) {
       if (stopped) return;
       countdownValue.value = n;
@@ -424,20 +722,77 @@ async function shoot() {
       await sleep(1000);
     }
     countdownValue.value = 0;
+    if (highlightRecording.value) {
+      await waitForHighlightLead();
+      freezeHighlightCapture();
+    }
+    flashShot.value = shot;
+    showFlash.value = true;
+    await nextTick();
     const frame = grabFrame();
     if (!frame) {
+      showFlash.value = false;
+      flashShot.value = -1;
+      highlightRecording.value = false;
+      if (!isHighlightFinalizing()) abortHighlightCapture();
       shooting.value = false;
       return;
     }
     store.addPhoto(frame);
-    if (shot < shots - 1) await sleep(350);
+    const clipDone = finishHighlightClip(shot + 1, {
+      awaitRemux: shot === shots - 1,
+    });
+    await sleep(180);
+    showFlash.value = false;
+    flashShot.value = -1;
+    if (shot === shots - 1) {
+      await clipDone;
+      printJob.value = true;
+      await sleep(460);
+      if (!stopped) await runReceiptFeed();
+      return;
+    }
+    await sleep(280);
   }
   countdownValue.value = 0;
-  if (!stopped && store.capturedPhotos.length > 0) {
-    router.push("/printing");
-    return;
-  }
   shooting.value = false;
+}
+
+function onHardwarePrinted() {
+  hardwarePrinted.value = true;
+}
+
+function runReceiptFeed() {
+  feeding.value = true;
+  feed.value = 0;
+  return new Promise<void>((resolve) => {
+    const step = () => {
+      if (stopped) {
+        resolve();
+        return;
+      }
+      if (hardwarePrinted.value) {
+        const jump = Math.max(0.07, (1 - feed.value) * 0.38);
+        feed.value = Math.min(1, feed.value + jump);
+        if (feed.value >= 0.995) {
+          feed.value = 1;
+          resolve();
+          return;
+        }
+      } else {
+        const cap = 0.84;
+        const gap = cap - feed.value;
+        if (gap > 0.001) feed.value += Math.max(0.0035, gap * 0.03);
+      }
+      feedRaf = requestAnimationFrame(step);
+    };
+    feedRaf = requestAnimationFrame(step);
+  }).then(async () => {
+    if (feedRaf) cancelAnimationFrame(feedRaf);
+    feedRaf = 0;
+    await sleep(280);
+    if (!stopped) showQr.value = true;
+  });
 }
 
 // U records this sitting as cash so Start can be pressed. A voucher
@@ -575,12 +930,16 @@ watch(
 
 onUnmounted(() => {
   stopped = true;
+  cancelHighlightLead();
+  if (!isHighlightFinalizing()) abortHighlightCapture();
+  if (feedRaf) cancelAnimationFrame(feedRaf);
   heroToken += 1;
   clearHeroTimer();
   detachHeroListeners();
-  detachCatalogListeners();
+  /* detachCatalogListeners();
   catalogObserver?.disconnect();
   catalogObserver = null;
+  */
   billAcceptor?.stop();
   billAcceptor = null;
   window.removeEventListener("keydown", onBypassKey, true);
@@ -597,18 +956,84 @@ onUnmounted(() => {
 
 <template>
   <div class="portrait-template">
-    <h1 class="screen-title kiosk-title">
-      <template v-if="portrait">Choose Your Template</template>
-      <template v-else>Choose Your<br />Template</template>
-    </h1>
+    <svg
+      class="portrait-filter-defs"
+      aria-hidden="true"
+      focusable="false"
+      width="0"
+      height="0"
+    >
+      <filter
+        id="portrait-paper-bw"
+        x="-30%"
+        y="-30%"
+        width="160%"
+        height="160%"
+        color-interpolation-filters="sRGB"
+      >
+        <feColorMatrix
+          v-if="paperPreviewMatrix"
+          type="matrix"
+          :values="paperPreviewMatrix"
+        />
+        <feComponentTransfer v-if="paperAdjustmentTable">
+          <feFuncR type="table" :tableValues="paperAdjustmentTable" />
+          <feFuncG type="table" :tableValues="paperAdjustmentTable" />
+          <feFuncB type="table" :tableValues="paperAdjustmentTable" />
+        </feComponentTransfer>
+        <feColorMatrix
+          v-if="paperSaturation"
+          type="saturate"
+          :values="paperSaturation"
+        />
+        <feOffset v-if="paperGlow" dx="0" dy="0" result="preGlow" />
+        <feColorMatrix
+          v-if="paperGlow"
+          in="preGlow"
+          type="matrix"
+          :values="paperGlow.extract"
+          result="glowHi"
+        />
+        <feGaussianBlur
+          v-if="paperGlow"
+          in="glowHi"
+          :stdDeviation="paperGlow.blur"
+          result="glowBlur"
+        />
+        <feComponentTransfer v-if="paperGlow" in="glowBlur" result="glowAmt">
+          <feFuncR type="linear" :slope="paperGlow.slopeR" intercept="0" />
+          <feFuncG type="linear" :slope="paperGlow.slopeG" intercept="0" />
+          <feFuncB type="linear" :slope="paperGlow.slopeB" intercept="0" />
+        </feComponentTransfer>
+        <feBlend v-if="paperGlow" in="preGlow" in2="glowAmt" mode="screen" />
+      </filter>
+    </svg>
+    <header v-if="!showQr" class="portrait-heading">
+      <h1 class="screen-title kiosk-title">
+        <template v-if="feeding">Printing</template>
+        <template v-else-if="portrait">Choose Your Template</template>
+        <template v-else>Choose Your<br />Template</template>
+      </h1>
+      <p class="screen-subtitle">
+        <template v-if="feeding">Your template is printing.</template>
+        <template v-else>Pick a template, pay, then start.</template>
+      </p>
+    </header>
     <p v-if="templates.length === 0" class="portrait-empty">No templates available.</p>
-    <div v-if="templates.length > 0" class="paper-pick">
+    <PrintingView v-if="printJob" embedded @printed="onHardwarePrinted" />
+    <QRScanView v-if="showQr" class="portrait-qr-stage" />
+    <div
+      v-else-if="templates.length > 0"
+      class="paper-pick"
+      :class="{ 'is-printing': feeding }"
+      :style="feeding ? { '--feed': String(feed) } : undefined"
+    >
       <button
-        v-if="hasMany"
+        v-if="hasMany && !feeding"
         type="button"
         class="paper-arrow paper-arrow--left"
         aria-label="Previous template"
-        @click="step(-1)"
+        @click="nudge(-1)"
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M15 18l-6-6 6-6" />
@@ -624,7 +1049,6 @@ onUnmounted(() => {
         :style="heroStyle"
         @pointerdown="onHeroPointerDown"
         @dragstart.prevent
-        @transitionend="onHeroTransitionEnd"
         @click.capture="onHeroClickCapture"
       >
         <TemplateLivePreview
@@ -635,22 +1059,29 @@ onUnmounted(() => {
           :live-stream="paperStream"
           :live-canon="paperCanon"
           :mirror="mirror"
+          :live-filter="paperLiveFilter"
+          :live-overlay-style="paperOverlayStyle"
+          :live-medias="paperMediaLayers"
+          :live-vignette-style="paperVignetteStyle"
+          :live-grain-style="paperGrainStyle"
           :countdown="countdownValue"
+          :flash-shot="showFlash ? flashShot : -1"
           fluid
         />
       </div>
       <button
-        v-if="hasMany"
+        v-if="hasMany && !feeding"
         type="button"
         class="paper-arrow paper-arrow--right"
         aria-label="Next template"
-        @click="step(1)"
+        @click="nudge(1)"
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M9 18l6-6-6-6" />
         </svg>
       </button>
     </div>
+    <!-- Bottom template selection
     <div v-if="templates.length > 0" class="paper-show">
       <div
         :ref="bindPaperShow"
@@ -685,7 +1116,8 @@ onUnmounted(() => {
         </div>
       </div>
     </div>
-    <footer class="portrait-dock">
+    -->
+    <footer v-if="!feeding" class="portrait-dock">
       <div v-if="store.paymentEnabled" class="portrait-dock__pay">
         <img
           v-if="paymentQrSrc"
@@ -740,6 +1172,7 @@ onUnmounted(() => {
 
 <style scoped>
 .portrait-template {
+  position: relative;
   width: 100%;
   flex: 1 1 auto;
   min-height: 0;
@@ -747,16 +1180,33 @@ onUnmounted(() => {
   flex-direction: column;
   align-items: center;
   justify-content: flex-start;
+  box-sizing: border-box;
+  /* Stay inside the wood frame and corner ornaments. */
+  padding: 0 1.65rem 0;
+}
+
+.portrait-heading {
+  margin: 1.35rem 0 0.45rem;
+  text-align: center;
 }
 
 .screen-title {
   font-family: var(--font-display);
-  font-size: 2.5rem;
+  font-size: 1.5rem;
   font-weight: 700;
-  line-height: 1.3;
+  line-height: 1.2;
   color: var(--color-brown-dark);
   text-align: center;
-  margin: 0 0 0.2rem;
+  margin: 0;
+}
+
+.screen-subtitle {
+  margin: 0.2rem 0 0;
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--color-brown);
 }
 
 .portrait-empty {
@@ -864,13 +1314,42 @@ onUnmounted(() => {
   width: 100%;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
   overflow: hidden;
+}
+
+.paper-pick.is-printing .paper-hero {
+  transform: translateY(calc(var(--feed, 0) * 112%));
+}
+
+.portrait-qr-stage {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  width: 100%;
+  height: 100%;
+  background: var(--color-cream, #f5f0e1);
+  animation: portrait-qr-in 0.6s ease both;
+}
+
+@keyframes portrait-qr-in {
+  from { opacity: 0; transform: translateY(36px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.portrait-filter-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  pointer-events: none;
 }
 
 .paper-hero {
   flex: 1 1 auto;
-  min-height: 0;
   width: 100%;
+  height: 100%;
+  min-height: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -882,7 +1361,7 @@ onUnmounted(() => {
 }
 
 .paper-hero.is-settling {
-  transition: transform 0.34s cubic-bezier(0.22, 0.82, 0.24, 1);
+  transition: opacity 0.28s ease;
 }
 
 .paper-hero.is-dragging {
@@ -909,10 +1388,16 @@ onUnmounted(() => {
   margin-top: -24px;
   padding: 0;
   border: none;
-  border-radius: 50%;
-  background: rgba(255, 248, 236, 0.88);
-  color: var(--color-brown-dark);
+  border-radius: 14px;
+  background: linear-gradient(180deg, var(--color-wood) 0%, var(--color-wood-dark) 100%);
+  color: var(--color-cream, #fbf2de);
+  box-shadow: inset 0 1px 0 rgba(255, 248, 236, 0.28), 0 2px 0 rgba(0, 0, 0, 0.35);
   cursor: pointer;
+}
+
+.paper-arrow:active {
+  background: var(--color-wood-dark);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.35);
 }
 
 .paper-arrow svg {
@@ -933,11 +1418,15 @@ onUnmounted(() => {
   z-index: 40;
   flex-shrink: 0;
   align-self: stretch;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
-  gap: 0.85rem;
-  margin: 0 -1.25rem;
-  padding: 0.7rem 0.95rem 0.85rem;
+  gap: 0.65rem;
+  /* Cancel this screen's side inset and the template page padding. */
+  width: calc(100% + 1.65rem + 1.65rem + 1.25rem + 1.25rem);
+  margin-left: calc(-1.65rem - 1.25rem);
+  margin-right: calc(-1.65rem - 1.25rem);
+  padding: 0.5rem 0.8rem 0.55rem;
   background: linear-gradient(180deg, var(--color-wood) 0%, var(--color-wood-dark) 100%);
   color: rgba(251, 242, 222, 0.78);
   box-shadow: inset 0 1px 0 rgba(0, 0, 0, 0.35);
@@ -952,8 +1441,8 @@ onUnmounted(() => {
 }
 
 .portrait-dock__qr {
-  width: 9rem;
-  height: 9rem;
+  width: 7.4rem;
+  height: 7.4rem;
   flex: 0 0 auto;
   object-fit: contain;
   background: #fff;
@@ -984,9 +1473,9 @@ onUnmounted(() => {
 .portrait-dock__instruction {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 0.95rem;
+  font-size: 0.86rem;
   font-weight: 700;
-  line-height: 1.25;
+  line-height: 1.2;
   color: var(--color-cream, #fbf2de);
 }
 
@@ -1000,8 +1489,8 @@ onUnmounted(() => {
 .portrait-dock__input {
   flex: 1 1 7rem;
   min-width: 0;
-  height: 2.6rem;
-  padding: 0 0.7rem;
+  height: 2.25rem;
+  padding: 0 0.6rem;
   border: 1px solid rgba(255, 248, 236, 0.28);
   border-radius: 8px;
   background: #2a211a;
@@ -1015,7 +1504,7 @@ onUnmounted(() => {
 }
 
 .portrait-dock__apply {
-  height: 2.6rem;
+  height: 2.25rem;
   padding: 0 0.8rem;
   border: none;
   border-radius: 8px;
@@ -1045,17 +1534,17 @@ onUnmounted(() => {
 }
 
 .portrait-dock__shoot {
-  flex: 0 0 9rem;
-  width: 9rem;
-  height: 9rem;
-  min-width: 9rem;
+  flex: 0 0 7.4rem;
+  width: 7.4rem;
+  height: 7.4rem;
+  min-width: 7.4rem;
   padding: 0;
   border: none;
-  border-radius: 14px;
+  border-radius: 12px;
   background: #e4c48a;
   color: #1c140e;
   font-family: var(--font-display);
-  font-size: 1.45rem;
+  font-size: 1.25rem;
   font-weight: 700;
   cursor: pointer;
 }

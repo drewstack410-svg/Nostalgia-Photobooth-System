@@ -571,14 +571,14 @@ function dotsCount() {
         <div class="shoot-filters">
           <div class="shoot-filter-row">
             <span
-              v-for="(f, i) in store.activeFilters.slice(0, 4)"
+              v-for="(f, i) in store.guestFilters.slice(0, 4)"
               :key="f.id"
               class="shoot-filter-btn"
               :class="[filterToneClass(f), { active: i === 0 }]"
             >
               {{ f.name }}
             </span>
-            <span v-if="!store.activeFilters.length" class="shoot-filter-btn">
+            <span v-if="!store.guestFilters.length" class="shoot-filter-btn">
               Filter
             </span>
           </div>

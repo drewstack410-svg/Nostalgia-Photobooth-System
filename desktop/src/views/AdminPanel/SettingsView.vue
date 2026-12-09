@@ -37,6 +37,12 @@ import type {
   PaperOrientation,
 } from "@/utils/printLayout";
 import { prepareFrameCanvas } from "@/utils/pngAlpha";
+import {
+  listVideoInputs,
+  openVideoStream,
+  stopWebcamTracks,
+  webcamErrorMessage,
+} from "@/utils/openCamera";
 import TemplatePreview from "@/components/TemplatePreview.vue";
 import TemplateLayoutEditor from "@/components/TemplateLayoutEditor.vue";
 import AdminFormModal from "@/components/AdminFormModal.vue";
@@ -190,6 +196,107 @@ function toggleCameraDetection(e: Event) {
   store.setCameraDetectionEnabled((e.target as HTMLInputElement).checked);
 }
 
+const showWebcamModal = ref(false);
+const webcamDevices = ref<{ id: string; label: string }[]>([]);
+const webcamListError = ref("");
+const webcamPreviewError = ref("");
+const webcamLoading = ref(false);
+const webcamPreviewRef = ref<HTMLVideoElement | null>(null);
+let webcamPreviewStream: MediaStream | null = null;
+let webcamPreviewGen = 0;
+let webcamOpenChain: Promise<void> = Promise.resolve();
+
+function stopWebcamPreview() {
+  stopWebcamTracks(webcamPreviewStream);
+  webcamPreviewStream = null;
+  if (webcamPreviewRef.value) webcamPreviewRef.value.srcObject = null;
+}
+
+async function refreshWebcams() {
+  await webcamOpenChain;
+  stopWebcamPreview();
+  webcamLoading.value = true;
+  webcamListError.value = "";
+  try {
+    const cams = await listVideoInputs();
+    webcamDevices.value = cams.map((cam, index) => ({
+      id: cam.deviceId,
+      label: cam.label || `Camera ${index + 1}`,
+    }));
+    if (!cams.length) {
+      webcamListError.value = "No webcam was found on this computer.";
+    }
+  } catch (err) {
+    webcamListError.value = webcamErrorMessage(err);
+  } finally {
+    webcamLoading.value = false;
+  }
+}
+
+function startWebcamPreview(): Promise<void> {
+  const gen = ++webcamPreviewGen;
+  webcamPreviewError.value = "";
+  const run = webcamOpenChain.then(async () => {
+    if (gen !== webcamPreviewGen) return;
+    stopWebcamPreview();
+    webcamPreviewError.value = "";
+    const chosen = store.webcamDeviceId;
+    try {
+      const media = await openVideoStream(null, chosen || undefined, !chosen);
+      if (gen !== webcamPreviewGen) {
+        stopWebcamTracks(media);
+        return;
+      }
+      webcamPreviewStream = media;
+      await nextTick();
+      const el = webcamPreviewRef.value;
+      if (!el || gen !== webcamPreviewGen) {
+        stopWebcamTracks(media);
+        webcamPreviewStream = null;
+        return;
+      }
+      el.srcObject = media;
+      el.muted = true;
+      await el.play().catch(() => {});
+    } catch (err) {
+      if (gen !== webcamPreviewGen) return;
+      webcamPreviewError.value = webcamErrorMessage(err);
+    }
+  });
+  webcamOpenChain = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
+async function onRefreshWebcams() {
+  await refreshWebcams();
+  await startWebcamPreview();
+}
+
+function onWebcamChange(event: Event) {
+  const id = (event.target as HTMLSelectElement).value;
+  const found = webcamDevices.value.find((device) => device.id === id);
+  store.setWebcamDevice(id, found?.label || "");
+  void startWebcamPreview();
+}
+
+function toggleWebcamMirror(event: Event) {
+  store.setMirror((event.target as HTMLInputElement).checked);
+}
+
+watch(showWebcamModal, (open) => {
+  if (!open) {
+    stopWebcamPreview();
+    return;
+  }
+  void (async () => {
+    await refreshWebcams();
+    await startWebcamPreview();
+  })();
+});
+
 function togglePaymentEnabled(e: Event) {
   store.setPaymentEnabled((e.target as HTMLInputElement).checked);
 }
@@ -245,6 +352,7 @@ const summary = computed(() => {
     paymentQr: store.paymentQrUrl ? "QR uploaded" : "Not set — shows the amount",
     frame: FRAME_LABELS[cameraFrameStyle.value] ?? "Wooden",
     camera: store.cameraDetectionEnabled ? "Canon, then webcam" : "Webcam only",
+    webcam: store.webcamDeviceLabel || "System default",
     printer: `${store.primaryPrinterName || "System default"}${
       store.secondaryPrinterName ? ` + ${store.secondaryPrinterName}` : ""
     } · ${copies} ${copies === 1 ? "copy" : "copies"}`,
@@ -336,6 +444,7 @@ onMounted(async () => {
 onUnmounted(() => {
   unsubscribeBridge?.();
   unsubscribeBridge = null;
+  stopWebcamPreview();
   // Never leave a screen-capture stream running behind the admin panel.
   stopMiddlewareView();
 });
@@ -1097,6 +1206,7 @@ function fillAddTemplateForm(partial: {
   paperHeightIn?: number;
   price?: number;
   frameImageUrl?: string;
+  sheetBackgroundUrl?: string;
   frameRows?: number;
   frameCols?: number;
   photoCount?: number;
@@ -1136,6 +1246,9 @@ function fillAddTemplateForm(partial: {
   if (partial.frameImageUrl !== undefined) {
     newTemplateFrameImageUrl.value = partial.frameImageUrl;
   }
+  if (partial.sheetBackgroundUrl !== undefined) {
+    newTemplateBackgroundUrl.value = partial.sheetBackgroundUrl;
+  }
   if (partial.mediaOverlays) {
     layoutMediaOverlays.value = partial.mediaOverlays.map((layer) => ({ ...layer }));
   }
@@ -1172,6 +1285,7 @@ function openLayoutEditor(t: Template) {
     paperHeightIn: t.paperHeightIn,
     price: dashboardStore.priceByTemplateId[t.id] ?? 0,
     frameImageUrl: t.frameImageUrl || "",
+    sheetBackgroundUrl: t.sheetBackgroundUrl || "",
     frameRows: t.frameRows || 2,
     frameCols: t.frameCols || 2,
     photoCount: t.photoCount,
@@ -1425,6 +1539,7 @@ async function clearLayoutEditor() {
 }
 const newTemplateName = ref("");
 const newTemplateFrameImageUrl = ref("");
+const newTemplateBackgroundUrl = ref("");
 
 type LayoutMediaDraft = FilterMediaOverlay & { previewUrl?: string };
 const layoutMediaOverlays = ref<LayoutMediaDraft[]>([]);
@@ -1977,9 +2092,12 @@ async function redrawTemplatePreview() {
   const canvas = templatePreviewCanvasRef.value;
   if (!canvas) return;
 
-  const [frameImg, sampleImg] = await Promise.all([
-    newTemplateFrameImageUrl.value
+  const [frameImg, backgroundImg, sampleImg] = await Promise.all([
+    newTemplateFrameImageUrl.value && !newTemplateBackgroundUrl.value
       ? loadImageEl(newTemplateFrameImageUrl.value).catch(() => null)
+      : Promise.resolve(null),
+    newTemplateBackgroundUrl.value
+      ? loadImageEl(newTemplateBackgroundUrl.value).catch(() => null)
       : Promise.resolve(null),
     newTemplatePreviewPhotoUrl.value
       ? loadImageEl(newTemplatePreviewPhotoUrl.value).catch(() => getPlaceholderSampleImage())
@@ -1996,7 +2114,9 @@ async function redrawTemplatePreview() {
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  if (!frameImg) {
+  if (backgroundImg) {
+    ctx.drawImage(backgroundImg, 0, 0, canvas.width, canvas.height);
+  } else if (!frameImg) {
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
@@ -2025,7 +2145,7 @@ async function redrawTemplatePreview() {
   // 2×6 cut's full-sheet-vs-per-strip duplication — see PrintingView's
   // frameIsFullSheet — since that's a print-time concern, not a design
   // one: either way, this shows the ONE strip's design faithfully.)
-  if (newTemplateFrameImageUrl.value) {
+  if (newTemplateFrameImageUrl.value && !newTemplateBackgroundUrl.value) {
     const prepared = await prepareFrameCanvas(newTemplateFrameImageUrl.value).catch(
       () => null,
     );
@@ -2056,6 +2176,7 @@ watch(
     newTemplateOffsetX,
     newTemplateOffsetY,
     newTemplateFrameImageUrl,
+    newTemplateBackgroundUrl,
     newTemplatePreviewPhotoUrl,
   ],
   () => {
@@ -2176,6 +2297,7 @@ function openPhotoLayoutFromAddForm() {
         ? newTemplatePaperHeightIn.value
         : undefined,
     frameImageUrl: newTemplateFrameImageUrl.value.trim() || undefined,
+    sheetBackgroundUrl: newTemplateBackgroundUrl.value.trim() || undefined,
     frameRows,
     frameCols,
     cellMargin: Math.max(0, newTemplateCellMargin.value || 0),
@@ -2196,6 +2318,7 @@ function openAddTemplateModal() {
   addTemplateEditId.value = null;
   newTemplateName.value = "";
   newTemplateFrameImageUrl.value = "";
+  newTemplateBackgroundUrl.value = "";
   newTemplateCells.value = [];
   newTemplateShots.value = null;
   newTemplateFitMode.value = "contain";
@@ -2223,7 +2346,13 @@ function onFrameImageChange(event: Event) {
   if (!file || !file.type.startsWith("image/")) return;
   const reader = new FileReader();
   reader.onload = () => {
-    newTemplateFrameImageUrl.value = reader.result as string;
+    const url = reader.result as string;
+    if (newTemplatePaperOrientation.value === "portrait") {
+      newTemplateBackgroundUrl.value = url;
+      newTemplateFrameImageUrl.value = "";
+    } else {
+      newTemplateFrameImageUrl.value = url;
+    }
   };
   reader.readAsDataURL(file);
 }
@@ -2236,7 +2365,7 @@ async function clearFrameImage() {
   });
   if (!ok) return;
   newTemplateFrameImageUrl.value = "";
-  if (frameImageInputRef.value) frameImageInputRef.value.value = "";
+  newTemplateBackgroundUrl.value = "";
 }
 
 function onThumbnailDefaultChange(event: Event) {
@@ -2325,7 +2454,9 @@ async function submitAddTemplate() {
   // template has neither a custom thumbnail nor a frame image (see
   // TemplatePreview.vue) — derive it instead of asking for it twice.
   const layout: "vertical" | "horizontal" = frameCols > frameRows ? "horizontal" : "vertical";
-  const frameImageUrl = newTemplateFrameImageUrl.value.trim() || undefined;
+  const frameImageUrl = newTemplateBackgroundUrl.value.trim()
+    ? undefined
+    : newTemplateFrameImageUrl.value.trim() || undefined;
   const thumbnailDefaultUrl =
     newTemplateThumbnailDefaultUrl.value.trim() || undefined;
   const thumbnailActiveUrl =
@@ -2357,6 +2488,7 @@ async function submitAddTemplate() {
         ? newTemplatePaperHeightIn.value
         : undefined,
     frameImageUrl,
+    sheetBackgroundUrl: newTemplateBackgroundUrl.value.trim() || undefined,
     frameRows,
     frameCols,
     cellMargin: Math.max(0, newTemplateCellMargin.value || 0),
@@ -2579,6 +2711,13 @@ function templatePriceLabel(id: string): string {
               @change="toggleCameraDetection"
             />
           </label>
+          <button type="button" class="set-row" @click="showWebcamModal = true">
+            <span class="set-row__text">
+              <span class="set-row__title">Webcam</span>
+              <span class="set-row__value">{{ summary.webcam }}</span>
+            </span>
+            <span class="set-row__chev" aria-hidden="true">›</span>
+          </button>
           <button type="button" class="set-row" @click="openPrinterModal">
             <span class="set-row__text">
               <span class="set-row__title">Printers</span>
@@ -3489,6 +3628,9 @@ function templatePriceLabel(id: string): string {
                   @change="renameFilter(f.id, $event)"
                   @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
                 />
+                <span v-if="f.boothModes?.length" class="filters-table-modes">
+                  {{ f.boothModes.map((mode) => boothModeShort(mode)).join(", ") }} only
+                </span>
               </td>
               <td>
                 <label class="filters-table-status">
@@ -3955,6 +4097,71 @@ function templatePriceLabel(id: string): string {
       </div>
     </AdminFormModal>
 
+    <AdminFormModal
+      v-model:open="showWebcamModal"
+      title="Webcam"
+      description="Choose the computer camera used when Canon detection is off, or when no Canon camera is connected."
+    >
+      <div class="webcam-settings">
+        <video
+          ref="webcamPreviewRef"
+          class="webcam-preview"
+          :class="{ 'webcam-preview--mirror': store.mirrorMode }"
+          autoplay
+          muted
+          playsinline
+        />
+        <p v-if="webcamPreviewError" class="form-error">{{ webcamPreviewError }}</p>
+
+        <label class="form-label" for="webcam-device">Camera</label>
+        <div v-if="webcamLoading" class="printer-loading">Looking for cameras…</div>
+        <select
+          v-else
+          id="webcam-device"
+          class="form-select"
+          :value="store.webcamDeviceId"
+          @change="onWebcamChange"
+        >
+          <option value="">System default</option>
+          <option
+            v-for="device in webcamDevices"
+            :key="device.id"
+            :value="device.id"
+          >
+            {{ device.label }}
+          </option>
+        </select>
+        <p v-if="webcamListError" class="form-error">{{ webcamListError }}</p>
+        <p
+          v-else-if="store.webcamDeviceId && !webcamDevices.some((d) => d.id === store.webcamDeviceId)"
+          class="form-hint form-hint-block"
+        >
+          The saved camera is not connected. Choose another, or use the system default.
+        </p>
+
+        <div class="webcam-settings__actions">
+          <button type="button" class="btn-clear-bg" @click="onRefreshWebcams">
+            Refresh cameras
+          </button>
+        </div>
+
+        <label class="set-row set-row--toggle webcam-settings__mirror">
+          <span class="set-row__text">
+            <span class="set-row__title">Mirror preview</span>
+            <span class="set-row__value">Flip the live image left to right</span>
+          </span>
+          <input
+            type="checkbox"
+            class="set-switch"
+            role="switch"
+            :checked="store.mirrorMode"
+            aria-label="Mirror webcam preview"
+            @change="toggleWebcamMirror"
+          />
+        </label>
+      </div>
+    </AdminFormModal>
+
     <!-- Printer modal -->
     <AdminFormModal
       v-model:open="showPrinterModal"
@@ -4177,7 +4384,8 @@ function templatePriceLabel(id: string): string {
                 ref="layoutEditorRef"
                 v-model="newTemplateCells"
                 :photo-count="shotPlan.shots"
-                :frame-image-url="newTemplateFrameImageUrl || undefined"
+                :frame-image-url="newTemplateBackgroundUrl ? undefined : newTemplateFrameImageUrl || undefined"
+                :sheet-background-url="newTemplateBackgroundUrl || undefined"
                 :paper-size="newTemplatePaperSize"
                 :paper-width-in="newTemplatePaperWidthIn"
                 :paper-height-in="newTemplatePaperHeightIn"
@@ -4193,6 +4401,7 @@ function templatePriceLabel(id: string): string {
                 embedded
                 @slot-zoom-state="onSlotZoomState"
                 @update:frame-image-url="(url) => { newTemplateFrameImageUrl = url; }"
+                @update:background-image-url="(url) => { newTemplateBackgroundUrl = url; if (url) newTemplateFrameImageUrl = ''; }"
                 @update:paper-size="(size) => { applyPaperSizeToForm(size); }"
                 @update:photo-count="(n) => { newTemplateShots = n; }"
                 @update:layout-name="(n) => { if (n) newTemplateName = n; }"
@@ -4489,13 +4698,24 @@ function templatePriceLabel(id: string): string {
                 <h4 id="tpl-sec-art" class="tpl-sec__title">Artwork</h4>
                 <div class="tpl-art">
                   <div class="tpl-art__item">
-                    <span class="tpl-label">Frame</span>
+                    <span class="tpl-label">{{
+                      newTemplatePaperOrientation === "portrait" ? "Background" : "Frame"
+                    }}</span>
                     <div
                       class="upload-card tpl-tile"
-                      :class="{ 'upload-card--filled': newTemplateFrameImageUrl }"
+                      :class="{
+                        'upload-card--filled':
+                          newTemplatePaperOrientation === 'portrait'
+                            ? newTemplateBackgroundUrl
+                            : newTemplateFrameImageUrl,
+                      }"
                       role="button"
                       tabindex="0"
-                      aria-label="Frame image, PNG with transparent windows"
+                      :aria-label="
+                        newTemplatePaperOrientation === 'portrait'
+                          ? 'Background photo for the portrait sheet'
+                          : 'Frame image, PNG with transparent windows'
+                      "
                       @click="triggerFrameInput()"
                       @keydown.enter.prevent="triggerFrameInput()"
                     >
@@ -4506,8 +4726,12 @@ function templatePriceLabel(id: string): string {
                         class="upload-card-input"
                         @change="onFrameImageChange"
                       />
-                      <template v-if="newTemplateFrameImageUrl">
-                        <img :src="newTemplateFrameImageUrl" alt="Frame" class="upload-card-preview" />
+                      <template v-if="newTemplatePaperOrientation === 'portrait' ? newTemplateBackgroundUrl : newTemplateFrameImageUrl">
+                        <img
+                          :src="newTemplatePaperOrientation === 'portrait' ? newTemplateBackgroundUrl : newTemplateFrameImageUrl"
+                          alt="Sheet artwork"
+                          class="upload-card-preview"
+                        />
                         <button
                           type="button"
                           class="upload-card-remove"
@@ -5519,6 +5743,14 @@ function templatePriceLabel(id: string): string {
   font-weight: 600;
   color: var(--color-brown-dark);
   min-width: 8rem;
+}
+
+.filters-table-modes {
+  display: block;
+  margin-top: 0.15rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--color-brown-light);
 }
 
 .filters-table-name-input {
@@ -6586,6 +6818,42 @@ html[data-orientation="portrait"] .add-template-modal {
   margin-left: auto;
 }
 
+.tpl-foot .btn {
+  padding: 0.55rem 1.15rem;
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+  font-weight: 600;
+  line-height: 1.2;
+  border-radius: 8px;
+  border: 2px solid var(--color-brown-light);
+  background: var(--color-cream-dark, #f3ead8);
+  color: var(--color-brown-dark);
+  cursor: pointer;
+  transition: background 0.2s ease, color 0.2s ease, border-color 0.2s ease;
+}
+
+.tpl-foot .btn-secondary:hover {
+  background: var(--color-brown-light);
+  border-color: var(--color-brown);
+  color: var(--color-cream);
+}
+
+.tpl-foot .btn-danger {
+  background: transparent;
+  color: #8f2d2d;
+  border-color: #c47878;
+}
+
+.tpl-foot .btn-danger:hover {
+  background: #8f2d2d;
+  border-color: #8f2d2d;
+  color: var(--color-cream);
+}
+
+.tpl-foot .btn-primary:hover {
+  filter: brightness(1.05);
+}
+
 .template-booths {
   margin: 0.15rem 0 0;
   font-size: 0.72rem;
@@ -7266,6 +7534,33 @@ html[data-orientation="portrait"] .add-template-modal {
   display: flex;
   flex-direction: column;
   gap: 1.5rem;
+}
+
+.webcam-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.webcam-preview {
+  width: 100%;
+  max-height: 280px;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  background: #1a120c;
+  border-radius: 12px;
+}
+
+.webcam-preview--mirror {
+  transform: scaleX(-1);
+}
+
+.webcam-settings__actions {
+  display: flex;
+}
+
+.webcam-settings__mirror {
+  margin-top: 0.25rem;
 }
 
 /* Cut-mode driver setup block — appears when DNP 2-inch cut is selected */

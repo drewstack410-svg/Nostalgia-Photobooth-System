@@ -245,6 +245,11 @@ export interface Template {
   cellGap?: number;
   frameImageUrl?: string;
   /**
+   * Full-sheet artwork behind the photo slots. Used instead of a frame
+   * overlay when the design is a background, not a window PNG.
+   */
+  sheetBackgroundUrl?: string;
+  /**
    * Extra PNG / JPEG / MP4 / MOV layers drawn over the finished sheet,
    * above the frame. Separate from `frameImageUrl`, which still drives
    * the photo windows.
@@ -524,6 +529,11 @@ export interface CameraFilter {
   adjustments?: FilterAdjustments;
   /** Lightroom neighbourhood tools (texture, clarity, sharpen, NR, lens). */
   lrSpatial?: LrSpatialLook;
+  /**
+   * Booth types that offer this filter. Empty or absent = every type.
+   * The built-in B&W filter is newspaper only.
+   */
+  boothModes?: BoothMode[];
 }
 
 // -----------------------------------------------------------------------------
@@ -571,6 +581,7 @@ const STORAGE_KEY_RETAKES_PER_SESSION = "nostalgia-retakes-per-session";
 /** Upper bound for the admin retake setting. */
 export const MAX_RETAKES_PER_SESSION = 5;
 const STORAGE_KEY_CAMERA_DETECTION = "nostalgia-camera-detection";
+const STORAGE_KEY_MIRROR = "nostalgia-mirror-mode";
 
 // -----------------------------------------------------------------------------
 // Built-in templates (hardcoded from assets in public/strip-frame/)
@@ -643,12 +654,36 @@ const DEFAULT_FILTERS: CameraFilter[] = [
   // sepia4 LUT as the one — admins can still upload other variants
   // through the customize panel.
   { id: "default-sepia",    name: "Sepia",    effectType: "cube",     isActive: true, cubeData: "/luts/sepia4.cube", baseFilter: "sepia" },
-  { id: "default-bw",       name: "B & W",    effectType: "bw",       isActive: true },
+  { id: "default-bw",       name: "B & W",    effectType: "bw",       isActive: true, boothModes: ["newspaper"] },
   { id: "default-fujifilm", name: "Fujifilm", effectType: "fujifilm",  isActive: true },
 ];
 
 export function isDefaultFilter(id: string): boolean {
   return typeof id === "string" && id.startsWith("default-");
+}
+
+/** Empty boothModes means the filter is offered for every booth type. */
+export function filterFitsBoothMode(
+  filter: Pick<CameraFilter, "boothModes">,
+  mode: BoothMode | null | undefined,
+): boolean {
+  const modes = filter.boothModes;
+  if (!modes || modes.length === 0) return true;
+  if (!mode) return false;
+  return modes.includes(mode);
+}
+
+/** Newspaper starts on B&W. Every other booth starts on Original. */
+export function preferredFilterId(
+  filters: CameraFilter[],
+  mode: BoothMode | null | undefined,
+): string {
+  if (mode === "newspaper") {
+    const bw = filters.find((f) => f.effectType === "bw" || f.id === "default-bw");
+    if (bw) return bw.id;
+  }
+  const original = filters.find((f) => f.effectType === "original");
+  return original?.id ?? filters[0]?.id ?? "default-original";
 }
 
 // -----------------------------------------------------------------------------
@@ -1019,6 +1054,33 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   function setCameraDetectionEnabled(enabled: boolean) {
     cameraDetectionEnabled.value = enabled;
     localStorage.setItem(STORAGE_KEY_CAMERA_DETECTION, String(enabled));
+  }
+
+  // Webcam used when Canon detection is off, or when no Canon camera connects.
+  // Empty id means the system default (first camera that opens).
+  const webcamDeviceId = ref("");
+  const webcamDeviceLabel = ref("");
+  function loadWebcamDevice() {
+    try {
+      const raw = localStorage.getItem("nostalgia-webcam-device");
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { id?: string; label?: string };
+      webcamDeviceId.value = parsed.id || "";
+      webcamDeviceLabel.value = parsed.label || "";
+    } catch {
+      /* ignore a corrupt value */
+    }
+  }
+  function setWebcamDevice(id: string, label = "") {
+    webcamDeviceId.value = id;
+    webcamDeviceLabel.value = label;
+    if (!id) localStorage.removeItem("nostalgia-webcam-device");
+    else localStorage.setItem("nostalgia-webcam-device", JSON.stringify({ id, label }));
+  }
+
+  function loadMirror() {
+    const saved = localStorage.getItem(STORAGE_KEY_MIRROR);
+    if (saved !== null) mirrorMode.value = saved === "true";
   }
 
   // ---- Admin access PIN ----
@@ -2025,6 +2087,12 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
       .sort((a, b) => a.name.localeCompare(b.name)),
   );
 
+  /** Active filters the guest can pick for the booth type in progress. */
+  const guestFilters = computed(() => {
+    const mode = useGalleryEventsStore().captureBoothMode;
+    return activeFilters.value.filter((f) => filterFitsBoothMode(f, mode));
+  });
+
   function loadCustomize() {
     try {
       const logo = localStorage.getItem(STORAGE_KEY_LOGO);
@@ -2067,6 +2135,8 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
             const savedLayers = filterMediaOverlays(saved);
             if (savedLayers.length) merged.mediaOverlays = savedLayers;
             if (saved.adjustments) merged.adjustments = clampAdjustments(saved.adjustments);
+            const spatial = parseLrSpatial(saved.lrSpatial);
+            if (spatial) merged.lrSpatial = spatial;
             return merged;
           });
           const custom = stored
@@ -3348,6 +3418,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
       | "paperWidthIn"
       | "paperHeightIn"
       | "frameImageUrl"
+      | "sheetBackgroundUrl"
       | "mediaOverlays"
       | "cells"
       | "layout"
@@ -3389,6 +3460,9 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
           : {}),
         ...(patch.frameImageUrl !== undefined
           ? { frameImageUrl: patch.frameImageUrl }
+          : {}),
+        ...(patch.sheetBackgroundUrl !== undefined
+          ? { sheetBackgroundUrl: patch.sheetBackgroundUrl }
           : {}),
         ...(patch.mediaOverlays !== undefined
           ? { mediaOverlays: patch.mediaOverlays }
@@ -3657,6 +3731,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
 
   function setMirror(mirror: boolean) {
     mirrorMode.value = mirror;
+    localStorage.setItem(STORAGE_KEY_MIRROR, String(mirror));
   }
 
   // ---- Recent strips actions ----
@@ -3828,6 +3903,8 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   loadAdminPin();
   loadTimingSettings();
   loadCameraDetection();
+  loadWebcamDevice();
+  loadMirror();
   loadPaymentEnabled();
   loadScales();
   loadWelcomeLayout();
@@ -3861,6 +3938,9 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     mirrorMode,
     cameraDetectionEnabled,
     setCameraDetectionEnabled,
+    webcamDeviceId,
+    webcamDeviceLabel,
+    setWebcamDevice,
     recentStrips,
     currentPhotoIndex,
     requiredPhotos,
@@ -3889,6 +3969,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     importedFonts,
     filters,
     activeFilters,
+    guestFilters,
     cameraFrameStyle,
     cameraFrameColor,
     cameraFrameSvgUrl,
