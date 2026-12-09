@@ -1377,6 +1377,12 @@ onUnmounted(() => {
   user-select: none;
 }
 
+.paper-hero :deep(.tlp-active::before) {
+  content: none;
+  animation: none;
+  box-shadow: none;
+}
+
 .paper-arrow {
   position: absolute;
   top: 50%;
