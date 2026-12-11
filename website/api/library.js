@@ -10,7 +10,7 @@ const https = require("https");
 const EMPTY_SHA256 =
   "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-const MEDIA = /\.(jpe?g|png|gif|webp|mp4|webm|mov)$/i;
+const IMAGE = /\.(jpe?g|png|gif|webp)$/i;
 
 function hmac(key, data) {
   return crypto.createHmac("sha256", key).update(data, "utf8").digest();
@@ -227,29 +227,41 @@ module.exports = async function handler(req, res) {
   }
 
   const prefix = cfg.folder ? `${cfg.folder}/` : "";
-  const token = url.searchParams.get("token") || "";
+  let token = url.searchParams.get("token") || "";
   try {
-    const page = await listPage(cfg, prefix, token);
-    const items = page.contents
-      .filter((o) => MEDIA.test(o.key))
+    const collected = [];
+    let truncated = false;
+    for (let pageNo = 0; pageNo < 30; pageNo++) {
+      const page = await listPage(cfg, prefix, token);
+      for (const object of page.contents) {
+        if (IMAGE.test(object.key)) collected.push(object);
+      }
+      if (!page.truncated || !page.next) {
+        truncated = false;
+        token = "";
+        break;
+      }
+      token = page.next;
+      truncated = true;
+    }
+    const items = collected
       .map((o) => {
         const name = o.key.split("/").pop() || o.key;
-        const kind = /\.(mp4|webm|mov)$/i.test(o.key) ? "video" : "image";
         return {
           key: o.key,
           name,
-          kind,
+          kind: "image",
           size: o.size,
           lastModified: o.lastModified,
           url: `${cfg.publicUrl}/${o.key.split("/").map(encodeURIComponent).join("/")}`,
         };
       })
       .sort((a, b) => (a.lastModified < b.lastModified ? 1 : -1));
-    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("Cache-Control", "private, max-age=60");
     res.status(200).json({
       items,
-      truncated: page.truncated,
-      nextToken: page.next || "",
+      truncated,
+      nextToken: token,
     });
   } catch (err) {
     res.status(502).json({

@@ -77,16 +77,57 @@
       .lib-more {
         margin-top: 20px;
       }
+      .lib-filters {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin: 0 0 8px;
+      }
+      .lib-filters input,
+      .lib-filters select {
+        border: 0;
+        border-radius: var(--radius-pill);
+        padding: 10px 14px;
+        font: inherit;
+        background: #fff;
+        color: var(--ink);
+      }
+      .lib-filters input[type="search"] {
+        flex: 1 1 180px;
+        min-width: 160px;
+      }
     </style>
   </head>
   <body>
     <main class="lib">
       <h1>All photos and videos</h1>
-      <p class="lib-lead" id="lead">Enter the library key to load every file in the booth folder.</p>
+      <p class="lib-lead" id="lead">Enter the library key to load every image in the booth folder. Pictures open from Cloudflare, not through Vercel.</p>
       <form class="lib-gate" id="gate">
         <input id="key" type="password" autocomplete="current-password" placeholder="Library key" required />
         <button type="submit">Open</button>
       </form>
+      <div class="lib-filters" id="filters" hidden>
+        <input id="search" type="search" placeholder="Search name" />
+        <select id="kind">
+          <option value="all">All types</option>
+          <option value="print">Prints</option>
+          <option value="capture">Captures</option>
+          <option value="full">Full frames</option>
+          <option value="gif">GIFs</option>
+        </select>
+        <select id="when">
+          <option value="all">Any date</option>
+          <option value="today">Today</option>
+          <option value="7">Last 7 days</option>
+          <option value="30">Last 30 days</option>
+          <option value="day">One day</option>
+        </select>
+        <input id="day" type="date" hidden />
+        <select id="sort">
+          <option value="new">Newest first</option>
+          <option value="old">Oldest first</option>
+        </select>
+      </div>
       <p class="lib-status" id="status" hidden></p>
       <div class="lib-grid" id="grid"></div>
       <button class="lib-more" id="more" type="button" hidden>Load more</button>
@@ -98,7 +139,14 @@
       const grid = document.getElementById("grid");
       const moreBtn = document.getElementById("more");
       const lead = document.getElementById("lead");
+      const filtersEl = document.getElementById("filters");
+      const searchInput = document.getElementById("search");
+      const kindInput = document.getElementById("kind");
+      const whenInput = document.getElementById("when");
+      const dayInput = document.getElementById("day");
+      const sortInput = document.getElementById("sort");
       let nextToken = "";
+      let items = [];
       let key = sessionStorage.getItem("nostalgia-library-key") || "";
 
       function setStatus(text) {
@@ -106,35 +154,84 @@
         statusEl.textContent = text;
       }
 
-      function addItem(item) {
-        const card = document.createElement("a");
-        card.className = "lib-card";
-        card.href = item.url;
-        card.target = "_blank";
-        card.rel = "noopener";
-        if (item.kind === "video") {
-          const video = document.createElement("video");
-          video.src = item.url;
-          video.controls = true;
-          video.preload = "metadata";
-          video.playsInline = true;
-          card.appendChild(video);
-        } else {
+      function fileKind(name) {
+        if (/_print\./i.test(name)) return "print";
+        if (/_gif\./i.test(name)) return "gif";
+        if (/_full\./i.test(name)) return "full";
+        return "capture";
+      }
+
+      function startOfDay(date) {
+        return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+      }
+
+      function matchesWhen(time) {
+        const mode = whenInput.value;
+        if (mode === "all" || !time) return mode === "all";
+        const day = startOfDay(new Date(time));
+        const today = startOfDay(new Date());
+        if (mode === "today") return day === today;
+        if (mode === "7") return day >= today - 6 * 86400000;
+        if (mode === "30") return day >= today - 29 * 86400000;
+        if (mode === "day" && dayInput.value) {
+          const picked = startOfDay(new Date(dayInput.value + "T00:00:00"));
+          return day === picked;
+        }
+        return true;
+      }
+
+      function visibleItems() {
+        const query = searchInput.value.trim().toLowerCase();
+        const kind = kindInput.value;
+        const list = items.filter((item) => {
+          if (kind !== "all" && fileKind(item.name) !== kind) return false;
+          if (query && item.name.toLowerCase().indexOf(query) === -1) return false;
+          if (!matchesWhen(item.lastModified)) return false;
+          return true;
+        });
+        list.sort((a, b) => {
+          const left = a.lastModified || "";
+          const right = b.lastModified || "";
+          return sortInput.value === "old" ? (left < right ? -1 : 1) : (left < right ? 1 : -1);
+        });
+        return list;
+      }
+
+      function render() {
+        const shown = visibleItems();
+        grid.innerHTML = "";
+        for (const item of shown) {
+          const card = document.createElement("a");
+          card.className = "lib-card";
+          card.href = item.url;
+          card.target = "_blank";
+          card.rel = "noopener";
           const img = document.createElement("img");
           img.src = item.url;
           img.alt = item.name;
           img.loading = "lazy";
           card.appendChild(img);
+          const caption = document.createElement("p");
+          const when = item.lastModified ? new Date(item.lastModified).toLocaleString() : "";
+          caption.textContent = when ? `${item.name} · ${when}` : item.name;
+          card.appendChild(caption);
+          grid.appendChild(card);
         }
-        const caption = document.createElement("p");
-        const when = item.lastModified ? new Date(item.lastModified).toLocaleString() : "";
-        caption.textContent = when ? `${item.name} · ${when}` : item.name;
-        card.appendChild(caption);
-        grid.appendChild(card);
+        const total = items.length;
+        if (!total) {
+          setStatus("No images yet.");
+          return;
+        }
+        setStatus(
+          shown.length === total
+            ? `${total} image${total === 1 ? "" : "s"}`
+            : `${shown.length} of ${total} images`,
+        );
       }
 
       async function load(reset) {
         if (reset) {
+          items = [];
           grid.innerHTML = "";
           nextToken = "";
         }
@@ -155,13 +252,23 @@
           return;
         }
         gate.hidden = true;
-        lead.textContent = "Every image and video currently in the booth folder on Cloudflare R2.";
-        for (const item of data.items || []) addItem(item);
+        filtersEl.hidden = false;
+        lead.textContent = "Filter the booth folder here. Pictures still open from Cloudflare, so this page does not add to Vercel transfer.";
+        items = items.concat(data.items || []);
         nextToken = data.nextToken || "";
-        const count = grid.children.length;
-        setStatus(count ? `${count} file${count === 1 ? "" : "s"}` : "No images or videos yet.");
         moreBtn.hidden = !data.truncated;
+        render();
       }
+
+      function onFilter() {
+        dayInput.hidden = whenInput.value !== "day";
+        if (items.length) render();
+      }
+      searchInput.addEventListener("input", onFilter);
+      kindInput.addEventListener("change", onFilter);
+      whenInput.addEventListener("change", onFilter);
+      dayInput.addEventListener("change", onFilter);
+      sortInput.addEventListener("change", onFilter);
 
       gate.addEventListener("submit", (event) => {
         event.preventDefault();

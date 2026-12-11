@@ -1773,38 +1773,50 @@
   }
 
   function swapR2Proxy(url) {
-    const s = String(url || "");
-    if (s.includes("/r2-2/")) return s.replace("/r2-2/", "/r2/");
-    if (s.includes("/r2/")) return s.replace("/r2/", "/r2-2/");
-    return "";
+    const current = String(url || "");
+    const key = current
+      .replace(/^https?:\/\/[^/]+/i, "")
+      .replace(/^\/r2-2\//, "")
+      .replace(/^\/r2\//, "")
+      .replace(/^\/+/, "");
+    if (!key) return "";
+    const bases = []
+      .concat((window.NOSTALGIA_GALLERY || {}).origins || [])
+      .map((origin) => String(origin.base || "").replace(/\/+$/, ""))
+      .filter(Boolean);
+    const other = bases.find((base) => current.indexOf(base) !== 0);
+    return other ? `${other}/${key}` : "";
   }
 
   function bindR2SrcFallback(el) {
     if (!el) return;
     el.addEventListener("error", () => {
       const tried = Number(el.dataset.r2Tried || "0");
+      if (tried > 0) return;
       const current = el.currentSrc || el.src || "";
-      let next = "";
-      if (tried === 0) {
-        next = swapR2Proxy(current);
-      } else if (tried === 1 && r2Base) {
-        const key = String(current)
-          .replace(/^https?:\/\/[^/]+/i, "")
-          .replace(/^\/r2-2\//, "")
-          .replace(/^\/r2\//, "")
-          .replace(/^\/+/, "");
-        next = `${r2Base}/${key}`;
-      }
-      if (!next || next === current) return;
-      el.dataset.r2Tried = String(tried + 1);
-      el.src = next;
+      const key = String(current)
+        .replace(/^https?:\/\/[^/]+/i, "")
+        .replace(/^\/r2-2\//, "")
+        .replace(/^\/r2\//, "")
+        .replace(/^\/+/, "");
+      const bases = []
+        .concat((window.NOSTALGIA_GALLERY || {}).origins || [])
+        .map((origin) => String(origin.base || "").replace(/\/+$/, ""))
+        .filter(Boolean);
+      const other = bases.find((base) => current.indexOf(base) !== 0);
+      if (!other || !key) return;
+      el.dataset.r2Tried = "1";
+      el.src = `${other}/${key}`;
     });
   }
 
-  // Same-origin `/r2` or `/r2-2` so phones never have to resolve r2.dev
-  // (that host is what Chrome reports as ERR_NAME_NOT_RESOLVED).
+  // Load bytes from Cloudflare R2 directly. Routing photos and video
+  // through the Vercel `/r2` rewrite bills the whole file as Vercel transfer.
   function imageUrl(publicId, options = {}) {
-    if (r2Base || r2Proxy) {
+    if (r2Base) {
+      return `${r2Base}/${mediaKey(publicId)}`;
+    }
+    if (r2Proxy) {
       return `${r2Proxy}/${mediaKey(publicId)}`;
     }
     return cloudinaryImageUrl(cloud, publicId, options);
@@ -1854,14 +1866,14 @@
       candidates.push({ url, origin });
     }
     origins.forEach((origin) => {
-      const sessionPath = String(origin.session || "/session").replace(/\/+$/, "");
-      add(`${sessionPath}/${encodeURIComponent(code)}.json`, origin);
-    });
-    origins.forEach((origin) => {
       const base = String(origin.base || "").trim().replace(/\/+$/, "");
       if (base && folder) {
         add(`${base}/${folder}/s/${encodeURIComponent(code)}.json`, origin);
       }
+    });
+    origins.forEach((origin) => {
+      const sessionPath = String(origin.session || "/session").replace(/\/+$/, "");
+      add(`${sessionPath}/${encodeURIComponent(code)}.json`, origin);
     });
     if (!candidates.length) return null;
 
