@@ -21,7 +21,9 @@
       "destination": "https://pub-9d3f2264233d455dbccecef6d8efddfa.r2.dev/nostalgia-photobooth/s/:code.json"
     },
     { "source": "/s/:code", "destination": "/index.html" },
-    { "source": "/s/:code/", "destination": "/index.html" }
+    { "source": "/s/:code/", "destination": "/index.html" },
+    { "source": "/library", "destination": "/library.html" },
+    { "source": "/library/", "destination": "/library.html" }
   ],
   "headers": [
     {
