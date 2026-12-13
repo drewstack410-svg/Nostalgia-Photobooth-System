@@ -532,7 +532,17 @@
     return null;
   }
 
-  async function canvasObjectUrl(canvas) {
+  function imageHasTransparency(imageData) {
+    const data = imageData.data;
+    for (let i = 3; i < data.length; i += 4) {
+      if (data[i] < 250) return true;
+    }
+    return false;
+  }
+
+  async function canvasObjectUrl(canvas, mime) {
+    const type = mime || "image/jpeg";
+    const quality = type === "image/jpeg" ? 0.86 : undefined;
     const blob = await new Promise((resolve) => {
       let settled = false;
       const timer = setTimeout(() => {
@@ -546,7 +556,7 @@
           settled = true;
           clearTimeout(timer);
           resolve(result || null);
-        }, "image/jpeg", 0.86);
+        }, type, quality);
       } catch (_) {
         if (!settled) {
           settled = true;
@@ -557,7 +567,7 @@
     });
     if (blob) return URL.createObjectURL(blob);
     try {
-      return canvas.toDataURL("image/jpeg", 0.86);
+      return canvas.toDataURL(type, quality);
     } catch (_) {
       return "";
     }
@@ -796,7 +806,7 @@
       }
     }
     ctx.putImageData(image, 0, 0);
-    return canvasObjectUrl(canvas);
+    return canvasObjectUrl(canvas, imageHasTransparency(image) ? "image/png" : "image/jpeg");
   }
 
   async function downscaleImageUrl(url) {
