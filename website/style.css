@@ -602,6 +602,7 @@ body.hl-lightbox-open {
   padding: 0 16px;
   font-size: 14px;
   background: var(--stage-bg);
+  cursor: pointer;
 }
 
 /* `display: flex` above outranks the UA `[hidden]{display:none}` rule

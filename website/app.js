@@ -379,6 +379,13 @@
   // â”€â”€â”€ Footnote â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   footnoteEl.textContent = `${ids.length} ${ids.length === 1 ? "memory" : "memories"} from your session`;
 
+  if (errorEl) {
+    errorEl.addEventListener("click", () => {
+      const view = getView(activeKey);
+      if (view) renderStage(view);
+    });
+  }
+
   // â”€â”€â”€ Initial render â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
   setActive(activeKey);
 
@@ -425,7 +432,450 @@
     updateGifHoldHint(view);
   }
 
-  function renderStage(view) {
+  // iOS WebKit will not decode an image taller than 4096px or larger
+  // than ~16 megapixels. A3 prints are 3508×4961, so <img> fires
+  // error and the guest only sees "Couldn't load this". When that
+  // happens, inflate the PNG here and draw a phone-sized copy.
+  const IOS_MAX_EDGE = 2048;
+
+  function candidateMediaUrls(url) {
+    const list = [];
+    const add = (next) => {
+      const value = String(next || "");
+      if (value && list.indexOf(value) < 0) list.push(value);
+    };
+    add(url);
+    const key = mediaKey(url);
+    const origins = [].concat((window.NOSTALGIA_GALLERY || {}).origins || []);
+    origins.forEach((origin) => {
+      const proxy = String(origin.proxy || "").replace(/\/+$/, "");
+      if (proxy && key) add(proxy + "/" + key);
+    });
+    if (r2Proxy && key) add(r2Proxy + "/" + key);
+    origins.forEach((origin) => {
+      const base = String(origin.base || "").replace(/\/+$/, "");
+      if (base && key) add(base + "/" + key);
+    });
+    return list;
+  }
+
+  function waitForImage(img, src) {
+    return new Promise((resolve, reject) => {
+      function finish(ok) {
+        img.removeEventListener("load", onLoad);
+        img.removeEventListener("error", onError);
+        if (ok) resolve();
+        else reject(new Error("img"));
+      }
+      function onLoad() {
+        finish(true);
+      }
+      function onError() {
+        finish(false);
+      }
+      img.addEventListener("load", onLoad);
+      img.addEventListener("error", onError);
+      img.src = src;
+    });
+  }
+
+  function pngU32(bytes, offset) {
+    return (
+      ((bytes[offset] << 24) |
+        (bytes[offset + 1] << 16) |
+        (bytes[offset + 2] << 8) |
+        bytes[offset + 3]) >>>
+      0
+    );
+  }
+
+  function pngPaeth(a, b, c) {
+    const p = a + b - c;
+    const pa = Math.abs(p - a);
+    const pb = Math.abs(p - b);
+    const pc = Math.abs(p - c);
+    if (pa <= pb && pa <= pc) return a;
+    if (pb <= pc) return b;
+    return c;
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  // Same-origin /r2 proxy first. A direct r2.dev fetch needs CORS, which
+  // iOS Safari drops often enough that the downscale never starts.
+  function iosUrlOrder(urls) {
+    if (!isIosLike()) return urls;
+    const local = [];
+    const remote = [];
+    urls.forEach((item) => {
+      if (item.charAt(0) === "/" || item.indexOf(location.origin) === 0) local.push(item);
+      else remote.push(item);
+    });
+    return local.concat(remote);
+  }
+
+  async function fetchBytes(url) {
+    let lastError = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const res = await fetch(url, { cache: "no-store" });
+        if (!res.ok) throw new Error(String(res.status));
+        return new Uint8Array(await res.arrayBuffer());
+      } catch (err) {
+        lastError = err;
+        await sleep(280 * (attempt + 1));
+      }
+    }
+    console.warn("[Gallery] photo fetch failed:", url, lastError);
+    return null;
+  }
+
+  async function canvasObjectUrl(canvas) {
+    const blob = await new Promise((resolve) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        resolve(null);
+      }, 1200);
+      try {
+        canvas.toBlob((result) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(result || null);
+        }, "image/jpeg", 0.86);
+      } catch (_) {
+        if (!settled) {
+          settled = true;
+          clearTimeout(timer);
+          resolve(null);
+        }
+      }
+    });
+    if (blob) return URL.createObjectURL(blob);
+    try {
+      return canvas.toDataURL("image/jpeg", 0.86);
+    } catch (_) {
+      return "";
+    }
+  }
+
+  // Read inflated PNG rows without holding the whole bitmap. An A3 print
+  // is ~70MB uncompressed; iOS jetsam kills that allocation at random.
+  async function openInflateReader(bytes) {
+    if (typeof DecompressionStream !== "function") return null;
+    const modes = [
+      { format: "deflate", data: bytes },
+      {
+        format: "deflate-raw",
+        data: bytes.length > 6 ? bytes.subarray(2, bytes.length - 4) : bytes,
+      },
+    ];
+    for (let i = 0; i < modes.length; i++) {
+      try {
+        const stream = new Blob([modes[i].data])
+          .stream()
+          .pipeThrough(new DecompressionStream(modes[i].format));
+        const reader = stream.getReader();
+        const first = await reader.read();
+        if (first.done || !first.value || !first.value.length) {
+          try {
+            reader.cancel();
+          } catch (_) {
+            /* ignore */
+          }
+          continue;
+        }
+        return { reader, pending: first.value };
+      } catch (_) {
+        /* try the other wrapper */
+      }
+    }
+    return null;
+  }
+
+  function inflateRawSync(bytes, expected) {
+    const inflate = window.tinf_uncompress;
+    if (typeof inflate !== "function" || bytes.length < 8 || !expected) return null;
+    const raw = bytes.subarray(2, bytes.length - 4);
+    try {
+      return inflate(raw, new Uint8Array(expected));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function downscalePngBytes(buffer) {
+    const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    const sig = [137, 80, 78, 71, 13, 10, 26, 10];
+    for (let i = 0; i < 8; i++) {
+      if (bytes[i] !== sig[i]) return "";
+    }
+    let width = 0;
+    let height = 0;
+    let bitDepth = 0;
+    let colorType = 0;
+    let interlace = 0;
+    const idats = [];
+    let offset = 8;
+    while (offset + 8 <= bytes.length) {
+      const length = pngU32(bytes, offset);
+      const type = String.fromCharCode(
+        bytes[offset + 4],
+        bytes[offset + 5],
+        bytes[offset + 6],
+        bytes[offset + 7],
+      );
+      const start = offset + 8;
+      const end = start + length;
+      if (end + 4 > bytes.length) return "";
+      const data = bytes.subarray(start, end);
+      if (type === "IHDR") {
+        width = pngU32(data, 0);
+        height = pngU32(data, 4);
+        bitDepth = data[8];
+        colorType = data[9];
+        interlace = data[12];
+      } else if (type === "IDAT") {
+        idats.push(data);
+      } else if (type === "IEND") {
+        break;
+      }
+      offset = end + 4;
+    }
+    const channels =
+      colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 0 ? 1 : colorType === 4 ? 2 : 0;
+    if (
+      !width ||
+      !height ||
+      bitDepth !== 8 ||
+      interlace !== 0 ||
+      !channels ||
+      !idats.length
+    ) {
+      return "";
+    }
+    let total = 0;
+    idats.forEach((part) => {
+      total += part.length;
+    });
+    const idat = new Uint8Array(total);
+    let written = 0;
+    idats.forEach((part) => {
+      idat.set(part, written);
+      written += part.length;
+    });
+    const stride = width * channels;
+    const rowBytes = stride + 1;
+    const step = Math.max(1, Math.ceil(Math.max(width, height) / IOS_MAX_EDGE));
+    const outW = Math.ceil(width / step);
+    const outH = Math.ceil(height / step);
+    const canvas = document.createElement("canvas");
+    canvas.width = outW;
+    canvas.height = outH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return "";
+    const image = ctx.createImageData(outW, outH);
+    const prev = new Uint8Array(stride);
+    const cur = new Uint8Array(stride);
+
+    function paintRow(y) {
+      if (y % step !== 0) return;
+      const oy = y / step;
+      for (let x = 0, ox = 0; x < width; x += step, ox++) {
+        const si = x * channels;
+        const di = (oy * outW + ox) * 4;
+        if (channels === 4) {
+          image.data[di] = cur[si];
+          image.data[di + 1] = cur[si + 1];
+          image.data[di + 2] = cur[si + 2];
+          image.data[di + 3] = cur[si + 3];
+        } else if (channels === 3) {
+          image.data[di] = cur[si];
+          image.data[di + 1] = cur[si + 1];
+          image.data[di + 2] = cur[si + 2];
+          image.data[di + 3] = 255;
+        } else if (channels === 2) {
+          image.data[di] = image.data[di + 1] = image.data[di + 2] = cur[si];
+          image.data[di + 3] = cur[si + 1];
+        } else {
+          image.data[di] = image.data[di + 1] = image.data[di + 2] = cur[si];
+          image.data[di + 3] = 255;
+        }
+      }
+    }
+
+    function unfilter(raw, filter) {
+      if (filter === 0) cur.set(raw);
+      else if (filter === 1) {
+        for (let i = 0; i < stride; i++) {
+          const left = i >= channels ? cur[i - channels] : 0;
+          cur[i] = (raw[i] + left) & 255;
+        }
+      } else if (filter === 2) {
+        for (let i = 0; i < stride; i++) cur[i] = (raw[i] + prev[i]) & 255;
+      } else if (filter === 3) {
+        for (let i = 0; i < stride; i++) {
+          const left = i >= channels ? cur[i - channels] : 0;
+          cur[i] = (raw[i] + ((left + prev[i]) >> 1)) & 255;
+        }
+      } else if (filter === 4) {
+        for (let i = 0; i < stride; i++) {
+          const left = i >= channels ? cur[i - channels] : 0;
+          const up = prev[i];
+          const upLeft = i >= channels ? prev[i - channels] : 0;
+          cur[i] = (raw[i] + pngPaeth(left, up, upLeft)) & 255;
+        }
+      } else {
+        return false;
+      }
+      return true;
+    }
+
+    const readerState = await openInflateReader(idat);
+    let decoded = false;
+    if (readerState) {
+      const reader = readerState.reader;
+      let pending = readerState.pending;
+      let pendingAt = 0;
+      const rowBuf = new Uint8Array(rowBytes);
+      let filled = 0;
+      let y = 0;
+      let failed = false;
+      try {
+        while (y < height && !failed) {
+          while (filled < rowBytes) {
+            if (pendingAt >= pending.length) {
+              const next = await reader.read();
+              if (next.done || !next.value || !next.value.length) {
+                failed = true;
+                break;
+              }
+              pending = next.value;
+              pendingAt = 0;
+            }
+            const take = Math.min(rowBytes - filled, pending.length - pendingAt);
+            rowBuf.set(pending.subarray(pendingAt, pendingAt + take), filled);
+            pendingAt += take;
+            filled += take;
+          }
+          if (failed) break;
+          if (!unfilter(rowBuf.subarray(1), rowBuf[0])) {
+            failed = true;
+            break;
+          }
+          paintRow(y);
+          prev.set(cur);
+          filled = 0;
+          y += 1;
+        }
+        decoded = !failed && y === height;
+      } catch (_) {
+        decoded = false;
+      }
+      try {
+        reader.cancel();
+      } catch (_) {
+        /* ignore */
+      }
+    }
+    if (!decoded) {
+      prev.fill(0);
+      const inflated = inflateRawSync(idat, rowBytes * height);
+      if (!inflated || inflated.length < rowBytes * height) return "";
+      for (let y = 0; y < height; y++) {
+        const rowStart = y * rowBytes;
+        if (!unfilter(inflated.subarray(rowStart + 1, rowStart + rowBytes), inflated[rowStart])) {
+          return "";
+        }
+        paintRow(y);
+        prev.set(cur);
+      }
+    }
+    ctx.putImageData(image, 0, 0);
+    return canvasObjectUrl(canvas);
+  }
+
+  async function downscaleImageUrl(url) {
+    const buf = await fetchBytes(url);
+    if (!buf) return "";
+    const isPng =
+      buf.length > 8 &&
+      buf[0] === 137 &&
+      buf[1] === 80 &&
+      buf[2] === 78 &&
+      buf[3] === 71;
+    if (isPng) return downscalePngBytes(buf);
+    if (typeof createImageBitmap !== "function") return "";
+    try {
+      const bitmap = await createImageBitmap(new Blob([buf]));
+      const edge = Math.max(bitmap.width, bitmap.height);
+      const scale = edge > IOS_MAX_EDGE ? IOS_MAX_EDGE / edge : 1;
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        if (bitmap.close) bitmap.close();
+        return "";
+      }
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      if (bitmap.close) bitmap.close();
+      return canvasObjectUrl(canvas);
+    } catch (_) {
+      return "";
+    }
+  }
+
+  async function loadDisplayImage(img, url) {
+    const urls = iosUrlOrder(candidateMediaUrls(url));
+    if (isIosLike()) {
+      for (let i = 0; i < urls.length; i++) {
+        try {
+          const blobUrl = await downscaleImageUrl(urls[i]);
+          if (!blobUrl) continue;
+          await waitForImage(img, blobUrl);
+          return;
+        } catch (_) {
+          /* next host */
+        }
+      }
+    }
+    for (let i = 0; i < urls.length; i++) {
+      try {
+        await waitForImage(img, urls[i]);
+        return;
+      } catch (_) {
+        if (i === 0) {
+          await sleep(350);
+          try {
+            await waitForImage(img, urls[i]);
+            return;
+          } catch (_) {
+            /* try the next host */
+          }
+        }
+      }
+    }
+    if (!isIosLike()) {
+      for (let i = 0; i < urls.length; i++) {
+        try {
+          const blobUrl = await downscaleImageUrl(urls[i]);
+          if (!blobUrl) continue;
+          await waitForImage(img, blobUrl);
+          return;
+        } catch (_) {
+          /* next host */
+        }
+      }
+    }
+    throw new Error("image");
+  }
+
+  async function renderStage(view) {
     errorEl.hidden = true;
     stageInner.innerHTML = "";
 
@@ -469,45 +919,45 @@
     }
 
     // Strips tab: still print only (video lives on the GIF tab).
+    // The image has to be in the document before src is set — a detached
+    // Image() fails at random on iPhone.
     loadingEl.hidden = false;
     const img = document.createElement("img");
     img.className = "stage-img";
     img.alt = view.label;
-    const probe = new Image();
-    probe.onload = () => {
-      img.src = view.url;
-      bindR2SrcFallback(img);
-      stageInner.appendChild(img);
+    img.decoding = "async";
+    stageInner.appendChild(img);
+    updateSaveLabel(view);
+    try {
+      await loadDisplayImage(img, view.url);
+      if (activeKey !== view.key || !stageInner.contains(img)) return;
       loadingEl.hidden = true;
-    };
-    probe.onerror = () => {
+    } catch (_) {
+      if (activeKey !== view.key || !stageInner.contains(img)) return;
       loadingEl.hidden = true;
       errorEl.hidden = false;
-    };
-    probe.src = view.url;
-    updateSaveLabel(view);
+    }
   }
 
-  function renderGifImage(view) {
+  async function renderGifImage(view) {
     loadingEl.hidden = false;
     errorEl.hidden = true;
     updateSaveLabel(view);
     const img = document.createElement("img");
     img.className = "stage-img stage-gif";
     img.alt = "GIF";
-    img.src = view.url;
-    bindR2SrcFallback(img);
-    img.onload = () => {
-      if (activeKey !== view.key) return;
-      loadingEl.hidden = true;
-    };
-    img.onerror = () => {
-      if (activeKey !== view.key) return;
-      loadingEl.hidden = true;
-      errorEl.hidden = false;
-    };
+    img.decoding = "async";
     stageInner.appendChild(img);
     bindHoldToSave(img);
+    try {
+      await loadDisplayImage(img, view.url);
+      if (activeKey !== view.key || !stageInner.contains(img)) return;
+      loadingEl.hidden = true;
+    } catch (_) {
+      if (activeKey !== view.key || !stageInner.contains(img)) return;
+      loadingEl.hidden = true;
+      errorEl.hidden = false;
+    }
   }
 
   function gifSaveTarget(view) {
