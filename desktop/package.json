@@ -95,6 +95,22 @@
         "to": ".env"
       },
       {
+        "from": "scripts/save-print-pdf.ahk",
+        "to": "scripts/save-print-pdf.ahk"
+      },
+      {
+        "from": "scripts/save-print-pdf-v2.ahk",
+        "to": "scripts/save-print-pdf-v2.ahk"
+      },
+      {
+        "from": "scripts/save-print-pdf.ps1",
+        "to": "scripts/save-print-pdf.ps1"
+      },
+      {
+        "from": "scripts/instax-click-print.ps1",
+        "to": "scripts/instax-click-print.ps1"
+      },
+      {
         "from": "public/backgrounds",
         "to": "backgrounds"
       },

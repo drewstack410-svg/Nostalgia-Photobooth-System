@@ -795,6 +795,18 @@ function runReceiptFeed() {
   });
 }
 
+function returnToShooting() {
+  showQr.value = false;
+  printJob.value = false;
+  feeding.value = false;
+  feed.value = 0;
+  hardwarePrinted.value = false;
+  shooting.value = false;
+  saleConsumed = false;
+  store.resetSession();
+  paymentStore.clearSessionAccess();
+}
+
 // U records this sitting as cash so Start can be pressed. A voucher
 // field can contain U, so ignore it there.
 let lastUBypassAt = 0;
@@ -1021,7 +1033,7 @@ onUnmounted(() => {
     </header>
     <p v-if="templates.length === 0" class="portrait-empty">No templates available.</p>
     <PrintingView v-if="printJob" embedded @printed="onHardwarePrinted" />
-    <QRScanView v-if="showQr" class="portrait-qr-stage" />
+    <QRScanView v-if="showQr" inline class="portrait-qr-stage" @finished="returnToShooting" />
     <div
       v-else-if="templates.length > 0"
       class="paper-pick"

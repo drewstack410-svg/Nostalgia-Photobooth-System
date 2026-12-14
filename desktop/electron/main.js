@@ -556,7 +556,32 @@ function createWindow() {
   });
 }
 
+let instaxClickerStarted = false;
+function startInstaxPrintClicker() {
+  if (instaxClickerStarted || process.platform !== "win32") return;
+  instaxClickerStarted = true;
+  const { spawn } = require("child_process");
+  const script = [
+    path.join(__dirname, "..", "scripts", "instax-click-print.ps1"),
+    path.join(process.resourcesPath || "", "scripts", "instax-click-print.ps1"),
+  ].find((p) => {
+    try { return fs.existsSync(p); } catch (_) { return false; }
+  });
+  if (!script) {
+    console.warn("[Main] Instax Print clicker script is missing");
+    return;
+  }
+  console.log("[Main] Watching for INSTAX LINK WIDE Setting to click Print");
+  const child = spawn(
+    "powershell.exe",
+    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script],
+    { detached: true, stdio: "ignore", windowsHide: true },
+  );
+  child.unref();
+}
+
 app.whenReady().then(async () => {
+  startInstaxPrintClicker();
   if (process.platform === "darwin") {
     try {
       const ok = await systemPreferences.askForMediaAccess("camera");
@@ -1899,6 +1924,28 @@ ipcMain.handle('get-printers', async () => {
 // driver form on EVERY job — so a correctly composed 1800x2400 sheet was
 // stretched onto 4x6 media. That is why "everything came out 4x6 even
 // when it was set to 6x8".
+/** Click Save on the Microsoft Print to PDF dialog while it stays behind the booth. */
+function armPdfSaveClick(printerName) {
+  if (!/print to pdf/i.test(String(printerName || ""))) return;
+  const { spawn } = require("child_process");
+  const scriptDirs = [
+    path.join(__dirname, "..", "scripts"),
+    path.join(process.resourcesPath || "", "scripts"),
+  ];
+  const ps1 = scriptDirs
+    .map((dir) => path.join(dir, "save-print-pdf.ps1"))
+    .find((p) => fs.existsSync(p));
+  if (ps1) {
+    console.log("[Main] Save Print Output As stays behind the booth and is saved in place");
+    const ps = spawn(
+      "powershell.exe",
+      ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ps1],
+      { detached: true, stdio: "ignore", windowsHide: true },
+    );
+    ps.unref();
+  }
+}
+
 ipcMain.handle('print-photo', async (event, { filePath, printerName, copies = 1, paperLayout = 'portrait', cutMode = 'standard', paperSize = '' }) => {
   const os = require('os');
   const { exec } = require('child_process');
@@ -1948,13 +1995,24 @@ ipcMain.handle('print-photo', async (event, { filePath, printerName, copies = 1,
     ? 'a3'
     : paperKey.startsWith('6x8') ? '6x8' : '4x6';
   const copiesVal   = Math.max(1, Math.min(10, copies || 1));
+  const isPdfPrinter = /print to pdf/i.test(targetPrinter);
+  let pdfFileLine = "";
+  if (isPdfPrinter) {
+    const pdfDir = path.join(os.homedir(), "Pictures", "Nostalgia Photobooth", "PDF");
+    fs.mkdirSync(pdfDir, { recursive: true });
+    const pdfPath = path.join(pdfDir, `nostalgia_${Date.now()}.pdf`).replace(/'/g, "''");
+    pdfFileLine = `
+$pd.PrinterSettings.PrintToFile = $true
+$pd.PrinterSettings.PrintFileName = '${pdfPath}'
+Write-Output 'PDF_FILE=${pdfPath}'`;
+  }
 
   const psScript = `
 Add-Type -AssemblyName System.Drawing
 $img = [System.Drawing.Image]::FromFile('${safePath}')
 $pd  = New-Object System.Drawing.Printing.PrintDocument
 $pd.PrinterSettings.PrinterName = '${safePrinter}'
-$pd.PrinterSettings.Copies      = ${copiesVal}
+$pd.PrinterSettings.Copies      = ${copiesVal}${pdfFileLine}
 $wantLandscape = $${isLandscape ? 'true' : 'false'}
 $pd.DefaultPageSettings.Margins   = New-Object System.Drawing.Printing.Margins(0,0,0,0)
 $pd.OriginAtMargins = $false
@@ -2110,12 +2168,26 @@ $pd.add_PrintPage({
     }
     $e.HasMorePages = $false
 })
+if ('${safePrinter}' -match 'Print to PDF') {
+  $saver = '${( [
+    path.join(__dirname, "..", "scripts", "save-print-pdf.ps1"),
+    path.join(process.resourcesPath || "", "scripts", "save-print-pdf.ps1"),
+  ].find((p) => { try { return fs.existsSync(p); } catch (_) { return false; } }) || "" ).replace(/'/g, "''")}'
+  if ($saver -and (Test-Path -LiteralPath $saver)) {
+    Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-File',$saver -WindowStyle Hidden
+    Write-Output 'PDF_SAVER_STARTED'
+  } else {
+    Write-Output 'PDF_SAVER_MISSING'
+  }
+}
 $pd.Print()
 $img.Dispose()
 Write-Output 'PRINT_OK'
 `;
 
   const tmpPs = path.join(os.tmpdir(), `nostalgia_print_${Date.now()}.ps1`);
+  armPdfSaveClick(targetPrinter);
+  startInstaxPrintClicker();
   // UTF-8 BOM: Windows PowerShell 5.x otherwise reads the file as ANSI
   // and any em-dash / unicode in comments or strings becomes a stray
   // quote (TerminatorExpectedAtEndOfString).
@@ -2123,15 +2195,37 @@ Write-Output 'PRINT_OK'
 
   console.log(`[Main] Printing via .NET: printer="${targetPrinter}", copies=${copiesVal}, landscape=${isLandscape}, cutMode=${safeCutMode}, paperSize=${paperSize || '(unset)'} -> family ${paperFamily}`);
 
+  let restoreBooth = () => {};
+  if (isPdfPrinter && mainWindow && !mainWindow.isDestroyed()) {
+    const wasOnTop = mainWindow.isAlwaysOnTop();
+    mainWindow.setAlwaysOnTop(true);
+    mainWindow.focus();
+    const keepFront = setInterval(() => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.setAlwaysOnTop(true);
+      mainWindow.focus();
+    }, 300);
+    restoreBooth = () => {
+      clearInterval(keepFront);
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      mainWindow.setAlwaysOnTop(wasOnTop);
+      mainWindow.focus();
+    };
+  }
+
   return new Promise((resolve) => {
+    const finish = (result) => {
+      restoreBooth();
+      resolve(result);
+    };
     exec(
       `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${tmpPs}"`,
-      { timeout: 30000 },
+      { timeout: 60000 },
       (err, stdout, stderr) => {
         try { fs.unlinkSync(tmpPs); } catch (_) {}
         if (err) {
           console.error('[Main] Print error:', err.message, stderr);
-          return resolve({ success: false, error: err.message || stderr || 'Print failed' });
+          return finish({ success: false, error: err.message || stderr || 'Print failed' });
         }
         if (stdout.includes('PRINT_OK')) {
           console.log('[Main] ✓ Photo printed successfully');
@@ -2139,11 +2233,11 @@ Write-Output 'PRINT_OK'
           // the operator can confirm the right paper was chosen and that
           // the driver's "2inch cut" toggle is what controls the cutter.
           console.log('[Main] Print stdout:\n' + stdout.trim());
-          resolve({ success: true, stdout: stdout.trim() });
+          finish({ success: true, stdout: stdout.trim() });
         } else {
           const errMsg = stderr || stdout || 'Unknown print error';
           console.error('[Main] Print failed:', errMsg);
-          resolve({ success: false, error: errMsg });
+          finish({ success: false, error: errMsg });
         }
       }
     );

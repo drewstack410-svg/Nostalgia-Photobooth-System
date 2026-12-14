@@ -72,6 +72,7 @@ function resetInactivityTimer() {
   inactivityCountdown.value = WARNING_COUNTDOWN;
 
   if (isUnmounted || isOperatorRoute(router.currentRoute.value.name)) return;
+  if (newspaper.value && portrait.value) return;
 
   // Start new inactivity timer
   inactivityTimer = setTimeout(() => {
@@ -543,7 +544,7 @@ onUnmounted(() => {
 
     <!-- Inactivity Warning Modal -->
     <div
-      v-if="showInactivityWarning"
+      v-if="showInactivityWarning && !(newspaper && portrait)"
       class="inactivity-modal-overlay"
       @click="cancelInactivityWarning"
     >

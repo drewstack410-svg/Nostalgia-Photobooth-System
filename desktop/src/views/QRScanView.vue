@@ -8,6 +8,9 @@ import KioskDecor from "@/components/KioskDecor.vue";
 import { useKioskScreen } from "@/composables/useKioskScreen";
 import { isOperatorRoute } from "@/utils/operatorRoute";
 
+const props = defineProps<{ inline?: boolean }>();
+const emit = defineEmits<{ finished: [] }>();
+
 const router = useRouter();
 const store = usePhotoboothStore();
 const paymentStore = usePaymentStore();
@@ -84,6 +87,10 @@ function leaveQrScreen() {
   store.resetSession();
   // Session finished — next guest must pay again when payment mode is on.
   paymentStore.clearSessionAccess();
+  if (props.inline) {
+    emit("finished");
+    return;
+  }
   router.push("/");
 }
 

@@ -276,10 +276,11 @@
 
       const img = document.createElement("img");
       img.alt = `Capture ${i + 1}`;
-      img.loading = "lazy";
-      img.src = url;
-      bindR2SrcFallback(img);
+      img.decoding = "async";
       btn.appendChild(img);
+      void loadDisplayImage(img, url).catch(() => {
+        img.alt = `Capture ${i + 1} unavailable`;
+      });
 
       const check = document.createElement("span");
       check.className = "individual-thumb-check";
@@ -340,7 +341,8 @@
       btn.setAttribute("aria-label", item.label);
 
       const vid = document.createElement("video");
-      vid.src = item.url;
+      const videoUrls = orderedMediaUrls(item.url);
+      vid.src = videoUrls[0] || item.url;
       bindR2SrcFallback(vid);
       vid.muted = true;
       vid.playsInline = true;
@@ -459,16 +461,31 @@
     return list;
   }
 
+  function rasterTooLarge(img) {
+    const w = img.naturalWidth || 0;
+    const h = img.naturalHeight || 0;
+    if (!w || !h) return true;
+    // WebKit, Firefox, and many Android GPUs refuse images past
+    // 4096px or ~16 megapixels. The stage is only a few hundred
+    // pixels wide, so a smaller copy is the one every device can paint.
+    if (Math.max(w, h) > 4096) return true;
+    return w * h > 16 * 1024 * 1024;
+  }
+
   function waitForImage(img, src) {
     return new Promise((resolve, reject) => {
+      let settled = false;
       function finish(ok) {
+        if (settled) return;
+        settled = true;
         img.removeEventListener("load", onLoad);
         img.removeEventListener("error", onError);
+        if (ok && rasterTooLarge(img)) ok = false;
         if (ok) resolve();
         else reject(new Error("img"));
       }
       function onLoad() {
-        finish(true);
+        finish(img.naturalWidth > 0);
       }
       function onError() {
         finish(false);
@@ -476,6 +493,10 @@
       img.addEventListener("load", onLoad);
       img.addEventListener("error", onError);
       img.src = src;
+      // A cached file can finish inside the src assignment, before
+      // the load event is delivered. complete is only trustworthy
+      // after src is set.
+      if (img.complete) finish(img.naturalWidth > 0);
     });
   }
 
@@ -503,13 +524,12 @@
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
-  // Same-origin /r2 proxy first. A direct r2.dev fetch needs CORS, which
-  // iOS Safari drops often enough that the downscale never starts.
-  function iosUrlOrder(urls) {
-    if (!isIosLike()) return urls;
+  // Same-origin /r2 first on every browser. A direct r2.dev request
+  // needs CORS, which several mobile browsers drop.
+  function orderedMediaUrls(url) {
     const local = [];
     const remote = [];
-    urls.forEach((item) => {
+    candidateMediaUrls(url).forEach((item) => {
       if (item.charAt(0) === "/" || item.indexOf(location.origin) === 0) local.push(item);
       else remote.push(item);
     });
@@ -540,23 +560,23 @@
     return false;
   }
 
-  async function canvasObjectUrl(canvas, mime) {
-    const type = mime || "image/jpeg";
-    const quality = type === "image/jpeg" ? 0.86 : undefined;
-    const blob = await new Promise((resolve) => {
+  function canvasToBlob(canvas, type, quality) {
+    return new Promise((resolve) => {
       let settled = false;
       const timer = setTimeout(() => {
         if (settled) return;
         settled = true;
         resolve(null);
-      }, 1200);
+      }, 8000);
       try {
-        canvas.toBlob((result) => {
+        const done = (result) => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
           resolve(result || null);
-        }, type, quality);
+        };
+        if (type === "image/jpeg") canvas.toBlob(done, type, quality);
+        else canvas.toBlob(done, type);
       } catch (_) {
         if (!settled) {
           settled = true;
@@ -565,11 +585,23 @@
         }
       }
     });
+  }
+
+  async function canvasObjectUrl(canvas, mime) {
+    const type = mime || "image/jpeg";
+    let blob = await canvasToBlob(canvas, type, 0.86);
+    // PNG encode is slow or unsupported in some mobile browsers.
+    // A JPEG still shows the strip; a failed encode shows nothing.
+    if (!blob && type !== "image/jpeg") blob = await canvasToBlob(canvas, "image/jpeg", 0.86);
     if (blob) return URL.createObjectURL(blob);
     try {
-      return canvas.toDataURL(type, quality);
+      return type === "image/png" ? canvas.toDataURL("image/png") : canvas.toDataURL("image/jpeg", 0.86);
     } catch (_) {
-      return "";
+      try {
+        return canvas.toDataURL("image/jpeg", 0.86);
+      } catch (_) {
+        return "";
+      }
     }
   }
 
@@ -841,45 +873,23 @@
   }
 
   async function loadDisplayImage(img, url) {
-    const urls = iosUrlOrder(candidateMediaUrls(url));
-    if (isIosLike()) {
-      for (let i = 0; i < urls.length; i++) {
-        try {
-          const blobUrl = await downscaleImageUrl(urls[i]);
-          if (!blobUrl) continue;
-          await waitForImage(img, blobUrl);
-          return;
-        } catch (_) {
-          /* next host */
-        }
-      }
-    }
+    const urls = orderedMediaUrls(url);
     for (let i = 0; i < urls.length; i++) {
       try {
         await waitForImage(img, urls[i]);
         return;
       } catch (_) {
-        if (i === 0) {
-          await sleep(350);
-          try {
-            await waitForImage(img, urls[i]);
-            return;
-          } catch (_) {
-            /* try the next host */
-          }
-        }
+        /* next host, or the file is too large to paint */
       }
     }
-    if (!isIosLike()) {
-      for (let i = 0; i < urls.length; i++) {
-        try {
-          const blobUrl = await downscaleImageUrl(urls[i]);
-          if (!blobUrl) continue;
-          await waitForImage(img, blobUrl);
-          return;
-        } catch (_) {
-          /* next host */
-        }
+    for (let i = 0; i < urls.length; i++) {
+      try {
+        const blobUrl = await downscaleImageUrl(urls[i]);
+        if (!blobUrl) continue;
+        await waitForImage(img, blobUrl);
+        return;
+      } catch (_) {
+        /* next host */
       }
     }
     throw new Error("image");
@@ -902,10 +912,11 @@
         if (i < view.ids.length) {
           const img = document.createElement("img");
           img.alt = `Capture ${i + 1}`;
-          img.loading = "lazy";
-          img.src = imageUrl(view.ids[i]);
-          bindR2SrcFallback(img);
+          img.decoding = "async";
           grid.appendChild(img);
+          void loadDisplayImage(img, imageUrl(view.ids[i])).catch(() => {
+            img.alt = `Capture ${i + 1} unavailable`;
+          });
         } else {
           const empty = document.createElement("div");
           empty.className = "stage-grid-empty";
@@ -1072,33 +1083,24 @@
     ) {
       throw new Error("webm-unsupported");
     }
-    try {
-      const res = await fetch(url, { cache: "no-store" });
-      if (!res.ok) throw new Error("video fetch " + res.status);
-      const buf = await res.arrayBuffer();
-      const type = sniffVideoMeta(buf).type || guessVideoMime(url, res.headers.get("content-type"));
-      const obj = URL.createObjectURL(new Blob([buf], { type }));
-      videoSrcCleanup = () => URL.revokeObjectURL(obj);
-      video.src = obj;
-    } catch (err) {
-      if (err && err.message === "webm-unsupported") throw err;
-      const alt = swapR2Proxy(url);
-      if (alt && alt !== url) {
-        try {
-          const res = await fetch(alt, { cache: "no-store" });
-          if (!res.ok) throw new Error("video fetch " + res.status);
-          const buf = await res.arrayBuffer();
-          const type = sniffVideoMeta(buf).type || guessVideoMime(alt, res.headers.get("content-type"));
-          const obj = URL.createObjectURL(new Blob([buf], { type }));
-          videoSrcCleanup = () => URL.revokeObjectURL(obj);
-          video.src = obj;
-          return;
-        } catch (_) {
-          /* fall through */
-        }
+    const urls = orderedMediaUrls(url);
+    let lastError = null;
+    for (let i = 0; i < urls.length; i++) {
+      try {
+        const res = await fetch(urls[i], { cache: "no-store" });
+        if (!res.ok) throw new Error("video fetch " + res.status);
+        const buf = await res.arrayBuffer();
+        const type = sniffVideoMeta(buf).type || guessVideoMime(urls[i], res.headers.get("content-type"));
+        const obj = URL.createObjectURL(new Blob([buf], { type }));
+        videoSrcCleanup = () => URL.revokeObjectURL(obj);
+        video.src = obj;
+        return;
+      } catch (err) {
+        lastError = err;
       }
-      video.src = url;
     }
+    video.src = urls[0] || url;
+    if (lastError) console.warn("[Gallery] video fetch failed:", lastError);
   }
 
   async function renderGifVideo(view) {
@@ -2252,21 +2254,29 @@
     if (!el) return;
     el.addEventListener("error", () => {
       const tried = Number(el.dataset.r2Tried || "0");
-      if (tried > 0) return;
       const current = el.currentSrc || el.src || "";
       const key = String(current)
         .replace(/^https?:\/\/[^/]+/i, "")
         .replace(/^\/r2-2\//, "")
         .replace(/^\/r2\//, "")
         .replace(/^\/+/, "");
+      if (!key || tried > 1) return;
       const bases = []
         .concat((window.NOSTALGIA_GALLERY || {}).origins || [])
         .map((origin) => String(origin.base || "").replace(/\/+$/, ""))
         .filter(Boolean);
       const other = bases.find((base) => current.indexOf(base) !== 0);
-      if (!other || !key) return;
-      el.dataset.r2Tried = "1";
-      el.src = `${other}/${key}`;
+      if (tried === 0 && other) {
+        el.dataset.r2Tried = "1";
+        el.src = `${other}/${key}`;
+        return;
+      }
+      // Direct r2.dev failed in this browser. Load through the site
+      // so the image is same-origin.
+      if (r2Proxy) {
+        el.dataset.r2Tried = "2";
+        el.src = `${r2Proxy}/${key}`;
+      }
     });
   }
 

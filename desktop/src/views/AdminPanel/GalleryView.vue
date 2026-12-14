@@ -1680,10 +1680,6 @@ async function confirmReprint() {
   if (!seed?.templateId) {
     const stripPath = findStripPathForFolder(folder);
     if (stripPath && store.loadStripFileForReprint(stripPath, count)) {
-      dashboardStore.recordReprintSale(
-        count,
-        dashboardStore.reprintPricePerUnit,
-      );
       closeConfirmModal();
       cancelSelectionMode();
       selectedSession.value = null;
@@ -1800,16 +1796,6 @@ async function confirmReprint() {
     );
     return;
   }
-
-  // Record the sale up-front (same accounting as before). Quantity is
-  // copies × 1 strip; price falls back to the per-template price then
-  // the global reprint price.
-  const price =
-    seed.templateId != null &&
-    dashboardStore.priceByTemplateId[seed.templateId] !== undefined
-      ? dashboardStore.priceByTemplateId[seed.templateId]
-      : dashboardStore.reprintPricePerUnit;
-  dashboardStore.recordReprintSale(count, price);
 
   closeConfirmModal();
   cancelSelectionMode();
