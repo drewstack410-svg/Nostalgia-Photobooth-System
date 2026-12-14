@@ -556,10 +556,10 @@ function createWindow() {
   });
 }
 
-let instaxClickerStarted = false;
+let instaxClicker = null;
 function startInstaxPrintClicker() {
-  if (instaxClickerStarted || process.platform !== "win32") return;
-  instaxClickerStarted = true;
+  if (process.platform !== "win32") return;
+  if (instaxClicker && instaxClicker.exitCode === null && !instaxClicker.killed) return;
   const { spawn } = require("child_process");
   const script = [
     path.join(__dirname, "..", "scripts", "instax-click-print.ps1"),
@@ -572,16 +572,18 @@ function startInstaxPrintClicker() {
     return;
   }
   console.log("[Main] Watching for INSTAX LINK WIDE Setting to click Print");
-  const child = spawn(
+  instaxClicker = spawn(
     "powershell.exe",
     ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script],
     { detached: true, stdio: "ignore", windowsHide: true },
   );
-  child.unref();
+  instaxClicker.unref();
+  instaxClicker.on("exit", () => {
+    instaxClicker = null;
+  });
 }
 
 app.whenReady().then(async () => {
-  startInstaxPrintClicker();
   if (process.platform === "darwin") {
     try {
       const ok = await systemPreferences.askForMediaAccess("camera");

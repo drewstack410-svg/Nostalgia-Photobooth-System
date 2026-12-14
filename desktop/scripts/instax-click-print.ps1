@@ -1,4 +1,4 @@
-# Clicks Print on the Fujifilm INSTAX LINK WIDE settings window whenever it opens.
+﻿# Clicks Print on the Fujifilm INSTAX LINK WIDE settings window whenever it opens.
 Add-Type -AssemblyName UIAutomationClient
 Add-Type @"
 using System;
@@ -7,8 +7,11 @@ using System.Runtime.InteropServices;
 public class InstaxClick {
   public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
   [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lp);
+  [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumProc cb, IntPtr lp);
   [DllImport("user32.dll")] public static extern int GetWindowText(IntPtr hWnd, StringBuilder s, int n);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
@@ -63,27 +66,58 @@ function Find-BoothWindow {
     return $script:booth
 }
 
+function Find-InstaxHwnd {
+    $script:hit = [IntPtr]::Zero
+    $cb = [InstaxClick+EnumProc]{
+        param($h, $l)
+        $sb = New-Object System.Text.StringBuilder 256
+        [void][InstaxClick]::GetWindowText($h, $sb, 256)
+        if ($sb.ToString() -like "*INSTAX*") { $script:hit = $h; return $false }
+        return $true
+    }
+    [void][InstaxClick]::EnumWindows($cb, [IntPtr]::Zero)
+    return $script:hit
+}
+
 $boothPinned = [IntPtr]::Zero
+$clickedThisWindow = $false
+$seen = $false
+$deadline = (Get-Date).AddSeconds(90)
 while ($true) {
-    $win = Find-InstaxWindow
-    if (-not $win -and $boothPinned -ne [IntPtr]::Zero) {
+    if ((Get-Date) -gt $deadline -and -not $seen) { Log "instax never opened"; exit 0 }
+    $fastHwnd = Find-InstaxHwnd
+    if ($fastHwnd -eq [IntPtr]::Zero) {
+        if ($seen) {
+            Log "instax closed, watcher stopping"
+            if ($boothPinned -ne [IntPtr]::Zero) {
+                [void][InstaxClick]::SetWindowPos($boothPinned, [InstaxClick]::NoTopMost, 0, 0, 0, 0, 0x0013)
+            }
+            exit 0
+        }
+        $clickedThisWindow = $false
+    } else {
+        $seen = $true
+    }
+    if ($fastHwnd -eq [IntPtr]::Zero -and $boothPinned -ne [IntPtr]::Zero) {
         [void][InstaxClick]::SetWindowPos($boothPinned, [InstaxClick]::NoTopMost, 0, 0, 0, 0, 0x0013)
         $boothPinned = [IntPtr]::Zero
     }
-    if ($win) {
-        try {
-            $instaxHwnd = [IntPtr]$win.Current.NativeWindowHandle
-            # Minimize without activating: stays on the taskbar, not on top of the booth.
-            [void][InstaxClick]::ShowWindow($instaxHwnd, 7)
-            $booth = Find-BoothWindow
-            if ($booth -ne [IntPtr]::Zero) {
-                $boothPinned = $booth
-                [void][InstaxClick]::SetWindowPos($booth, [InstaxClick]::TopMost, 0, 0, 0, 0, 0x0013)
-                [void][InstaxClick]::SetForegroundWindow($booth)
-            }
-        } catch {
-            Log ("could not place windows: " + $_.Exception.Message)
+    if ($fastHwnd -ne [IntPtr]::Zero) {
+        # Booth covers the dialog immediately. Do not hide it yet — hiding
+        # removes the Print button before it can be clicked.
+        $booth = Find-BoothWindow
+        if ($booth -ne [IntPtr]::Zero) {
+            $boothPinned = $booth
+            [void][InstaxClick]::SetWindowPos($booth, [InstaxClick]::TopMost, 0, 0, 0, 0, 0x0013)
+            [void][InstaxClick]::SetForegroundWindow($booth)
         }
+    }
+    $win = $null
+    if ($fastHwnd -ne [IntPtr]::Zero -and -not $clickedThisWindow) {
+        try { $win = [System.Windows.Automation.AutomationElement]::FromHandle($fastHwnd) } catch {}
+    }
+    if ($win -and -not $clickedThisWindow) {
+        $instaxHwnd = $fastHwnd
         Log ("window: " + $win.Current.Name)
         $nodes = $win.FindAll(
             [System.Windows.Automation.TreeScope]::Descendants,
@@ -114,11 +148,38 @@ while ($true) {
                     $clicked = $true
                 }
             } catch {}
-            if ($clicked) { Log "Print clicked: $label" }
-            Start-Sleep -Seconds 2
+            if ($clicked) { $clickedThisWindow = $true; Log "Print clicked: $label" }
             break
         }
-        if (-not $clicked) { Log "Print button not found" }
+        if (-not $clicked) {
+            $script:childHit = [IntPtr]::Zero
+            $childCb = [InstaxClick+EnumProc]{
+                param($h, $l)
+                $sb = New-Object System.Text.StringBuilder 128
+                [void][InstaxClick]::GetWindowText($h, $sb, 128)
+                $text = $sb.ToString()
+                if ($text -eq "Print" -or $text -eq "&Print") { $script:childHit = $h; return $false }
+                return $true
+            }
+            [void][InstaxClick]::EnumChildWindows($fastHwnd, $childCb, [IntPtr]::Zero)
+            if ($script:childHit -ne [IntPtr]::Zero) {
+                [void][InstaxClick]::SendMessage($script:childHit, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+                $clicked = $true
+                $clickedThisWindow = $true
+                Log "Print clicked via child window"
+            } else {
+                Log "Print button not found"
+            }
+        }
+        try {
+            if ($instaxHwnd -ne [IntPtr]::Zero) {
+                # Minimized on the taskbar after Print is clicked.
+                [void][InstaxClick]::ShowWindow($instaxHwnd, 9)
+                [void][InstaxClick]::ShowWindow($instaxHwnd, 7)
+            }
+        } catch {
+            Log ("could not place windows: " + $_.Exception.Message)
+        }
     }
-    Start-Sleep -Milliseconds 40
+    Start-Sleep -Milliseconds 15
 }
