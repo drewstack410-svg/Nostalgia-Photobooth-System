@@ -26,6 +26,7 @@ import TemplateLivePreview from "@/components/TemplateLivePreview.vue";
 import PrintingView from "@/views/PrintingView.vue";
 import QRScanView from "@/views/QRScanView.vue";
 import { screenOrientation } from "@/lib/boothConfig";
+import { useKioskScreen } from "@/composables/useKioskScreen";
 import { onCanonLiveViewFrames, paintCanonEvfImages } from "@/utils/liveViewFrames";
 import { openVideoStream, stopWebcamTracks } from "@/utils/openCamera";
 import { mediaUrlToBytes, revokeMediaUrl } from "@/utils/mediaBytes";
@@ -56,6 +57,14 @@ const emit = defineEmits<{
 
 const router = useRouter();
 const store = usePhotoboothStore();
+const {
+  laidOut,
+  boxStyle,
+  textOf,
+  textStyle,
+  buttonLabel,
+  buttonLook,
+} = useKioskScreen("templates");
 const paymentStore = usePaymentStore();
 const dashboardStore = useDashboardStore();
 const voucherStore = useVoucherStore();
@@ -177,6 +186,9 @@ const flashShot = ref(-1);
 const feed = ref(0);
 const hardwarePrinted = ref(false);
 const countdownValue = ref(0);
+const reviewing = ref(false);
+let retakeRequested = false;
+let reviewWait: (() => void) | null = null;
 let feedRaf = 0;
 let stopped = false;
 
@@ -475,6 +487,42 @@ function sleep(ms: number) {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
+function sleepReview(ms: number) {
+  return new Promise<void>((resolve) => {
+    const timer = window.setTimeout(() => {
+      reviewWait = null;
+      resolve();
+    }, ms);
+    reviewWait = () => {
+      window.clearTimeout(timer);
+      reviewWait = null;
+      resolve();
+    };
+  });
+}
+
+function requestRetake() {
+  if (!reviewing.value || retakeRequested || store.retakesLeft <= 0) return;
+  retakeRequested = true;
+  reviewWait?.();
+}
+
+/** Pause on the shot so the guest can spend a retake. */
+async function offerRetake(): Promise<boolean> {
+  if (stopped || store.retakesLeft <= 0) return false;
+  reviewing.value = true;
+  retakeRequested = false;
+  const seconds = Math.max(1, store.shootingPreviewCountdownSeconds || 3);
+  for (let n = seconds; n >= 1; n -= 1) {
+    if (stopped || retakeRequested) break;
+    await sleepReview(1000);
+  }
+  reviewing.value = false;
+  const redo = retakeRequested;
+  retakeRequested = false;
+  return redo;
+}
+
 function grabFrame(): string | null {
   const hero = paperHero.value;
   if (!hero) return null;
@@ -679,13 +727,13 @@ async function finishHighlightClip(
       return;
     }
     store.addHighlightClip(clip, shotIndex);
-    const finalize = async () => {
+    const finalize = (async () => {
       const guest = await ensureGuestMp4Clip(clip);
       if (guest !== clip) store.addHighlightClip(guest, shotIndex);
       await saveHighlightLocally(guest, shotNumber);
-    };
-    if (opts?.awaitRemux) await finalize();
-    else void finalize();
+    })();
+    if (opts?.awaitRemux) await finalize;
+    return finalize;
   } catch (e) {
     console.warn("[Highlight] Stop failed:", e);
     store.addHighlightClip("", shotIndex);
@@ -711,7 +759,8 @@ async function shoot() {
     paymentStore.grantSessionAccess();
   }
   const shots = Math.max(1, store.requiredPhotos);
-  for (let shot = 0; shot < shots; shot += 1) {
+  let shot = 0;
+  while (shot < shots) {
     if (stopped) return;
     const seconds = Math.max(1, store.shootingFirstCountdownSeconds);
     armHighlightRecording(seconds);
@@ -739,12 +788,16 @@ async function shoot() {
       return;
     }
     store.addPhoto(frame);
-    const clipDone = finishHighlightClip(shot + 1, {
-      awaitRemux: shot === shots - 1,
-    });
+    const clipDone = finishHighlightClip(shot + 1);
     await sleep(180);
     showFlash.value = false;
     flashShot.value = -1;
+    const redo = await offerRetake();
+    if (redo) {
+      await clipDone;
+      store.retakeLastPhoto();
+      continue;
+    }
     if (shot === shots - 1) {
       await clipDone;
       printJob.value = true;
@@ -752,6 +805,7 @@ async function shoot() {
       if (!stopped) await runReceiptFeed();
       return;
     }
+    shot += 1;
     await sleep(280);
   }
   countdownValue.value = 0;
@@ -967,7 +1021,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="portrait-template">
+  <div class="portrait-template" :class="{ 'kiosk-laid-out': laidOut }">
     <svg
       class="portrait-filter-defs"
       aria-hidden="true"
@@ -1020,14 +1074,21 @@ onUnmounted(() => {
         <feBlend v-if="paperGlow" in="preGlow" in2="glowAmt" mode="screen" />
       </filter>
     </svg>
-    <header v-if="!showQr" class="portrait-heading">
+    <header
+      v-if="!showQr"
+      class="portrait-heading"
+      :style="laidOut ? { ...boxStyle('title'), ...textStyle('title') } : undefined"
+    >
       <h1 class="screen-title kiosk-title">
         <template v-if="feeding">Printing</template>
+        <template v-else-if="reviewing">Keep this shot?</template>
+        <template v-else-if="laidOut">{{ textOf("title").content }}</template>
         <template v-else-if="portrait">Choose Your Template</template>
         <template v-else>Choose Your<br />Template</template>
       </h1>
       <p class="screen-subtitle">
         <template v-if="feeding">Your template is printing.</template>
+        <template v-else-if="reviewing">Tap Retake to shoot it again.</template>
         <template v-else>Pick a template, pay, then start.</template>
       </p>
     </header>
@@ -1038,7 +1099,13 @@ onUnmounted(() => {
       v-else-if="templates.length > 0"
       class="paper-pick"
       :class="{ 'is-printing': feeding }"
-      :style="feeding ? { '--feed': String(feed) } : undefined"
+      :style="
+        laidOut
+          ? { ...boxStyle('carousel'), ...(feeding ? { '--feed': String(feed) } : {}) }
+          : feeding
+            ? { '--feed': String(feed) }
+            : undefined
+      "
     >
       <button
         v-if="hasMany && !feeding"
@@ -1171,18 +1238,62 @@ onUnmounted(() => {
         </form>
       </div>
       <button
+        v-if="reviewing"
+        type="button"
+        class="portrait-dock__shoot portrait-dock__retake"
+        :style="laidOut ? buttonLook('selectBtn') : undefined"
+        @click="requestRetake"
+      >
+        Retake
+      </button>
+      <button
+        v-else
         type="button"
         class="portrait-dock__shoot"
+        :style="laidOut ? buttonLook('selectBtn') : undefined"
         :disabled="!canShoot || shooting"
         @click="shoot"
       >
-        Start
+        {{ laidOut ? buttonLabel("selectBtn", "Start") : "Start" }}
       </button>
     </footer>
   </div>
 </template>
 
 <style scoped>
+.portrait-template.kiosk-laid-out {
+  padding: 0;
+}
+
+.portrait-template.kiosk-laid-out .portrait-heading,
+.portrait-template.kiosk-laid-out .paper-pick {
+  margin: 0;
+}
+
+.portrait-template.kiosk-laid-out .portrait-heading .screen-title {
+  white-space: pre-wrap;
+  font-size: inherit;
+  color: inherit;
+}
+
+.portrait-template.kiosk-laid-out .portrait-dock {
+  display: contents;
+}
+
+.portrait-template.kiosk-laid-out .portrait-dock__pay {
+  position: absolute;
+  left: 4%;
+  right: 4%;
+  bottom: 1.2rem;
+  z-index: 8;
+  width: auto;
+}
+
+.portrait-template.kiosk-laid-out .portrait-dock__shoot {
+  flex: none;
+  min-width: 0;
+}
+
 .portrait-template {
   position: relative;
   width: 100%;
@@ -1570,5 +1681,9 @@ onUnmounted(() => {
 .portrait-dock__shoot:disabled {
   opacity: 0.4;
   cursor: default;
+}
+
+.portrait-dock__retake {
+  background: #fff8ec;
 }
 </style>

@@ -386,13 +386,13 @@ onUnmounted(() => {
     class="template-screen"
     :class="{
       'template-screen--empty': templates.length === 0,
-      'template-screen--paper': newspaper && portrait && !laidOut,
+      'template-screen--paper': newspaper && portrait,
       'kiosk-laid-out': laidOut,
     }"
   >
     <KioskDecor screen-id="templates" />
     <PortraitTemplateSelect
-      v-if="newspaper && portrait && !laidOut"
+      v-if="newspaper && portrait"
       v-model="currentIndex"
       :templates="templates"
       :mirror="store.mirrorMode"

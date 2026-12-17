@@ -1630,11 +1630,19 @@
         type: blob.type || fallbackType || "application/octet-stream",
       });
     }
+    const viaSite = sameOriginMediaUrl(url);
     try {
-      return await once(url);
+      return await once(viaSite);
     } catch (err) {
+      if (viaSite !== url) {
+        try {
+          return await once(url);
+        } catch (_) {
+          /* try the other bucket below */
+        }
+      }
       const alt = swapR2Proxy(url);
-      if (alt && alt !== url) return await once(alt);
+      if (alt && alt !== url && alt !== viaSite) return await once(alt);
       throw err;
     }
   }
@@ -2280,14 +2288,36 @@
     });
   }
 
-  // Load bytes from Cloudflare R2 directly. Routing photos and video
-  // through the Vercel `/r2` rewrite bills the whole file as Vercel transfer.
+  // On-screen images load from Cloudflare. Saving uses fetch(), which
+  // phones block on r2.dev unless the file comes from this same site.
+  function sameOriginMediaUrl(url) {
+    const current = String(url || "");
+    if (!r2Proxy || !current) return current;
+    if (current.indexOf(r2Proxy + "/") === 0) return current;
+    const bases = []
+      .concat((window.NOSTALGIA_GALLERY || {}).origins || [])
+      .map((origin) => String(origin.base || "").replace(/\/+$/, ""))
+      .filter(Boolean);
+    if (r2Base) bases.push(r2Base);
+    for (let i = 0; i < bases.length; i++) {
+      const base = bases[i];
+      if (current.indexOf(base + "/") === 0) {
+        return `${r2Proxy}/${current.slice(base.length + 1)}`;
+      }
+    }
+    return current;
+  }
+
   function imageUrl(publicId, options = {}) {
+    const key = mediaKey(publicId);
+    if (options.download && r2Proxy) {
+      return `${r2Proxy}/${key}`;
+    }
     if (r2Base) {
-      return `${r2Base}/${mediaKey(publicId)}`;
+      return `${r2Base}/${key}`;
     }
     if (r2Proxy) {
-      return `${r2Proxy}/${mediaKey(publicId)}`;
+      return `${r2Proxy}/${key}`;
     }
     return cloudinaryImageUrl(cloud, publicId, options);
   }
