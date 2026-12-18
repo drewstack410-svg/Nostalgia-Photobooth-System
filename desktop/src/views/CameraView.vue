@@ -749,9 +749,7 @@ function cancelHighlightLead() {
 }
 
 function applyHighlightLook(ctx: CanvasRenderingContext2D) {
-  // Live highlight pump (~20fps): keep this light. Full glow/media bake
-  // on every frame froze Canon live preview; capture + admin Test Shot
-  // still use the full applyCaptureLook path.
+  // Same stack as the still: tone, LUT, overlay, media, grain, glow, lens.
   const f = selectedFilter.value;
   const adj = f ? store.resolvedAdjustments(f) : null;
   applyCaptureLook(ctx, {
@@ -766,10 +764,9 @@ function applyHighlightLook(ctx: CanvasRenderingContext2D) {
             opacity: f.overlay.opacity,
           }
         : null,
-    media: null,
-    adjustments: adj ? { ...adj, grain: 0, glow: 0 } : null,
+    mediaLayers: lookMediaLayers(),
+    adjustments: adj,
     lrSpatial: f?.lrSpatial,
-    skipSpatial: true,
   });
 }
 
@@ -1067,7 +1064,7 @@ async function showShotReview() {
 
 /** Ends the review early and shoots the same slot again. */
 function requestRetake() {
-  if (!isReviewing.value || retakeRequested || store.retakesLeft <= 0) return;
+  if (!newspaper.value || !isReviewing.value || retakeRequested || store.retakesLeft <= 0) return;
   retakeRequested = true;
   resetInactivityTimer();
   cancelReviewSleep();
@@ -1720,7 +1717,7 @@ onUnmounted(() => {
       <div v-if="newspaper && showFlash" class="flash-overlay"></div>
       <div v-if="newspaper && isReviewing" class="paper-review">
         <button
-          v-if="store.retakesLeft > 0"
+          v-if="newspaper && store.retakesLeft > 0"
           type="button"
           class="retake-btn"
           @click="requestRetake"
@@ -1964,7 +1961,7 @@ onUnmounted(() => {
         </div>
 
         <div
-          v-if="store.retakesPerSession > 0"
+          v-if="newspaper && store.retakesPerSession > 0"
           class="retake-badge"
           :class="{ 'retake-badge--spent': store.retakesLeft === 0 }"
           aria-live="polite"
@@ -1976,7 +1973,7 @@ onUnmounted(() => {
           <p class="preview-countdown-label">{{ freezeNextLabel }}</p>
           <div class="preview-countdown-number">{{ freezeCountdown }}</div>
           <button
-            v-if="store.retakesLeft > 0"
+            v-if="newspaper && store.retakesLeft > 0"
             type="button"
             class="retake-btn"
             @click="requestRetake"

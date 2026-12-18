@@ -180,6 +180,7 @@ const paperCanon = ref(false);
 const shooting = ref(false);
 const printJob = ref(false);
 const feeding = ref(false);
+const wrappingUp = ref(false);
 const showQr = ref(false);
 const showFlash = ref(false);
 const flashShot = ref(-1);
@@ -187,6 +188,7 @@ const feed = ref(0);
 const hardwarePrinted = ref(false);
 const countdownValue = ref(0);
 const reviewing = ref(false);
+const reviewSeconds = ref(0);
 let retakeRequested = false;
 let reviewWait: (() => void) | null = null;
 let feedRaf = 0;
@@ -515,8 +517,10 @@ async function offerRetake(): Promise<boolean> {
   const seconds = Math.max(1, store.shootingPreviewCountdownSeconds || 3);
   for (let n = seconds; n >= 1; n -= 1) {
     if (stopped || retakeRequested) break;
+    reviewSeconds.value = n;
     await sleepReview(1000);
   }
+  reviewSeconds.value = 0;
   reviewing.value = false;
   const redo = retakeRequested;
   retakeRequested = false;
@@ -618,6 +622,34 @@ function portraitEvfImage(): HTMLImageElement | null {
   return null;
 }
 
+function portraitLookMedia() {
+  const filter = paperFilter.value;
+  const hero = paperHero.value;
+  if (!filter || !hero) return [];
+  const cell = hero.querySelector(".tlp-cell");
+  const mediaEls = cell
+    ? [
+        ...cell.querySelectorAll<HTMLImageElement | HTMLVideoElement>(
+          "img.filter-stack-media, video.filter-stack-media",
+        ),
+      ]
+    : [];
+  return filterMediaOverlays(filter)
+    .filter(
+      (layer) => layer.opacity > 0 && store.overlayMediaFor(filter.id, layer.id),
+    )
+    .flatMap((layer, i) => {
+      const el = mediaEls[i];
+      if (el instanceof HTMLVideoElement && el.readyState >= 2) {
+        return [{ source: el, blendMode: layer.blendMode, opacity: layer.opacity }];
+      }
+      if (el instanceof HTMLImageElement && el.complete && el.naturalWidth >= 2) {
+        return [{ source: el, blendMode: layer.blendMode, opacity: layer.opacity }];
+      }
+      return [];
+    });
+}
+
 function applyHighlightLook(ctx: CanvasRenderingContext2D) {
   const filter = paperFilter.value;
   if (!filter || filter.effectType === "original") return;
@@ -634,12 +666,9 @@ function applyHighlightLook(ctx: CanvasRenderingContext2D) {
             opacity: overlay.opacity,
           }
         : null,
-    adjustments: (() => {
-      const adj = store.resolvedAdjustments(filter);
-      return { ...adj, grain: 0, glow: 0 };
-    })(),
+    mediaLayers: portraitLookMedia(),
+    adjustments: store.resolvedAdjustments(filter),
     lrSpatial: filter.lrSpatial,
-    skipSpatial: true,
   });
 }
 
@@ -799,6 +828,7 @@ async function shoot() {
       continue;
     }
     if (shot === shots - 1) {
+      wrappingUp.value = true;
       await clipDone;
       printJob.value = true;
       await sleep(460);
@@ -853,12 +883,14 @@ function returnToShooting() {
   showQr.value = false;
   printJob.value = false;
   feeding.value = false;
+  wrappingUp.value = false;
   feed.value = 0;
   hardwarePrinted.value = false;
   shooting.value = false;
   saleConsumed = false;
   store.resetSession();
-  paymentStore.clearSessionAccess();
+  if (store.paymentEnabled) armSale();
+  else paymentStore.clearSessionAccess();
 }
 
 // U records this sitting as cash so Start can be pressed. A voucher
@@ -1081,15 +1113,13 @@ onUnmounted(() => {
     >
       <h1 class="screen-title kiosk-title">
         <template v-if="feeding">Printing</template>
-        <template v-else-if="reviewing">Keep this shot?</template>
         <template v-else-if="laidOut">{{ textOf("title").content }}</template>
         <template v-else-if="portrait">Choose Your Template</template>
         <template v-else>Choose Your<br />Template</template>
       </h1>
       <p class="screen-subtitle">
         <template v-if="feeding">Your template is printing.</template>
-        <template v-else-if="reviewing">Tap Retake to shoot it again.</template>
-        <template v-else>Pick a template, pay, then start.</template>
+        <template v-else>Choose the template you want.</template>
       </p>
     </header>
     <p v-if="templates.length === 0" class="portrait-empty">No templates available.</p>
@@ -1112,6 +1142,7 @@ onUnmounted(() => {
         type="button"
         class="paper-arrow paper-arrow--left"
         aria-label="Previous template"
+        :disabled="shooting"
         @click="nudge(-1)"
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -1153,6 +1184,7 @@ onUnmounted(() => {
         type="button"
         class="paper-arrow paper-arrow--right"
         aria-label="Next template"
+        :disabled="shooting"
         @click="nudge(1)"
       >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -1196,8 +1228,14 @@ onUnmounted(() => {
       </div>
     </div>
     -->
-    <footer v-if="!feeding" class="portrait-dock">
-      <div v-if="store.paymentEnabled" class="portrait-dock__pay">
+    <footer v-if="!showQr" class="portrait-dock">
+      <p
+        v-if="store.paymentEnabled && canShoot && !shooting && !reviewing"
+        class="portrait-dock__retake-note"
+      >
+        Payment received. Tap Start to continue.
+      </p>
+      <div v-else-if="store.paymentEnabled && !shooting" class="portrait-dock__pay">
         <img
           v-if="paymentQrSrc"
           :src="paymentQrSrc"
@@ -1237,8 +1275,18 @@ onUnmounted(() => {
           <p v-if="voucherMessage" class="portrait-dock__message">{{ voucherMessage }}</p>
         </form>
       </div>
+      <p v-if="wrappingUp || feeding" class="portrait-dock__retake-note">
+        All done. Your template is printing.
+      </p>
+      <p v-else-if="countdownValue > 0" class="portrait-dock__retake-note">
+        Strike a pose.
+      </p>
+      <div v-else-if="reviewing" class="portrait-dock__retake-note">
+        <p>Keep this shot? Tap Retake to shoot it again.</p>
+        <p v-if="reviewSeconds > 0" class="portrait-dock__retake-count">{{ reviewSeconds }}</p>
+      </div>
       <button
-        v-if="reviewing"
+        v-if="reviewing && !feeding"
         type="button"
         class="portrait-dock__shoot portrait-dock__retake"
         :style="laidOut ? buttonLook('selectBtn') : undefined"
@@ -1247,7 +1295,7 @@ onUnmounted(() => {
         Retake
       </button>
       <button
-        v-else
+        v-else-if="!feeding && !wrappingUp"
         type="button"
         class="portrait-dock__shoot"
         :style="laidOut ? buttonLook('selectBtn') : undefined"
@@ -1278,6 +1326,14 @@ onUnmounted(() => {
 
 .portrait-template.kiosk-laid-out .portrait-dock {
   display: contents;
+}
+
+.portrait-template.kiosk-laid-out .portrait-dock__retake-note {
+  position: absolute;
+  left: 4%;
+  right: 28%;
+  bottom: 1.4rem;
+  z-index: 8;
 }
 
 .portrait-template.kiosk-laid-out .portrait-dock__pay {
@@ -1524,6 +1580,11 @@ onUnmounted(() => {
   cursor: pointer;
 }
 
+.paper-arrow:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
 .paper-arrow:active {
   background: var(--color-wood-dark);
   box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.35);
@@ -1685,5 +1746,26 @@ onUnmounted(() => {
 
 .portrait-dock__retake {
   background: #fff8ec;
+}
+
+.portrait-dock__retake-note {
+  flex: 1 1 auto;
+  margin: 0;
+  padding: 0 0.4rem;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--color-cream, #fbf2de);
+}
+
+.portrait-dock__retake-note p {
+  margin: 0;
+}
+
+.portrait-dock__retake-count {
+  margin-top: 0.2rem;
+  font-size: 2rem;
+  line-height: 1;
 }
 </style>
