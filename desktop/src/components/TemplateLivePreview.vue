@@ -399,6 +399,7 @@ const activeCells = computed(() => {
 
 /* Largest size that fits the parent while keeping the real sheet aspect. */
 .tlp--fluid {
+  margin: auto;
   width: min(100cqw, calc(100cqh * var(--sheet-ar)));
   height: min(100cqh, calc(100cqw / var(--sheet-ar)));
   /* If container queries haven't resolved yet, still occupy the parent
@@ -441,6 +442,7 @@ const activeCells = computed(() => {
   object-position: center;
   display: block;
   flex-shrink: 0;
+  will-change: transform;
 }
 
 .tlp-live {

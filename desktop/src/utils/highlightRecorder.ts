@@ -46,6 +46,7 @@ export type HighlightCaptureOpts = {
   applyLook?: (ctx: CanvasRenderingContext2D) => void;
   /** Same side-bar % CameraView crops into print stills. */
   cropBarPercent?: number;
+  cropBarVerticalPercent?: number;
 };
 
 let canvas: HTMLCanvasElement | null = null;
@@ -63,6 +64,7 @@ let getStillImage: (() => CanvasImageSource | null) | null = null;
 let getMirror: (() => boolean) | null = null;
 let applyLook: ((ctx: CanvasRenderingContext2D) => void) | null = null;
 let cropBarPct = 0;
+let cropBarVerticalPct = 0;
 let stillImg: HTMLImageElement | null = null;
 let stillBitmap: ImageBitmap | null = null;
 let lastStillUrl = "";
@@ -128,7 +130,7 @@ function drawCropped(
   if (!canvas || !ctx || srcW < 1 || srcH < 1) return;
   const w = canvas.width;
   const h = canvas.height;
-  const r = highlightedViewRect(srcW, srcH, cropBarPct);
+  const r = highlightedViewRect(srcW, srcH, cropBarPct, cropBarVerticalPct);
   const mirror = currentMirror();
   if (mirror) {
     ctx.save();
@@ -520,6 +522,7 @@ async function startCanvasCapture(opts: HighlightCaptureOpts): Promise<boolean> 
   getMirror = opts.getMirror ?? null;
   applyLook = opts.applyLook ?? null;
   cropBarPct = Math.max(0, opts.cropBarPercent ?? 0);
+  cropBarVerticalPct = Math.max(0, opts.cropBarVerticalPercent ?? 0);
   releaseStillBitmap();
   stillImg = null;
   lastStillUrl = "";
@@ -535,10 +538,16 @@ async function startCanvasCapture(opts: HighlightCaptureOpts): Promise<boolean> 
     getMirror = null;
     applyLook = null;
     cropBarPct = 0;
+    cropBarVerticalPct = 0;
     return false;
   }
 
-  const view = highlightedViewRect(size.width, size.height, cropBarPct);
+  const view = highlightedViewRect(
+    size.width,
+    size.height,
+    cropBarPct,
+    cropBarVerticalPct,
+  );
   const scale = Math.min(1, MAX_WIDTH / Math.max(view.sw, view.sh));
   canvas = document.createElement("canvas");
   canvas.width = even(Math.round(view.sw * scale));
@@ -644,6 +653,7 @@ function resetState() {
   getMirror = null;
   applyLook = null;
   cropBarPct = 0;
+  cropBarVerticalPct = 0;
   stillImg = null;
   releaseStillBitmap();
   lastStillUrl = "";

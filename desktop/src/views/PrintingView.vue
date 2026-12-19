@@ -1882,6 +1882,15 @@ onMounted(async () => {
     return;
   }
 
+  if (
+    !props.embedded &&
+    useGalleryEventsStore().captureBoothMode === "polaroid" &&
+    !store.polaroidPickDone
+  ) {
+    router.push("/polaroid-choose");
+    return;
+  }
+
   if (!store.hasAllPhotos) {
     if (!props.embedded) router.push("/");
     return;

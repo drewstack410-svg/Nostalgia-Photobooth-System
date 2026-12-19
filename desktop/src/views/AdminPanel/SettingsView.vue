@@ -1210,6 +1210,7 @@ function fillAddTemplateForm(partial: {
   frameRows?: number;
   frameCols?: number;
   photoCount?: number;
+  maxShots?: number;
   cellMargin?: number;
   cellGap?: number;
   cellZoom?: number;
@@ -1255,6 +1256,7 @@ function fillAddTemplateForm(partial: {
   if (partial.frameRows) newTemplateFrameRows.value = partial.frameRows;
   if (partial.frameCols) newTemplateFrameCols.value = partial.frameCols;
   if (partial.photoCount) newTemplateShots.value = partial.photoCount;
+  if (partial.maxShots) newTemplateMaxShots.value = partial.maxShots;
   if (partial.cellMargin !== undefined) newTemplateCellMargin.value = partial.cellMargin;
   if (partial.cellGap !== undefined) newTemplateCellGap.value = partial.cellGap;
   if (partial.cellZoom !== undefined) newTemplateCellZoom.value = partial.cellZoom;
@@ -1289,6 +1291,7 @@ function openLayoutEditor(t: Template) {
     frameRows: t.frameRows || 2,
     frameCols: t.frameCols || 2,
     photoCount: t.photoCount,
+    maxShots: t.maxShots ?? t.photoCount,
     cellMargin: t.cellMargin ?? 24,
     cellGap: t.cellGap ?? 24,
     cellZoom: t.cellZoom ?? 1,
@@ -1730,6 +1733,11 @@ const newTemplateFrameCols = ref<number>(2);
 // 4x3 grid with 4 shots prints "4 shots, 3 copies". 0/empty means "one
 // shot per cell" (shots = rows x cols).
 const newTemplateShots = ref<number | null>(null);
+/** Polaroid session length. Guest shots follow this, not the cell count. */
+const newTemplateMaxShots = ref(4);
+const polaroidTemplate = computed(() =>
+  newTemplateBoothModes.value.includes("polaroid"),
+);
 // How captures sit in each window. "contain" shows the whole photo
 // (letterboxed); "cover" fills the window but crops. Defaults to
 // contain so no one's face is silently cut off.
@@ -1796,7 +1804,7 @@ function toggleTemplateBoothMode(mode: BoothMode | null) {
 
 function templateBoothLabel(t: Pick<Template, "boothModes">): string {
   const modes = t.boothModes ?? [];
-  if (!modes.length) return "All booth types";
+  if (!modes.length) return "Enclose";
   return modes.map((m) => boothModeShort(m)).join(", ");
 }
 
@@ -1818,7 +1826,7 @@ const templatePaperNote = computed((): { text: string; warn: boolean } | null =>
 
 const templateBoothHint = computed(() => {
   const modes = newTemplateBoothModes.value;
-  if (!modes.length) return "Guests see it on every booth type.";
+  if (!modes.length) return "Guests see it on the enclose booth. Tag Receipt, Newspaper, or Polaroid to show it there.";
   const names = modes.map((m) => boothModeShort(m));
   const list =
     names.length > 1
@@ -2321,6 +2329,7 @@ function openAddTemplateModal() {
   newTemplateBackgroundUrl.value = "";
   newTemplateCells.value = [];
   newTemplateShots.value = null;
+  newTemplateMaxShots.value = 4;
   newTemplateFitMode.value = "contain";
   newTemplateOffsetX.value = 0;
   newTemplateOffsetY.value = 0;
@@ -2503,6 +2512,9 @@ async function submitAddTemplate() {
     printerSlot: newTemplatePrinterSlot.value,
     mediaOverlays: layoutMediaPayload(),
     boothModes: [...newTemplateBoothModes.value],
+    maxShots: newTemplateBoothModes.value.includes("polaroid")
+      ? Math.max(1, Math.min(20, Math.floor(Number(newTemplateMaxShots.value) || 1)))
+      : undefined,
   };
   const price = Number(newTemplatePrice.value);
   if (addTemplateEditId.value) {
@@ -4462,6 +4474,21 @@ function templatePriceLabel(id: string): string {
                   </div>
                   <p class="tpl-hint">{{ templateBoothHint }}</p>
                 </div>
+                <label v-if="polaroidTemplate" class="tpl-field">
+                  <span class="tpl-label">Maximum shots</span>
+                  <input
+                    v-model.number="newTemplateMaxShots"
+                    type="number"
+                    class="form-input"
+                    min="1"
+                    max="20"
+                    step="1"
+                    aria-label="Maximum polaroid shots"
+                  />
+                  <p class="tpl-hint">
+                    Polaroid shooting uses this count, not the number of cells.
+                  </p>
+                </label>
               </section>
 
               <section class="tpl-sec" aria-labelledby="tpl-sec-paper">

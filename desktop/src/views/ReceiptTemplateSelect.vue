@@ -27,6 +27,10 @@ import PrintingView from "@/views/PrintingView.vue";
 import QRScanView from "@/views/QRScanView.vue";
 import { screenOrientation } from "@/lib/boothConfig";
 import { resolveTemplatePaper } from "@/utils/printLayout";
+import {
+  highlightedViewRect,
+  shotFramingForTemplate,
+} from "@/utils/viewfinderCrop";
 import { useKioskScreen } from "@/composables/useKioskScreen";
 import { onCanonLiveViewFrames, paintCanonEvfImages } from "@/utils/liveViewFrames";
 import { openVideoStream, stopWebcamTracks } from "@/utils/openCamera";
@@ -71,7 +75,7 @@ const dashboardStore = useDashboardStore();
 const voucherStore = useVoucherStore();
 const portrait = computed(() => screenOrientation.value === "portrait");
 
-/** Receipt uses the same in-page shoot as newspaper, without the B&W default. */
+/** Receipt starts on B&W, same as newspaper. */
 const paperFilter = computed(() => {
   const filters = store.activeFilters.filter((f) =>
     filterFitsBoothMode(f, "receipt"),
@@ -139,6 +143,138 @@ const paperGrainStyle = computed(() =>
   grainPreviewStyle(paperAdjustments.value.grain),
 );
 const current = computed(() => props.templates[props.modelValue]);
+
+const previewTemplate = computed(() => {
+  const base = store.sessionTemplate ?? current.value;
+  return base ?? current.value;
+});
+
+const previewPhotos = computed(() =>
+  store.capturedPhotos.map((photo) => photo.dataUrl),
+);
+
+function cellFraming(index: number) {
+  const saved = store.sessionFraming[index];
+  const cell = previewTemplate.value?.cells?.[index];
+  return {
+    zoom: saved?.zoom ?? cell?.zoom ?? previewTemplate.value?.cellZoom ?? 1,
+    offsetX: saved?.offsetX ?? cell?.offsetX ?? previewTemplate.value?.cellOffsetX ?? 0,
+    offsetY: saved?.offsetY ?? cell?.offsetY ?? previewTemplate.value?.cellOffsetY ?? 0,
+  };
+}
+
+/** How far a zoomed photo can slide before an edge of the cell shows. */
+function slideLimit(zoom: number) {
+  return Math.max(0, (Math.max(1, zoom) - 1) * 50);
+}
+
+function clampSlide(value: number, zoom: number) {
+  const limit = slideLimit(zoom);
+  const next = Number.isFinite(value) ? value : 0;
+  return Math.max(-limit, Math.min(limit, next));
+}
+
+const selectedZoomPercent = computed(() =>
+  Math.round(Math.max(1, cellFraming(selectedCell.value).zoom) * 100),
+);
+
+function confirmReceiptPreview() {
+  previewWait?.();
+}
+
+function setShotZoom(percent: number) {
+  const i = selectedCell.value;
+  const cur = cellFraming(i);
+  const zoom = Math.max(1, Math.min(2.8, percent / 100));
+  store.setSessionCellFraming(i, {
+    zoom,
+    offsetX: clampSlide(cur.offsetX, zoom),
+    offsetY: clampSlide(cur.offsetY, zoom),
+  });
+}
+
+function onZoomSlider(e: Event) {
+  const value = Number((e.target as HTMLInputElement).value);
+  if (!Number.isFinite(value)) return;
+  setShotZoom(value);
+}
+
+function onPreviewPointerDown(e: PointerEvent) {
+  const target = e.target as HTMLElement | null;
+  const cell = target?.closest?.(".tlp-cell");
+  if (!(cell instanceof HTMLElement)) return;
+  const cells = [...cell.parentElement!.querySelectorAll(".tlp-cell")];
+  const index = cells.indexOf(cell);
+  if (index < 0) return;
+  selectedCell.value = index;
+  const cur = cellFraming(index);
+  const rect = cell.getBoundingClientRect();
+  previewDrag = {
+    x: e.clientX,
+    y: e.clientY,
+    ox: cur.offsetX,
+    oy: cur.offsetY,
+    w: rect.width,
+    h: rect.height,
+  };
+  cell.setPointerCapture?.(e.pointerId);
+  e.preventDefault();
+}
+
+let dragFrame = 0;
+let dragPoint: { x: number; y: number } | null = null;
+
+function applyPreviewDrag() {
+  dragFrame = 0;
+  if (!previewDrag || !dragPoint) return;
+  const zoom = cellFraming(selectedCell.value).zoom;
+  const dx = ((dragPoint.x - previewDrag.x) / Math.max(1, previewDrag.w)) * 100;
+  const dy = ((dragPoint.y - previewDrag.y) / Math.max(1, previewDrag.h)) * 100;
+  store.setSessionCellFraming(selectedCell.value, {
+    offsetX: clampSlide(previewDrag.ox + dx, zoom),
+    offsetY: clampSlide(previewDrag.oy + dy, zoom),
+  });
+}
+
+function onPreviewPointerMove(e: PointerEvent) {
+  if (!previewDrag) return;
+  dragPoint = { x: e.clientX, y: e.clientY };
+  if (dragFrame) return;
+  dragFrame = requestAnimationFrame(applyPreviewDrag);
+}
+
+function onPreviewPointerUp() {
+  if (dragFrame) {
+    cancelAnimationFrame(dragFrame);
+    applyPreviewDrag();
+  }
+  previewDrag = null;
+  dragPoint = null;
+}
+
+const liveCamEnlarged = computed(
+  () =>
+    shooting.value ||
+    reviewing.value ||
+    wrappingUp.value ||
+    countdownValue.value > 0,
+);
+
+/** Same cell highlight bars as the enclose CameraView. */
+const shotFraming = computed(() =>
+  shotFramingForTemplate(current.value ?? store.selectedTemplate, store.capturedPhotos.length),
+);
+const cropBarPercent = computed(() => shotFraming.value.cropBarPercent);
+const shotFrameStyle = computed(() => {
+  const f = shotFraming.value;
+  const cellW = Math.max(0.05, 1 - (2 * f.cropBarPercent) / 100);
+  return {
+    "--shot-x": `${f.offsetX * cellW}%`,
+    "--shot-y": `${f.offsetY}%`,
+    "--shot-zoom": String(f.zoom),
+    "--crop-bar-w": `${f.cropBarPercent}%`,
+  };
+});
 const hasMany = computed(() => props.templates.length > 1);
 
 /* Bottom template strip — commented out.
@@ -178,6 +314,21 @@ const heroOpacity = ref(1);
 
 const paperStream = ref<MediaStream | null>(null);
 const paperCanon = ref(false);
+const showLiveCam = ref(false);
+const showReceiptPreview = ref(false);
+const selectedCell = ref(0);
+let previewWait: (() => void) | null = null;
+let previewDrag: {
+  x: number;
+  y: number;
+  ox: number;
+  oy: number;
+  w: number;
+  h: number;
+} | null = null;
+const liveVideoRef = ref<HTMLVideoElement | null>(null);
+const camStage = ref<HTMLElement | null>(null);
+const liveViewFrame = ref("");
 const shooting = ref(false);
 const printJob = ref(false);
 const feeding = ref(false);
@@ -190,6 +341,12 @@ const hardwarePrinted = ref(false);
 const countdownValue = ref(0);
 const reviewing = ref(false);
 const reviewSeconds = ref(0);
+const reviewStillUrl = ref("");
+const freezeNextLabel = computed(() =>
+  store.capturedPhotos.length >= store.requiredPhotos
+    ? "Ending in.."
+    : "Next shoot will start in",
+);
 let retakeRequested = false;
 let reviewWait: (() => void) | null = null;
 let feedRaf = 0;
@@ -467,7 +624,8 @@ async function startPaperCamera() {
             if (live.success) {
               paperCanon.value = true;
               onCanonLiveViewFrames((dataUrl) => {
-                paintCanonEvfImages(dataUrl, paperHero.value);
+                liveViewFrame.value = dataUrl;
+                paintCanonEvfImages(dataUrl, camStage.value ?? paperHero.value);
               });
               return;
             }
@@ -510,9 +668,14 @@ function requestRetake() {
   reviewWait?.();
 }
 
-/** Pause on the shot so the guest can spend a retake. */
-async function offerRetake(): Promise<boolean> {
-  if (stopped || store.retakesLeft <= 0) return false;
+/**
+ * Hold the last shutter frame on the live camera (same freeze as enclose),
+ * then continue. Guests with retakes left can redo during this window.
+ */
+async function showShotReview(): Promise<boolean> {
+  if (stopped) return false;
+  const last = store.capturedPhotos[store.capturedPhotos.length - 1];
+  reviewStillUrl.value = last?.fullDataUrl || last?.dataUrl || "";
   reviewing.value = true;
   retakeRequested = false;
   const seconds = Math.max(1, store.shootingPreviewCountdownSeconds || 3);
@@ -523,15 +686,18 @@ async function offerRetake(): Promise<boolean> {
   }
   reviewSeconds.value = 0;
   reviewing.value = false;
+  reviewStillUrl.value = "";
   const redo = retakeRequested;
   retakeRequested = false;
   return redo;
 }
 
-function grabFrame(): string | null {
-  const hero = paperHero.value;
+function grabFrame(): { print: string; full: string } | null {
+  const hero = camStage.value ?? paperHero.value;
   if (!hero) return null;
-  const video = hero.querySelector("video");
+  const video =
+    liveVideoRef.value ??
+    (hero.querySelector("video") as HTMLVideoElement | null);
   const still = hero.querySelector("img.js-canon-evf");
   const canvas = document.createElement("canvas");
   const ctx = canvas.getContext("2d");
@@ -561,28 +727,6 @@ function grabFrame(): string | null {
   const filter = paperFilter.value;
   if (filter && filter.effectType !== "original") {
     const overlay = filter.overlay;
-    const cell = hero.querySelector(".tlp-cell");
-    const mediaEls = cell
-      ? [
-          ...cell.querySelectorAll<HTMLImageElement | HTMLVideoElement>(
-            "img.filter-stack-media, video.filter-stack-media",
-          ),
-        ]
-      : [];
-    const mediaLayers = filterMediaOverlays(filter)
-      .filter(
-        (layer) => layer.opacity > 0 && store.overlayMediaFor(filter.id, layer.id),
-      )
-      .flatMap((layer, i) => {
-        const el = mediaEls[i];
-        if (el instanceof HTMLVideoElement && el.readyState >= 2) {
-          return [{ source: el, blendMode: layer.blendMode, opacity: layer.opacity }];
-        }
-        if (el instanceof HTMLImageElement && el.complete && el.naturalWidth >= 2) {
-          return [{ source: el, blendMode: layer.blendMode, opacity: layer.opacity }];
-        }
-        return [];
-      });
     applyCaptureLook(ctx, {
       effectType: filter.effectType,
       baseFilter: filter.baseFilter,
@@ -595,12 +739,28 @@ function grabFrame(): string | null {
               opacity: overlay.opacity,
             }
           : null,
-      mediaLayers,
+      mediaLayers: [],
       adjustments: store.resolvedAdjustments(filter),
       lrSpatial: filter.lrSpatial,
     });
   }
-  return canvas.toDataURL("image/jpeg", 0.92);
+  // Full frame matches the live view freeze; print still crops to the cell.
+  const full = canvas.toDataURL("image/jpeg", 0.92);
+  const bar = cropBarPercent.value;
+  if (bar > 0.05) {
+    const r = highlightedViewRect(canvas.width, canvas.height, bar);
+    if (r.sw < canvas.width || r.sh < canvas.height) {
+      const cropped = document.createElement("canvas");
+      cropped.width = r.sw;
+      cropped.height = r.sh;
+      const cctx = cropped.getContext("2d");
+      if (cctx) {
+        cctx.drawImage(canvas, r.sx, r.sy, r.sw, r.sh, 0, 0, r.sw, r.sh);
+        return { print: cropped.toDataURL("image/jpeg", 0.92), full };
+      }
+    }
+  }
+  return { print: full, full };
 }
 
 const highlightRecording = ref(false);
@@ -613,12 +773,12 @@ function cancelHighlightLead() {
 }
 
 function portraitVideo(): HTMLVideoElement | null {
-  const el = paperHero.value?.querySelector("video");
-  return el instanceof HTMLVideoElement ? el : null;
+  return liveVideoRef.value;
 }
 
 function portraitEvfImage(): HTMLImageElement | null {
-  const el = paperHero.value?.querySelector("img.js-canon-evf");
+  const root = camStage.value ?? paperHero.value;
+  const el = root?.querySelector("img.js-canon-evf");
   if (el instanceof HTMLImageElement && el.naturalWidth >= 2) return el;
   return null;
 }
@@ -694,7 +854,7 @@ function armHighlightRecording(countdownSeconds: number) {
           getStillImage: () => portraitEvfImage(),
           getMirror: () => props.mirror,
           applyLook: applyHighlightLook,
-          cropBarPercent: 0,
+          cropBarPercent: cropBarPercent.value,
         });
       } catch (e) {
         console.warn("[Highlight] Start failed:", e);
@@ -771,12 +931,17 @@ async function finishHighlightClip(
   }
 }
 
-async function shoot() {
-  if (shooting.value) return;
-  if (store.paymentEnabled && !paymentStore.isPaid && !paymentStore.paidForSession) return;
+let openingLiveCam = false;
+
+/** After pay, swap the template slot for the landscape live camera. */
+async function openLiveCam() {
+  if (openingLiveCam || showLiveCam.value || stopped || shooting.value) return;
+  if (store.paymentEnabled && !paymentStore.isPaid && !paymentStore.paidForSession) {
+    return;
+  }
   const template = props.templates[props.modelValue];
   if (!template) return;
-  shooting.value = true;
+  openingLiveCam = true;
   copiesBeforeSale = store.printCopies;
   store.printCopies = quantity.value;
   store.selectTemplate(template);
@@ -787,9 +952,51 @@ async function shoot() {
     paymentStore.grantSessionAccess();
     paymentStore.consume();
     void window.electronAPI?.notifyPaymentSession?.({ phase: "consume" });
-  } else if (!store.paymentEnabled) {
+  } else {
     paymentStore.grantSessionAccess();
   }
+  showLiveCam.value = true;
+  try {
+    await startPaperCamera();
+    await bindLiveVideo();
+  } finally {
+    openingLiveCam = false;
+  }
+}
+
+async function bindLiveVideo() {
+  // Transition remounts the <video>; wait for it before attaching the stream.
+  await nextTick();
+  await sleep(80);
+  await nextTick();
+  const video = liveVideoRef.value;
+  if (!video || !paperStream.value) return;
+  if (video.srcObject !== paperStream.value) {
+    video.srcObject = paperStream.value;
+  }
+  await video.play().catch(() => undefined);
+}
+
+watch(showLiveCam, (on) => {
+  if (on) void bindLiveVideo();
+});
+
+watch(paperStream, () => {
+  if (showLiveCam.value) void bindLiveVideo();
+});
+
+/** Start opens the live cam first; a second tap (or Start while live) shoots. */
+async function shoot() {
+  if (shooting.value) return;
+  if (store.paymentEnabled && !paymentStore.isPaid && !paymentStore.paidForSession) return;
+  if (!showLiveCam.value) {
+    await openLiveCam();
+    return;
+  }
+  const template = props.templates[props.modelValue];
+  if (!template) return;
+  shooting.value = true;
+  store.selectTemplate(template);
   const shots = Math.max(1, store.requiredPhotos);
   let shot = 0;
   while (shot < shots) {
@@ -819,20 +1026,38 @@ async function shoot() {
       shooting.value = false;
       return;
     }
-    store.addPhoto(frame);
+    store.addPhoto(frame.print, frame.full);
     const clipDone = finishHighlightClip(shot + 1);
     await sleep(180);
     showFlash.value = false;
     flashShot.value = -1;
-    const redo = await offerRetake();
+    const redo = await showShotReview();
     if (redo) {
       await clipDone;
       store.retakeLastPhoto();
       continue;
     }
     if (shot === shots - 1) {
-      wrappingUp.value = true;
       await clipDone;
+      shooting.value = false;
+      showLiveCam.value = false;
+      showReceiptPreview.value = true;
+      selectedCell.value = 0;
+      void nextTick(measurePreviewScroll);
+      const opened = cellFraming(0);
+      store.setSessionCellFraming(0, {
+        zoom: Math.max(1, opened.zoom),
+        offsetX: clampSlide(opened.offsetX, Math.max(1, opened.zoom)),
+        offsetY: clampSlide(opened.offsetY, Math.max(1, opened.zoom)),
+      });
+      await new Promise<void>((resolve) => {
+        previewWait = resolve;
+      });
+      previewWait = null;
+      if (stopped) return;
+      // Keep the filled receipt on screen — PrintingView is embedded/hidden,
+      // so the feed animation is this sheet with the taken photos.
+      wrappingUp.value = true;
       printJob.value = true;
       await sleep(460);
       if (!stopped) await runReceiptFeed();
@@ -844,6 +1069,15 @@ async function shoot() {
   countdownValue.value = 0;
   shooting.value = false;
 }
+
+// Payment clears → replace the template area with the live camera.
+watch(
+  () => paymentStore.isPaid,
+  (paid) => {
+    if (!paid || !store.paymentEnabled || saleConsumed || showLiveCam.value) return;
+    void openLiveCam();
+  },
+);
 
 function onHardwarePrinted() {
   hardwarePrinted.value = true;
@@ -878,7 +1112,10 @@ function runReceiptFeed() {
     if (feedRaf) cancelAnimationFrame(feedRaf);
     feedRaf = 0;
     await sleep(280);
-    if (!stopped) showQr.value = true;
+    if (!stopped) {
+      showReceiptPreview.value = false;
+      showQr.value = true;
+    }
   });
 }
 
@@ -890,13 +1127,23 @@ function returnToShooting() {
   feed.value = 0;
   hardwarePrinted.value = false;
   shooting.value = false;
+  reviewing.value = false;
+  reviewSeconds.value = 0;
+  reviewStillUrl.value = "";
+  showLiveCam.value = false;
+  showReceiptPreview.value = false;
+  previewWait?.();
+  previewWait = null;
+  liveViewFrame.value = "";
   saleConsumed = false;
+  openingLiveCam = false;
   store.resetSession();
   if (copiesBeforeSale != null) {
     store.printCopies = copiesBeforeSale;
     copiesBeforeSale = null;
   }
   quantity.value = 1;
+  void stopPaperCamera();
   if (store.paymentEnabled) armSale();
   else paymentStore.clearSessionAccess();
 }
@@ -954,6 +1201,8 @@ const quantity = ref(1);
 let copiesBeforeSale: number | null = null;
 const receiptScroll = ref<HTMLElement | null>(null);
 const receiptCanScroll = ref(false);
+const previewScroll = ref<HTMLElement | null>(null);
+const previewCanScroll = ref(false);
 const voucherCode = ref("");
 const voucherMessage = ref("");
 let billAcceptor: BillAcceptorAdapter | null = null;
@@ -1055,6 +1304,11 @@ function measureReceiptScroll() {
   receiptCanScroll.value = !!el && el.scrollHeight > el.clientHeight + 8;
 }
 
+function measurePreviewScroll() {
+  const el = previewScroll.value;
+  previewCanScroll.value = !!el && el.scrollHeight > el.clientHeight + 8;
+}
+
 onMounted(() => {
   window.addEventListener("keydown", onBypassKey, true);
   window.addEventListener("keypress", onBypassKey, true);
@@ -1077,16 +1331,12 @@ watch(
   },
 );
 
-watch(
-  () => props.live,
-  (on) => {
-    if (on) void startPaperCamera();
-  },
-  { immediate: true },
-);
+// Template pick only — live camera opens on the landscape CameraView after pay.
 
 onUnmounted(() => {
   stopped = true;
+  previewWait?.();
+  previewWait = null;
   cancelHighlightLead();
   if (!isHighlightFinalizing()) abortHighlightCapture();
   if (feedRaf) cancelAnimationFrame(feedRaf);
@@ -1106,6 +1356,10 @@ onUnmounted(() => {
   if (store.paymentEnabled && !saleConsumed) {
     paymentStore.reset();
     void window.electronAPI?.notifyPaymentSession?.({ phase: "reset" });
+  }
+  if (copiesBeforeSale != null && !saleConsumed) {
+    store.printCopies = copiesBeforeSale;
+    copiesBeforeSale = null;
   }
   void stopPaperCamera();
 });
@@ -1171,13 +1425,17 @@ onUnmounted(() => {
       :style="laidOut ? { ...boxStyle('title'), ...textStyle('title') } : undefined"
     >
       <h1 class="screen-title kiosk-title">
-        <template v-if="feeding">Printing</template>
+        <template v-if="feeding || wrappingUp">Printing</template>
+        <template v-else-if="showReceiptPreview">Your receipt</template>
+        <template v-else-if="showLiveCam">Get Ready</template>
         <template v-else-if="laidOut">{{ textOf("title").content }}</template>
         <template v-else-if="portrait">Choose Your Template</template>
         <template v-else>Choose Your<br />Template</template>
       </h1>
       <p class="screen-subtitle">
-        <template v-if="feeding">Your template is printing.</template>
+        <template v-if="feeding || wrappingUp">Your template is printing.</template>
+        <template v-else-if="showReceiptPreview">Zoom, then move a photo.</template>
+        <template v-else-if="showLiveCam">Tap Start when you are ready to shoot.</template>
         <template v-else>Choose the template you want.</template>
       </p>
     </header>
@@ -1197,7 +1455,7 @@ onUnmounted(() => {
       "
     >
       <button
-        v-if="hasMany && !feeding"
+        v-if="hasMany && !feeding && !showLiveCam && !showReceiptPreview"
         type="button"
         class="paper-arrow paper-arrow--left"
         aria-label="Previous template"
@@ -1208,43 +1466,130 @@ onUnmounted(() => {
           <path d="M15 18l-6-6 6-6" />
         </svg>
       </button>
-      <div ref="receiptScroll" class="receipt-scroll" @scroll="measureReceiptScroll">
-      <div
-        ref="paperHero"
-        class="paper-hero"
-        :class="{
-          'is-dragging': heroDragging,
-          'is-settling': heroSettling,
-        }"
-        :style="{ ...receiptSheetStyle, ...heroStyle }"
-        @pointerdown="onHeroPointerDown"
-        @dragstart.prevent
-        @click.capture="onHeroClickCapture"
-      >
-        <TemplateLivePreview
-          v-if="current"
-          :template="current"
-          :photos="shooting ? store.capturedPhotos.map((photo) => photo.dataUrl) : []"
-          :active-index="shooting ? store.capturedPhotos.length : 0"
-          :live-stream="paperStream"
-          :live-canon="paperCanon"
-          :mirror="mirror"
-          :live-filter="paperLiveFilter"
-          :live-overlay-style="paperOverlayStyle"
-          :live-medias="paperMediaLayers"
-          :live-vignette-style="paperVignetteStyle"
-          :live-grain-style="paperGrainStyle"
-          :countdown="countdownValue"
-          :flash-shot="showFlash ? flashShot : -1"
-          fluid
-        />
-      </div>
-        <p v-if="receiptCanScroll && !shooting" class="receipt-swipe">
-          Swipe up to see the rest
-        </p>
-      </div>
+      <Transition name="receipt-stage" mode="out-in">
+        <div
+          v-if="showLiveCam"
+          key="live"
+          ref="camStage"
+          class="receipt-live"
+          :class="{ 'is-enlarged': liveCamEnlarged }"
+        >
+          <div class="receipt-live__frame" :style="shotFrameStyle">
+            <div class="receipt-live__feed">
+              <video
+                v-if="paperStream"
+                ref="liveVideoRef"
+                class="receipt-live__img js-canon-evf"
+                :class="{ mirror }"
+                :style="{ filter: paperLiveFilter }"
+                autoplay
+                muted
+                playsinline
+              />
+              <img
+                v-else-if="liveViewFrame || paperCanon"
+                :src="liveViewFrame"
+                class="receipt-live__img js-canon-evf"
+                :class="{ mirror }"
+                :style="{ filter: paperLiveFilter }"
+                alt=""
+              />
+              <div v-else class="receipt-live__wait">Starting camera…</div>
+              <div
+                v-if="paperOverlayStyle"
+                class="receipt-live__overlay"
+                :style="paperOverlayStyle"
+              />
+              <div
+                v-if="paperVignetteStyle"
+                class="receipt-live__overlay"
+                :style="paperVignetteStyle"
+              />
+              <div
+                v-if="paperGrainStyle"
+                class="receipt-live__overlay"
+                :style="paperGrainStyle"
+              />
+              <div
+                v-if="countdownValue > 0"
+                class="receipt-live__count"
+              >
+                <div class="receipt-live__count-number">{{ countdownValue }}</div>
+              </div>
+              <div v-if="reviewing && reviewStillUrl" class="receipt-live__review">
+                <img :src="reviewStillUrl" class="receipt-live__review-still" alt="" />
+              </div>
+              <div v-if="reviewing" class="receipt-live__preview-count">
+                <p class="receipt-live__preview-label">{{ freezeNextLabel }}</p>
+                <div class="receipt-live__preview-number">{{ reviewSeconds }}</div>
+              </div>
+              <div v-if="showFlash" class="receipt-live__flash" />
+            </div>
+          </div>
+        </div>
+        <div
+          v-else-if="showReceiptPreview || wrappingUp || feeding"
+          key="preview"
+          ref="previewScroll"
+          class="receipt-preview"
+          :class="{ 'is-feeding': feeding || wrappingUp }"
+          @scroll="measurePreviewScroll"
+          @pointerdown="!wrappingUp && !feeding && onPreviewPointerDown($event)"
+          @pointermove="!wrappingUp && !feeding && onPreviewPointerMove($event)"
+          @pointerup="onPreviewPointerUp"
+          @pointercancel="onPreviewPointerUp"
+        >
+          <div class="receipt-preview__sheet" :style="receiptSheetStyle">
+            <TemplateLivePreview
+              v-if="previewTemplate"
+              :template="previewTemplate"
+              :photos="previewPhotos"
+              :active-index="wrappingUp || feeding ? -1 : selectedCell"
+              :mirror="false"
+              fluid
+            />
+          </div>
+          <p v-if="previewCanScroll && !wrappingUp && !feeding" class="receipt-swipe">
+            Swipe up to see the rest
+          </p>
+        </div>
+        <div
+          v-else
+          key="template"
+          ref="receiptScroll"
+          class="receipt-scroll"
+          @scroll="measureReceiptScroll"
+        >
+          <div
+            ref="paperHero"
+            class="paper-hero"
+            :class="{
+              'is-dragging': heroDragging,
+              'is-settling': heroSettling,
+            }"
+            :style="{ ...receiptSheetStyle, ...heroStyle }"
+            @pointerdown="onHeroPointerDown"
+            @dragstart.prevent
+            @click.capture="onHeroClickCapture"
+          >
+            <TemplateLivePreview
+              v-if="current"
+              :template="current"
+              :photos="[]"
+              :active-index="0"
+              :live-stream="null"
+              :live-canon="false"
+              :mirror="mirror"
+              fluid
+            />
+          </div>
+          <p v-if="receiptCanScroll && !shooting" class="receipt-swipe">
+            Swipe up to see the rest
+          </p>
+        </div>
+      </Transition>
       <button
-        v-if="hasMany && !feeding"
+        v-if="hasMany && !feeding && !showLiveCam && !showReceiptPreview"
         type="button"
         class="paper-arrow paper-arrow--right"
         aria-label="Next template"
@@ -1294,12 +1639,15 @@ onUnmounted(() => {
     -->
     <footer v-if="!showQr" class="portrait-dock">
       <p
-        v-if="store.paymentEnabled && canShoot && !shooting && !reviewing"
+        v-if="showLiveCam && !shooting && !reviewing && !showReceiptPreview"
         class="portrait-dock__retake-note"
       >
-        Payment received. Tap Start to continue.
+        Tap Start to begin.
       </p>
-      <div v-else-if="store.paymentEnabled && !shooting" class="portrait-dock__pay">
+      <div
+        v-else-if="store.paymentEnabled && !shooting && !canShoot && !showReceiptPreview"
+        class="portrait-dock__pay"
+      >
         <img
           v-if="paymentQrSrc"
           :src="paymentQrSrc"
@@ -1361,24 +1709,51 @@ onUnmounted(() => {
           <p v-if="voucherMessage" class="portrait-dock__message">{{ voucherMessage }}</p>
         </form>
       </div>
-      <p v-if="wrappingUp || feeding" class="portrait-dock__retake-note">
+      <div v-if="showReceiptPreview && !wrappingUp && !feeding" class="receipt-edit">
+        <p class="portrait-dock__retake-note">Slide the zoom, then drag a photo to move it.</p>
+        <div class="receipt-edit__row">
+          <span class="receipt-qty__label">Zoom</span>
+          <input
+            class="receipt-zoom"
+            type="range"
+            min="100"
+            max="280"
+            step="1"
+            :value="selectedZoomPercent"
+            aria-label="Photo zoom"
+            @input="onZoomSlider"
+          />
+          <span class="receipt-qty__label receipt-zoom__value">{{ selectedZoomPercent }}%</span>
+        </div>
+      </div>
+      <p v-else-if="wrappingUp || feeding" class="portrait-dock__retake-note">
         All done. Your template is printing.
       </p>
       <p v-else-if="countdownValue > 0" class="portrait-dock__retake-note">
         Strike a pose.
       </p>
       <div v-else-if="reviewing" class="portrait-dock__retake-note">
-        <p>Keep this shot? Tap Retake to shoot it again.</p>
+        <p v-if="store.retakesLeft > 0">Keep this shot? Tap Retake to shoot it again.</p>
+        <p v-else>{{ freezeNextLabel }}</p>
         <p v-if="reviewSeconds > 0" class="portrait-dock__retake-count">{{ reviewSeconds }}</p>
       </div>
       <button
-        v-if="reviewing && !feeding"
+        v-if="reviewing && !feeding && store.retakesLeft > 0"
         type="button"
         class="portrait-dock__shoot portrait-dock__retake"
         :style="laidOut ? buttonLook('selectBtn') : undefined"
         @click="requestRetake"
       >
         Retake
+      </button>
+      <button
+        v-if="showReceiptPreview && !wrappingUp && !feeding"
+        type="button"
+        class="portrait-dock__shoot"
+        :style="laidOut ? buttonLook('selectBtn') : undefined"
+        @click="confirmReceiptPreview"
+      >
+        Print
       </button>
       <button
         v-else-if="!feeding && !wrappingUp"
@@ -1572,6 +1947,300 @@ onUnmounted(() => {
   object-fit: contain;
 }
 
+.receipt-stage-enter-active,
+.receipt-stage-leave-active {
+  transition:
+    opacity 0.38s ease,
+    transform 0.45s cubic-bezier(0.22, 0.82, 0.24, 1);
+}
+
+.receipt-stage-enter-from {
+  opacity: 0;
+  transform: translateY(1.4rem) scale(0.94);
+}
+
+.receipt-stage-leave-to {
+  opacity: 0;
+  transform: translateY(-0.8rem) scale(0.97);
+}
+
+.receipt-live {
+  position: relative;
+  flex: 1 1 auto;
+  align-self: stretch;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.5rem 0.35rem 0.85rem;
+  box-sizing: border-box;
+}
+
+.receipt-live__frame {
+  /* Tall portrait frame on receipt booth; cell bars still dim the sides. */
+  aspect-ratio: 3 / 4;
+  width: auto;
+  height: 90cqh;
+  max-width: 98cqw;
+  max-height: 90cqh;
+  padding: 0.7rem;
+  box-sizing: border-box;
+  border-radius: 12px;
+  background: url("/wood.svg") repeat;
+  background-color: var(--color-wood);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 248, 236, 0.22),
+    0 12px 28px rgba(28, 20, 14, 0.34);
+  transform-origin: center center;
+  transition:
+    width 0.55s cubic-bezier(0.22, 0.82, 0.24, 1),
+    max-height 0.55s cubic-bezier(0.22, 0.82, 0.24, 1),
+    padding 0.55s ease,
+    box-shadow 0.55s ease;
+  animation: receipt-cam-settle 0.65s cubic-bezier(0.22, 0.82, 0.24, 1) both;
+}
+
+.receipt-live.is-enlarged .receipt-live__frame {
+  width: auto;
+  height: 96cqh;
+  max-width: 100cqw;
+  max-height: 96cqh;
+  padding: 0.85rem;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 248, 236, 0.22),
+    0 16px 36px rgba(28, 20, 14, 0.4);
+}
+
+@keyframes receipt-cam-settle {
+  from {
+    opacity: 0.35;
+    transform: scale(0.88);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.receipt-live__feed {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  border-radius: 4px;
+  background: #111;
+  isolation: isolate;
+}
+
+.receipt-live__img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transform: translate(var(--shot-x, 0%), var(--shot-y, 0%))
+    scale(var(--shot-zoom, 1));
+  transform-origin: center center;
+}
+
+.receipt-live__img.mirror {
+  transform: translate(var(--shot-x, 0%), var(--shot-y, 0%))
+    scale(var(--shot-zoom, 1)) scaleX(-1);
+}
+
+.receipt-live__wait {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #fbf2de;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+.receipt-live__overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.receipt-live__count {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+}
+
+.receipt-live__count-number {
+  font-family: var(--font-display);
+  font-size: 12rem;
+  font-weight: 700;
+  color: white;
+  text-shadow: 0 0 60px rgba(201, 162, 39, 0.8);
+  animation: countPulse 1s ease-in-out infinite;
+}
+
+@keyframes countPulse {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+  50% {
+    transform: scale(1.1);
+    opacity: 0.8;
+  }
+}
+
+.receipt-live__review {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  background: #111;
+  overflow: hidden;
+}
+
+.receipt-live__review-still {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.receipt-live__preview-count {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 18px;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.15rem;
+  pointer-events: none;
+}
+
+.receipt-live__preview-label {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: #f4e6c3;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.85);
+}
+
+.receipt-live__preview-number {
+  font-family: var(--font-display);
+  font-size: 3.25rem;
+  font-weight: 700;
+  line-height: 1;
+  color: white;
+  text-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.85),
+    0 0 28px rgba(201, 162, 39, 0.55);
+  animation: countPulse 1s ease-in-out infinite;
+}
+
+.receipt-live__flash {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  background: #fff;
+  pointer-events: none;
+  animation: receipt-flash 0.28s ease-out both;
+}
+
+@keyframes receipt-flash {
+  from {
+    opacity: 0.95;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.receipt-preview {
+  position: relative;
+  flex: 1 1 auto;
+  align-self: stretch;
+  min-height: 0;
+  width: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 0.35rem 0.6rem 2.4rem;
+  box-sizing: border-box;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+
+.receipt-preview__sheet {
+  flex: 0 0 auto;
+  width: min(22rem, 100%);
+  height: auto;
+  aspect-ratio: var(--receipt-ar, 0.45);
+  container-type: size;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.paper-pick.is-printing .receipt-preview__sheet {
+  transform: translateY(calc(var(--feed, 0) * 112%));
+}
+
+.receipt-preview.is-feeding {
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.receipt-preview :deep(.tlp-cell) {
+  touch-action: none;
+}
+
+.receipt-edit {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.receipt-edit__row {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.receipt-zoom {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 1.6rem;
+  margin: 0;
+  accent-color: #c9a227;
+  cursor: pointer;
+}
+
+.receipt-zoom__value {
+  min-width: 3.1rem;
+  text-align: right;
+}
+
 .receipt-scroll {
   position: relative;
   flex: 1 1 auto;
@@ -1610,6 +2279,7 @@ onUnmounted(() => {
   align-items: stretch;
   justify-content: flex-start;
   overflow: hidden;
+  container-type: size;
 }
 
 .paper-pick.is-printing .paper-hero {

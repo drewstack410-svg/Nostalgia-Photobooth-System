@@ -7,7 +7,7 @@ import { useGalleryEventsStore } from "@/stores/galleryEvents";
 import TemplatePreview from "@/components/TemplatePreview.vue";
 import KioskDecor from "@/components/KioskDecor.vue";
 import PortraitTemplateSelect from "@/views/PortraitTemplateSelect.vue";
-import LandscapePolaroidSelect from "@/views/LandscapePolaroidSelect.vue";
+import PolaroidTemplateSelect from "@/views/PolaroidTemplateSelect.vue";
 import ReceiptTemplateSelect from "@/views/ReceiptTemplateSelect.vue";
 import { useKioskScreen } from "@/composables/useKioskScreen";
 import { screenOrientation } from "@/lib/boothConfig";
@@ -76,7 +76,7 @@ function resetInactivityTimer() {
   inactivityCountdown.value = WARNING_COUNTDOWN;
 
   if (isUnmounted || isOperatorRoute(router.currentRoute.value.name)) return;
-  if ((newspaper.value || receipt.value) && portrait.value) return;
+  if ((newspaper.value || receipt.value || polaroid.value) && portrait.value) return;
 
   // Start new inactivity timer
   inactivityTimer = setTimeout(() => {
@@ -328,7 +328,7 @@ watch(
 
 onMounted(() => {
   resetInactivityTimer();
-  if (newspaper.value || receipt.value) paperLive.value = true;
+  if (newspaper.value) paperLive.value = true;
 
   window.addEventListener("keydown", onTemplateEscape, true);
   window.addEventListener("keypress", onTemplateEscape, true);
@@ -390,8 +390,7 @@ onUnmounted(() => {
     class="template-screen"
     :class="{
       'template-screen--empty': templates.length === 0,
-      'template-screen--paper': (newspaper || receipt) && portrait,
-      'template-screen--polaroid': polaroid && !portrait,
+      'template-screen--paper': (newspaper || receipt || polaroid) && portrait,
       'kiosk-laid-out': laidOut,
     }"
   >
@@ -412,11 +411,11 @@ onUnmounted(() => {
       :live="paperLive"
       @shoot="shootFromPortrait"
     />
-    <LandscapePolaroidSelect
-      v-else-if="polaroid && !portrait"
+    <PolaroidTemplateSelect
+      v-else-if="polaroid && portrait"
       v-model="currentIndex"
       :templates="templates"
-      @select="selectTemplate"
+      :mirror="store.mirrorMode"
     />
     <template v-else>
     <header class="template-header">
@@ -563,7 +562,7 @@ onUnmounted(() => {
 
     <!-- Inactivity Warning Modal -->
     <div
-      v-if="showInactivityWarning && !(newspaper && portrait)"
+      v-if="showInactivityWarning && !((newspaper || receipt || polaroid) && portrait)"
       class="inactivity-modal-overlay"
       @click="cancelInactivityWarning"
     >
@@ -979,10 +978,6 @@ html[data-orientation="portrait"] .template-screen:not(.kiosk-laid-out) {
 html[data-orientation="portrait"]
   .template-screen.template-screen--paper:not(.kiosk-laid-out) {
   padding-bottom: 0;
-}
-
-.template-screen--polaroid {
-  padding: 0;
 }
 
 html[data-orientation="portrait"]

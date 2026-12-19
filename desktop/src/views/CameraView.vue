@@ -74,6 +74,9 @@ const shotFraming = computed(() =>
   ),
 );
 const cropBarPercent = computed(() => shotFraming.value.cropBarPercent);
+const cropBarVerticalPercent = computed(
+  () => shotFraming.value.cropBarVerticalPercent,
+);
 const shotFrameStyle = computed(() => {
   const f = shotFraming.value;
   const cellW = Math.max(0.05, 1 - (2 * f.cropBarPercent) / 100);
@@ -145,11 +148,11 @@ const freezeNextLabel = computed(() =>
 );
 
 const activeFilterOptions = computed(() => {
-  const newspaperShoot =
-    useGalleryEventsStore().captureBoothMode === "newspaper";
+  const mode = useGalleryEventsStore().captureBoothMode;
+  const bwAllowed = mode === "newspaper" || mode === "receipt";
   return store.guestFilters.filter(
     (f) =>
-      newspaperShoot || (f.effectType !== "bw" && f.id !== "default-bw"),
+      bwAllowed || (f.effectType !== "bw" && f.id !== "default-bw"),
   );
 });
 
@@ -174,11 +177,11 @@ function filterToneClass(f: CameraFilter): string {
 // Track selected filter by ID (unique per filter, even for multiple cube LUTs)
 const selectedFilterId = ref<string>(
   preferredFilterId(
-    store.guestFilters.filter(
-      (f) =>
-        useGalleryEventsStore().captureBoothMode === "newspaper" ||
-        (f.effectType !== "bw" && f.id !== "default-bw"),
-    ),
+    store.guestFilters.filter((f) => {
+      const mode = useGalleryEventsStore().captureBoothMode;
+      const bwAllowed = mode === "newspaper" || mode === "receipt";
+      return bwAllowed || (f.effectType !== "bw" && f.id !== "default-bw");
+    }),
     useGalleryEventsStore().captureBoothMode,
   ),
 );
@@ -369,8 +372,8 @@ const vignetteOverlayStyle = computed(() =>
   vignettePreviewStyle(selectedAdjustments.value.vignette),
 );
 
-// Newspaper starts on B&W. Other booth types start on Original, and
-// B&W is not in their filter list.
+// Newspaper and receipt start on B&W. Other booth types start on
+// Original, and B&W is not in their filter list.
 watch(
   () => useGalleryEventsStore().captureBoothMode,
   (mode) => {
@@ -415,6 +418,19 @@ const liveTemplate = computed(
 const newspaper = computed(
   () => useGalleryEventsStore().captureBoothMode === "newspaper",
 );
+const polaroid = computed(
+  () => useGalleryEventsStore().captureBoothMode === "polaroid",
+);
+/** Screen Editor boxes belong to the enclose shoot. Polaroid keeps its own row. */
+const polaroidStartLook = computed(() => {
+  const look = buttonLook("startBtn");
+  if (!look) return undefined;
+  const colors: Record<string, string> = {};
+  for (const [key, value] of Object.entries(look)) {
+    if (key.startsWith("--") && value != null) colors[key] = String(value);
+  }
+  return colors;
+});
 const paperTemplates = computed(() => store.boothTemplates);
 const canSwitchPaper = computed(
   () =>
@@ -807,6 +823,7 @@ function armHighlightRecording(countdownSeconds: number) {
           getMirror: () => store.mirrorMode,
           applyLook: applyHighlightLook,
           cropBarPercent: cropBarPercent.value,
+          cropBarVerticalPercent: cropBarVerticalPercent.value,
         });
       } catch (e) {
         console.warn("[Highlight] Start failed:", e);
@@ -1074,7 +1091,7 @@ async function runCountdownAndCapture() {
   if (isUnmounted || shootCancelled) return;
   if (store.hasAllPhotos) {
     endSequence();
-    router.push("/printing");
+    router.push(polaroid.value ? "/polaroid-choose" : "/printing");
     return;
   }
 
@@ -1169,7 +1186,7 @@ async function runCountdownAndCapture() {
   } else {
     endSequence();
     if (success && store.hasAllPhotos) {
-      router.push("/printing");
+      router.push(polaroid.value ? "/polaroid-choose" : "/printing");
     }
   }
 }
@@ -1364,7 +1381,12 @@ async function capturePhotoInner(hadLiveView: boolean) {
         const fullImageData = canvas.toDataURL("image/jpeg", 0.92);
         const fullW = canvas.width;
         const fullH = canvas.height;
-        cropCanvasToHighlightedView(canvas, ctx, cropBarPercent.value);
+        cropCanvasToHighlightedView(
+          canvas,
+          ctx,
+          cropBarPercent.value,
+          cropBarVerticalPercent.value,
+        );
         const croppedImageData =
           canvas.width === fullW && canvas.height === fullH
             ? fullImageData
@@ -1397,12 +1419,13 @@ function cropCanvasToHighlightedView(
   canvas: HTMLCanvasElement,
   ctx: CanvasRenderingContext2D,
   cropBarPct: number,
+  cropBarVerticalPct = 0,
 ) {
   const srcW = canvas.width;
   const srcH = canvas.height;
   if (srcW < 2 || srcH < 2) return;
 
-  const r = highlightedViewRect(srcW, srcH, cropBarPct);
+  const r = highlightedViewRect(srcW, srcH, cropBarPct, cropBarVerticalPct);
   if (r.sw >= srcW && r.sh >= srcH) return;
 
   const cropped = ctx.getImageData(r.sx, r.sy, r.sw, r.sh);
@@ -1608,7 +1631,11 @@ onUnmounted(() => {
   <div
     ref="cameraScreenRef"
     class="camera-screen"
-    :class="{ 'kiosk-laid-out': laidOut, 'camera-screen--paper': newspaper }"
+    :class="{
+      'kiosk-laid-out': laidOut && !polaroid,
+      'camera-screen--paper': newspaper,
+      'camera-screen--polaroid': polaroid,
+    }"
   >
     <!-- The live preview's colour, built from the same definition the
          capture uses (see filterPreview.ts). Zero-sized and hidden: it only
@@ -1695,7 +1722,11 @@ onUnmounted(() => {
     <!-- Left: live preview of the ACTUAL selected template — real paper
          aspect, real cell grid and frame artwork, filling in as each
          shot lands (same geometry the print composite uses). -->
-    <div class="strip-preview" :style="laidOut ? boxStyle('strip') : undefined">
+    <div
+      v-if="!polaroid"
+      class="strip-preview"
+      :style="laidOut ? boxStyle('strip') : undefined"
+    >
       <div class="strip-preview-tilt">
         <div class="strip-preview-cq">
           <TemplateLivePreview
@@ -1729,7 +1760,10 @@ onUnmounted(() => {
 
     <!-- Center: Camera Feed -->
     <div class="camera-container">
-      <div class="camera-stage" :style="laidOut ? boxStyle('viewfinder') : undefined">
+      <div
+        class="camera-stage"
+        :style="laidOut && !polaroid ? boxStyle('viewfinder') : undefined"
+      >
         <div
           class="camera-frame"
           :class="{
@@ -1844,10 +1878,15 @@ onUnmounted(() => {
               <div
                 class="liveview-crop-bars"
                 aria-hidden="true"
-                :style="{ '--crop-bar-w': cropBarPercent + '%' }"
+                :style="{
+                  '--crop-bar-w': cropBarPercent + '%',
+                  '--crop-bar-h': cropBarVerticalPercent + '%',
+                }"
               >
                 <div class="liveview-crop-bar liveview-crop-bar--left"></div>
                 <div class="liveview-crop-bar liveview-crop-bar--right"></div>
+                <div class="liveview-crop-bar liveview-crop-bar--top"></div>
+                <div class="liveview-crop-bar liveview-crop-bar--bottom"></div>
               </div>
               <FilterOverlayLayers
                 ref="overlayLayersRef"
@@ -1909,10 +1948,15 @@ onUnmounted(() => {
           <div
             class="liveview-crop-bars"
             aria-hidden="true"
-            :style="{ '--crop-bar-w': cropBarPercent + '%' }"
+            :style="{
+              '--crop-bar-w': cropBarPercent + '%',
+              '--crop-bar-h': cropBarVerticalPercent + '%',
+            }"
           >
             <div class="liveview-crop-bar liveview-crop-bar--left"></div>
             <div class="liveview-crop-bar liveview-crop-bar--right"></div>
+            <div class="liveview-crop-bar liveview-crop-bar--top"></div>
+            <div class="liveview-crop-bar liveview-crop-bar--bottom"></div>
           </div>
           <FilterOverlayLayers
             ref="overlayLayersRef"
@@ -1953,10 +1997,15 @@ onUnmounted(() => {
           <div
             class="liveview-crop-bars"
             aria-hidden="true"
-            :style="{ '--crop-bar-w': cropBarPercent + '%' }"
+            :style="{
+              '--crop-bar-w': cropBarPercent + '%',
+              '--crop-bar-h': cropBarVerticalPercent + '%',
+            }"
           >
             <div class="liveview-crop-bar liveview-crop-bar--left"></div>
             <div class="liveview-crop-bar liveview-crop-bar--right"></div>
+            <div class="liveview-crop-bar liveview-crop-bar--top"></div>
+            <div class="liveview-crop-bar liveview-crop-bar--bottom"></div>
           </div>
         </div>
 
@@ -1988,7 +2037,11 @@ onUnmounted(() => {
       </div>
 
       <!-- Filter Controls -->
-      <div class="filter-controls" :style="laidOut ? boxStyle('filters') : undefined">
+      <div
+        v-if="!polaroid"
+        class="filter-controls"
+        :style="laidOut ? boxStyle('filters') : undefined"
+      >
         <div class="filter-buttons">
           <button
             v-for="opt in activeFilterOptions"
@@ -2023,7 +2076,7 @@ onUnmounted(() => {
         class="start-btn"
         :class="{ capturing: isCountingDown || isCapturing || isReviewing }"
         :disabled="isCountingDown || isCapturing || isReviewing || !cameraReady || store.hasAllPhotos"
-        :style="buttonLook('startBtn')"
+        :style="polaroid ? polaroidStartLook : buttonLook('startBtn')"
         @click="startCapture"
       >
         <img
@@ -2036,6 +2089,7 @@ onUnmounted(() => {
       </button>
 
       <div
+        v-if="!polaroid"
         class="photo-counter"
         :style="laidOut ? { ...boxStyle('counter'), ...textStyle('counter') } : undefined"
       >
@@ -2165,6 +2219,59 @@ onUnmounted(() => {
   gap: 1.5rem 2rem;
   position: relative;
   box-sizing: border-box;
+}
+
+.camera-screen.camera-screen--polaroid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 18.5rem;
+  grid-template-rows: minmax(0, 1fr);
+  align-items: stretch;
+  justify-items: stretch;
+  padding: 2.4rem 3.1rem;
+  gap: 1.5rem 1.75rem;
+  overflow: hidden;
+}
+
+.camera-screen.camera-screen--polaroid .camera-container {
+  grid-column: 1;
+  grid-row: 1;
+  width: 100%;
+  max-width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  justify-content: center;
+  align-items: center;
+}
+
+.camera-screen.camera-screen--polaroid .camera-stage {
+  width: 100%;
+  max-width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.camera-screen.camera-screen--polaroid .camera-frame {
+  width: min(100cqw, calc(100cqh * 3 / 2));
+  height: min(100cqh, calc(100cqw * 2 / 3));
+  max-width: 100%;
+  max-height: 100%;
+}
+
+.camera-screen.camera-screen--polaroid .action-area {
+  grid-column: 2;
+  grid-row: 1;
+  width: 18.5rem;
+  align-self: center;
+  justify-content: center;
+}
+
+.camera-screen.camera-screen--polaroid .start-btn {
+  width: 17rem;
+  height: 17rem;
+  font-size: 2.6rem;
+  border-width: 10px;
 }
 
 .kiosk-laid-out {
@@ -2514,6 +2621,34 @@ onUnmounted(() => {
   right: 0;
   background: linear-gradient(
     to left,
+    rgba(0, 0, 0, 0.7),
+    rgba(0, 0, 0, 0.5)
+  );
+}
+
+.liveview-crop-bar--top,
+.liveview-crop-bar--bottom {
+  left: 0;
+  right: 0;
+  width: auto;
+  height: var(--crop-bar-h, 0%);
+}
+
+.liveview-crop-bar--top {
+  top: 0;
+  bottom: auto;
+  background: linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0.7),
+    rgba(0, 0, 0, 0.5)
+  );
+}
+
+.liveview-crop-bar--bottom {
+  top: auto;
+  bottom: 0;
+  background: linear-gradient(
+    to top,
     rgba(0, 0, 0, 0.7),
     rgba(0, 0, 0, 0.5)
   );
@@ -3162,6 +3297,27 @@ html[data-orientation="portrait"]
   .camera-screen:not(.kiosk-laid-out)
   .filter-buttons {
   gap: 0.55rem;
+}
+
+html[data-orientation="portrait"] .camera-screen.camera-screen--polaroid {
+  grid-template-columns: minmax(0, 1fr) 11.4rem;
+  padding: 1.35rem 1.15rem;
+  gap: 0.75rem 0.8rem;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--polaroid
+  .action-area {
+  width: 11.4rem;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--polaroid
+  .start-btn {
+  width: 10.5rem;
+  height: 10.5rem;
+  font-size: 1.7rem;
+  border-width: 8px;
 }
 
 html[data-orientation="portrait"]

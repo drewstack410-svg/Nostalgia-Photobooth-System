@@ -19,6 +19,7 @@ export function highlightedViewRect(
   srcW: number,
   srcH: number,
   cropBarPct: number,
+  cropBarVerticalPct = 0,
 ): { sx: number; sy: number; sw: number; sh: number } {
   let sx = 0;
   let sy = 0;
@@ -37,6 +38,11 @@ export function highlightedViewRect(
     sx += sw * bar;
     sw *= 1 - 2 * bar;
   }
+  const vBar = Math.max(0, Math.min(0.45, cropBarVerticalPct / 100));
+  if (vBar > 0) {
+    sy += sh * vBar;
+    sh *= 1 - 2 * vBar;
+  }
   sx = Math.max(0, Math.round(sx));
   sy = Math.max(0, Math.round(sy));
   sw = Math.max(1, Math.min(srcW - sx, Math.round(sw)));
@@ -48,6 +54,7 @@ export function highlightedViewRect(
 export function cropDataUrlToHighlightedView(
   dataUrl: string,
   cropBarPct: number,
+  cropBarVerticalPct = 0,
 ): Promise<string> {
   return new Promise((resolve) => {
     const img = new Image();
@@ -58,7 +65,7 @@ export function cropDataUrlToHighlightedView(
         resolve(dataUrl);
         return;
       }
-      const r = highlightedViewRect(srcW, srcH, cropBarPct);
+      const r = highlightedViewRect(srcW, srcH, cropBarPct, cropBarVerticalPct);
       if (r.sw >= srcW && r.sh >= srcH) {
         resolve(dataUrl);
         return;
@@ -83,6 +90,8 @@ export function cropDataUrlToHighlightedView(
 export interface ShotFraming {
   /** Side-bar width, percent of the 3:2 view. Aspect only — zoom is separate. */
   cropBarPercent: number;
+  /** Top/bottom bar height, percent of the 3:2 view, when the cell is wider than 3:2. */
+  cropBarVerticalPercent: number;
   zoom: number;
   offsetX: number;
   offsetY: number;
@@ -115,6 +124,7 @@ export function shotFramingForTemplate(
 ): ShotFraming {
   const neutral: ShotFraming = {
     cropBarPercent: 16.6667,
+    cropBarVerticalPercent: 0,
     zoom: 1,
     offsetX: 0,
     offsetY: 0,
@@ -153,11 +163,20 @@ export function shotFramingForTemplate(
     typeof cell?.offsetY === "number" ? cell.offsetY : (t.cellOffsetY ?? 0);
 
   let cropBarPercent = neutral.cropBarPercent;
+  let cropBarVerticalPercent = 0;
   if (cellW > 0 && cellH > 0) {
-    const visibleW = Math.min(1, cellW / cellH / PHOTO_ASPECT);
-    cropBarPercent = Math.max(0, (1 - visibleW) / 2) * 100;
+    const cellAspect = cellW / cellH;
+    if (cellAspect < PHOTO_ASPECT) {
+      const visibleW = cellAspect / PHOTO_ASPECT;
+      cropBarPercent = Math.max(0, (1 - visibleW) / 2) * 100;
+      cropBarVerticalPercent = 0;
+    } else {
+      cropBarPercent = 0;
+      const visibleH = PHOTO_ASPECT / cellAspect;
+      cropBarVerticalPercent = Math.max(0, (1 - visibleH) / 2) * 100;
+    }
   }
-  return { cropBarPercent, zoom, offsetX, offsetY };
+  return { cropBarPercent, cropBarVerticalPercent, zoom, offsetX, offsetY };
 }
 
 /** Percent cropped off each side of the 3:2 view for this template. */

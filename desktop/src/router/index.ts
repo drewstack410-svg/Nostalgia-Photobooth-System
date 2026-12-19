@@ -30,6 +30,11 @@ const router = createRouter({
       meta: { requiresPayment: true },
     },
     {
+      path: "/polaroid-choose",
+      name: "polaroid-choose",
+      component: () => import("@/views/PolaroidChooseView.vue"),
+    },
+    {
       path: "/printing",
       name: "printing",
       component: () => import("@/views/PrintingView.vue"),

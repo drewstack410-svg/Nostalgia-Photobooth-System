@@ -164,6 +164,11 @@ export interface Template {
   id: string;
   name: string;
   photoCount: number;
+  /**
+   * Polaroid only. How many live shots the guest takes. Independent of
+   * how many cells the print layout has.
+   */
+  maxShots?: number;
   layout: "vertical" | "horizontal";
   /**
    * Explicit per-slot placement from the layout editor. When present
@@ -265,7 +270,11 @@ export interface Template {
    * primary/secondary names in Printer settings. Defaults to primary.
    */
   printerSlot?: TemplatePrinterSlot;
-  /** Booth types that offer this template. Empty or absent = every type. */
+  /**
+   * Booth types that offer this template. Receipt, newspaper, and polaroid
+   * show a template only when it is tagged for that type. Empty or absent
+   * still means the enclose strip booth.
+   */
   boothModes?: BoothMode[];
 }
 
@@ -275,7 +284,12 @@ export function templateFitsBoothMode(
   mode: BoothMode | null | undefined,
 ): boolean {
   const modes = template.boothModes;
-  if (!mode || !modes || modes.length === 0) return true;
+  if (!mode) return true;
+  // Receipt, newspaper, and polaroid only offer templates tagged for them.
+  if (mode === "receipt" || mode === "newspaper" || mode === "polaroid") {
+    return !!modes && modes.includes(mode);
+  }
+  if (!modes || modes.length === 0) return true;
   return modes.includes(mode);
 }
 
@@ -654,7 +668,7 @@ const DEFAULT_FILTERS: CameraFilter[] = [
   // sepia4 LUT as the one — admins can still upload other variants
   // through the customize panel.
   { id: "default-sepia",    name: "Sepia",    effectType: "cube",     isActive: true, cubeData: "/luts/sepia4.cube", baseFilter: "sepia" },
-  { id: "default-bw",       name: "B & W",    effectType: "bw",       isActive: true, boothModes: ["newspaper"] },
+  { id: "default-bw",       name: "B & W",    effectType: "bw",       isActive: true, boothModes: ["newspaper", "receipt"] },
   { id: "default-fujifilm", name: "Fujifilm", effectType: "fujifilm",  isActive: true },
 ];
 
@@ -673,12 +687,12 @@ export function filterFitsBoothMode(
   return modes.includes(mode);
 }
 
-/** Newspaper starts on B&W. Every other booth starts on Original. */
+/** Newspaper and receipt start on B&W. Every other booth starts on Original. */
 export function preferredFilterId(
   filters: CameraFilter[],
   mode: BoothMode | null | undefined,
 ): string {
-  if (mode === "newspaper") {
+  if (mode === "newspaper" || mode === "receipt") {
     const bw = filters.find((f) => f.effectType === "bw" || f.id === "default-bw");
     if (bw) return bw.id;
   }
@@ -704,6 +718,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
         | "cells"
         | "name"
         | "photoCount"
+        | "maxShots"
         | "printerSlot"
         | "layout"
         | "paperSize"
@@ -963,16 +978,12 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   const activeTemplates = computed(() =>
     templates.value.filter((t) => t.isActive !== false),
   );
-  /**
-   * Active templates offered for the current booth type. Falls back to
-   * every active template so a mis-tagged set never leaves guests empty.
-   */
+  /** Active templates offered for the current booth type. */
   const boothTemplates = computed(() => {
     const mode = useGalleryEventsStore().captureBoothMode;
-    const fits = activeTemplates.value.filter((t) =>
+    return activeTemplates.value.filter((t) =>
       templateFitsBoothMode(t, mode),
     );
-    return fits.length ? fits : activeTemplates.value;
   });
 
   // ---- Session ----
@@ -981,6 +992,8 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   const currentPhotoIndex = ref(0);
   /** Per-shot highlight clips (blob: URLs) recorded around each shutter. */
   const highlightClips = ref<string[]>([]);
+  /** Polaroid: guest has chosen which shots and clips to print. */
+  const polaroidPickDone = ref(false);
 
   function clearHighlightClips() {
     for (const url of highlightClips.value) {
@@ -994,10 +1007,49 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
    * templates list — not the snapshot taken at pick time. The shooting
    * preview and print composite must follow the latest admin layout.
    */
+  /** Guest framing chosen on the receipt preview, this sitting only. */
+  const sessionFraming = ref<
+    Record<number, { zoom?: number; offsetX?: number; offsetY?: number }>
+  >({});
+
+  function setSessionCellFraming(
+    index: number,
+    patch: { zoom?: number; offsetX?: number; offsetY?: number },
+  ) {
+    sessionFraming.value = {
+      ...sessionFraming.value,
+      [index]: { ...sessionFraming.value[index], ...patch },
+    };
+  }
+
+  function clearSessionFraming() {
+    sessionFraming.value = {};
+  }
+
   const sessionTemplate = computed(() => {
     const sel = selectedTemplate.value;
     if (!sel) return null;
-    return templates.value.find((t) => t.id === sel.id) ?? sel;
+    const base = templates.value.find((t) => t.id === sel.id) ?? sel;
+    const edits = sessionFraming.value;
+    const keys = Object.keys(edits);
+    if (!keys.length) return base;
+    if (base.cells?.length) {
+      return {
+        ...base,
+        cells: base.cells.map((cell, i) => {
+          const edit = edits[i];
+          return edit ? { ...cell, ...edit } : cell;
+        }),
+      };
+    }
+    const first = edits[0];
+    if (!first) return base;
+    return {
+      ...base,
+      cellZoom: first.zoom ?? base.cellZoom,
+      cellOffsetX: first.offsetX ?? base.cellOffsetX,
+      cellOffsetY: first.offsetY ?? base.cellOffsetY,
+    };
   });
 
   /**
@@ -1011,6 +1063,10 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   const requiredPhotos = computed(() => {
     const t = sessionTemplate.value ?? selectedTemplate.value;
     if (!t) return 0;
+    if (useGalleryEventsStore().captureBoothMode === "polaroid") {
+      const max = t.maxShots ?? t.photoCount ?? 1;
+      return Math.max(1, Math.floor(max));
+    }
     return templateShotCount(t);
   });
 
@@ -1031,9 +1087,15 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     if (!shots) return 1;
     return Math.max(1, Math.round(templateCellCount.value / shots));
   });
-  const hasAllPhotos = computed(
-    () => capturedPhotos.value.length >= requiredPhotos.value,
-  );
+  const hasAllPhotos = computed(() => {
+    if (
+      useGalleryEventsStore().captureBoothMode === "polaroid" &&
+      polaroidPickDone.value
+    ) {
+      return capturedPhotos.value.length > 0;
+    }
+    return capturedPhotos.value.length >= requiredPhotos.value;
+  });
   const remainingPhotos = computed(
     () => requiredPhotos.value - capturedPhotos.value.length,
   );
@@ -3414,6 +3476,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
       Template,
       | "name"
       | "photoCount"
+      | "maxShots"
       | "paperSize"
       | "paperWidthIn"
       | "paperHeightIn"
@@ -3450,6 +3513,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
         ...(patch.photoCount !== undefined
           ? { photoCount: patch.photoCount }
           : {}),
+        ...(patch.maxShots !== undefined ? { maxShots: patch.maxShots } : {}),
         ...(patch.layout !== undefined ? { layout: patch.layout } : {}),
         ...(patch.paperSize !== undefined ? { paperSize: patch.paperSize } : {}),
         ...(patch.paperWidthIn !== undefined
@@ -3557,8 +3621,29 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
       templates.value.find((t) => t.id === template.id) ?? template;
     capturedPhotos.value = [];
     clearHighlightClips();
+    polaroidPickDone.value = false;
     currentPhotoIndex.value = 0;
     retakesUsed.value = 0;
+    clearSessionFraming();
+  }
+
+  /**
+   * Keep the chosen polaroid shots, in tap order, with the clip from
+   * the same take. Unchosen clips are released.
+   */
+  function applyPolaroidPick(indices: number[]) {
+    const photos = indices
+      .map((i) => capturedPhotos.value[i])
+      .filter((photo): photo is CapturedPhoto => !!photo);
+    const clips = indices.map((i) => highlightClips.value[i] || "");
+    const keep = new Set(indices);
+    highlightClips.value.forEach((url, i) => {
+      if (!keep.has(i)) revokeMediaUrl(url);
+    });
+    capturedPhotos.value = photos;
+    highlightClips.value = clips;
+    currentPhotoIndex.value = photos.length;
+    polaroidPickDone.value = photos.length > 0;
   }
 
   /**
@@ -3631,9 +3716,11 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   function resetSession() {
     capturedPhotos.value = [];
     clearHighlightClips();
+    polaroidPickDone.value = false;
     currentPhotoIndex.value = 0;
     retakesUsed.value = 0;
     selectedTemplate.value = null;
+    clearSessionFraming();
     // Critical: clearing this is what stops the next guest inheriting this
     // guest's QR if anything goes wrong during their save.
     currentQrSessionId.value = null;
@@ -3929,12 +4016,17 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     customTemplates,
     selectedTemplate,
     sessionTemplate,
+    sessionFraming,
+    setSessionCellFraming,
+    clearSessionFraming,
 
     // -----------------------------
     // Camera Options & Session
     // -----------------------------
     capturedPhotos,
     highlightClips,
+    polaroidPickDone,
+    applyPolaroidPick,
     mirrorMode,
     cameraDetectionEnabled,
     setCameraDetectionEnabled,
