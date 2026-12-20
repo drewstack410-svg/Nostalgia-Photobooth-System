@@ -34,7 +34,11 @@ app.get('/health', (req, res) => {
 // User routes
 app.use('/api/users', userRoutes);
 
-// Start server
-app.listen(PORT, () => {
-  console.log(`Server is running on http://localhost:${PORT}`);
-});
+// Vercel invokes the exported Express app. Listen only for local runs.
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => {
+    console.log(`Server is running on http://localhost:${PORT}`);
+  });
+}
+
+module.exports = app;

@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "E-Commerce server",
   "main": "server.js",
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "start": "nodemon server.js",
     "dev": "nodemon server.js"
