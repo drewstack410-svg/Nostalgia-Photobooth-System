@@ -1,40 +1,57 @@
 /**
  * Firebase Admin SDK
- * Loads the service account from Vercel/server env, then a local JSON file.
+ * Loads the service account from environment variables only.
  */
 
-const fs = require('fs');
-const path = require('path');
 const { initializeApp, getApps, cert } = require('firebase-admin/app');
 
-function normalizePrivateKey(privateKey) {
-  return String(privateKey || '').replace(/\\n/g, '\n');
+let firebaseAdminStatus = {
+  configured: false,
+  reason: 'not_initialized',
+  hasProjectId: false,
+  hasClientEmail: false,
+  hasPrivateKey: false,
+  hasServiceAccountJson: false,
+};
+
+function readEnv(name) {
+  const value = process.env[name];
+  if (value == null) return '';
+  return String(value).trim().replace(/^['"]|['"]$/g, '');
 }
 
-function resolveServiceAccountPath() {
-  const configured =
-    process.env.FIREBASE_SERVICE_ACCOUNT_PATH ||
-    process.env.GOOGLE_APPLICATION_CREDENTIALS;
+function normalizePrivateKey(privateKey) {
+  return String(privateKey || '')
+    .replace(/^['"]|['"]$/g, '')
+    .replace(/\\n/g, '\n');
+}
 
-  if (!configured) return null;
+function parseServiceAccountJson(raw) {
+  const serviceAccount = JSON.parse(raw);
+  if (serviceAccount.private_key) {
+    serviceAccount.private_key = normalizePrivateKey(serviceAccount.private_key);
+  }
+  return serviceAccount;
+}
 
-  return path.isAbsolute(configured)
-    ? configured
-    : path.resolve(__dirname, '..', configured);
+function credentialFlags() {
+  return {
+    hasProjectId: Boolean(readEnv('FIREBASE_PROJECT_ID')),
+    hasClientEmail: Boolean(readEnv('FIREBASE_CLIENT_EMAIL')),
+    hasPrivateKey: Boolean(readEnv('FIREBASE_PRIVATE_KEY')),
+    hasServiceAccountJson: Boolean(readEnv('FIREBASE_SERVICE_ACCOUNT')),
+  };
 }
 
 function loadServiceAccount() {
-  if (process.env.FIREBASE_SERVICE_ACCOUNT) {
-    const serviceAccount = JSON.parse(process.env.FIREBASE_SERVICE_ACCOUNT);
-    if (serviceAccount.private_key) {
-      serviceAccount.private_key = normalizePrivateKey(serviceAccount.private_key);
-    }
-    return serviceAccount;
+  const serviceAccountJson = readEnv('FIREBASE_SERVICE_ACCOUNT');
+  if (serviceAccountJson) {
+    return parseServiceAccountJson(serviceAccountJson);
   }
 
-  const privateKey = process.env.FIREBASE_PRIVATE_KEY;
-  const clientEmail = process.env.FIREBASE_CLIENT_EMAIL;
-  const projectId = process.env.FIREBASE_PROJECT_ID;
+  const privateKey = readEnv('FIREBASE_PRIVATE_KEY');
+  const clientEmail = readEnv('FIREBASE_CLIENT_EMAIL');
+  const projectId = readEnv('FIREBASE_PROJECT_ID');
 
   if (privateKey && clientEmail && projectId) {
     return {
@@ -45,36 +62,51 @@ function loadServiceAccount() {
     };
   }
 
-  const accountPath = resolveServiceAccountPath();
-  if (!accountPath || !fs.existsSync(accountPath)) {
-    return null;
-  }
-
-  return JSON.parse(fs.readFileSync(accountPath, 'utf8'));
+  return null;
 }
 
 function initFirebaseAdmin() {
   const existing = getApps();
   if (existing.length) return existing[0];
 
+  const flags = credentialFlags();
+  firebaseAdminStatus = {
+    configured: false,
+    reason: 'missing_credentials',
+    hasProjectId: flags.hasProjectId,
+    hasClientEmail: flags.hasClientEmail,
+    hasPrivateKey: flags.hasPrivateKey,
+    hasServiceAccountJson: flags.hasServiceAccountJson,
+  };
+
   try {
     const serviceAccount = loadServiceAccount();
     if (!serviceAccount) {
       console.warn(
-        'Firebase Admin is not configured. Set FIREBASE_SERVICE_ACCOUNT or FIREBASE_PRIVATE_KEY, FIREBASE_CLIENT_EMAIL, and FIREBASE_PROJECT_ID.'
+        'Firebase Admin is not configured. Set FIREBASE_PRIVATE_KEY, FIREBASE_CLIENT_EMAIL, and FIREBASE_PROJECT_ID in env.'
       );
       return null;
     }
 
-    const projectId = process.env.FIREBASE_PROJECT_ID || serviceAccount.project_id;
+    const projectId = readEnv('FIREBASE_PROJECT_ID') || serviceAccount.project_id;
     const app = initializeApp({
       credential: cert(serviceAccount),
       projectId,
     });
 
+    firebaseAdminStatus = {
+      ...firebaseAdminStatus,
+      configured: true,
+      reason: 'ready',
+    };
     console.log(`Firebase Admin initialized for project ${projectId}`);
     return app;
   } catch (error) {
+    firebaseAdminStatus = {
+      ...firebaseAdminStatus,
+      configured: false,
+      reason: 'invalid_credentials',
+    };
     console.error('Firebase Admin failed to initialize:', error.message);
     return null;
   }
@@ -82,7 +114,12 @@ function initFirebaseAdmin() {
 
 const firebaseAdminApp = initFirebaseAdmin();
 
+function getFirebaseAdminStatus() {
+  return firebaseAdminStatus;
+}
+
 module.exports = {
   firebaseAdminApp,
   initFirebaseAdmin,
+  getFirebaseAdminStatus,
 };

@@ -7,7 +7,7 @@ const express = require('express');
 const cors = require('cors');
 const userRoutes = require('./routes/userRoutes');
 
-const { firebaseAdminApp } = require('./config/firebaseAdmin');
+const { firebaseAdminApp, getFirebaseAdminStatus } = require('./config/firebaseAdmin');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -48,6 +48,7 @@ app.get('/health', (req, res) => {
     status: 'OK',
     timestamp: new Date().toISOString(),
     firebase: Boolean(firebaseAdminApp),
+    firebaseAdmin: getFirebaseAdminStatus(),
   });
 });
 
