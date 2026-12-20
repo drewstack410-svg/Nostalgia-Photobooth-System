@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, computed, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { usePhotoboothStore } from "@/stores/photobooth";
+import { useGalleryEventsStore } from "@/stores/galleryEvents";
 import {
   applyBoothConfig,
   orientationFromViewport,
@@ -18,6 +19,7 @@ import GlobalOnScreenKeyboard from "@/components/GlobalOnScreenKeyboard.vue";
 const route = useRoute();
 const router = useRouter();
 const store = usePhotoboothStore();
+const galleryEvents = useGalleryEventsStore();
 
 /**
  * True when THIS screen renders its own full-bleed background media.
@@ -34,10 +36,13 @@ const store = usePhotoboothStore();
  */
 const screenHasOwnBackground = computed(() => {
   const name = String(route.name || "");
-  const kioskMap: Record<string, "templates" | "payment" | "camera" | "printing" | "qr"> = {
+  const kioskMap: Record<
+    string,
+    "templates" | "payment" | "camera" | "polaroid" | "printing" | "qr"
+  > = {
     templates: "templates",
     "bill-acceptor": "payment",
-    camera: "camera",
+    camera: galleryEvents.captureBoothMode === "polaroid" ? "polaroid" : "camera",
     printing: "printing",
     qr: "qr",
   };

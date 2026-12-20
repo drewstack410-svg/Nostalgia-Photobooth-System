@@ -58,7 +58,8 @@ import {
   kioskItemDef,
   KIOSK_SCREEN_IDS,
   lockKioskActionButtonSize,
-  lockKioskStartButtonSize,
+  isKioskShootStartButton,
+  lockKioskShootStartButtonSize,
   normalizeKioskLayout,
   parseKioskButtonStyle,
   parseKioskLayout,
@@ -1648,6 +1649,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     templates: null,
     payment: null,
     camera: null,
+    polaroid: null,
     printing: null,
     qr: null,
   });
@@ -1655,6 +1657,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     templates: "",
     payment: "",
     camera: "",
+    polaroid: "",
     printing: "",
     qr: "",
   });
@@ -1809,8 +1812,8 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     if (isKioskActionButton(id, itemId)) {
       items[itemId] = lockKioskActionButtonSize(next, scale);
     }
-    if (id === "camera" && itemId === "startBtn") {
-      items[itemId] = lockKioskStartButtonSize(items[itemId]!, scale);
+    if (isKioskShootStartButton(id, itemId)) {
+      items[itemId] = lockKioskShootStartButtonSize(id, items[itemId]!, scale);
     }
     setKioskLayout(id, {
       ...layout,
@@ -1936,8 +1939,8 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     let next: WelcomeBox;
     if (isKioskActionButton(screenId, itemId)) {
       next = lockKioskActionButtonSize(box, s);
-    } else if (screenId === "camera" && itemId === "startBtn") {
-      next = lockKioskStartButtonSize(box, s);
+    } else if (isKioskShootStartButton(screenId, itemId)) {
+      next = lockKioskShootStartButtonSize(screenId, box, s);
     } else {
       const native = kioskItemDef(screenId, itemId)?.box ?? box;
       next = { ...box, w: native.w * s, h: native.h * s };
@@ -2491,9 +2494,12 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   }
 
   type KioskBgSlot = { type: TitleBackgroundType; url: string | null };
-  const kioskBgSlots = ref<Record<"templates" | "camera" | "printing" | "qr", KioskBgSlot>>({
+  const kioskBgSlots = ref<
+    Record<"templates" | "camera" | "polaroid" | "printing" | "qr", KioskBgSlot>
+  >({
     templates: { type: null, url: null },
     camera: { type: null, url: null },
+    polaroid: { type: null, url: null },
     printing: { type: null, url: null },
     qr: { type: null, url: null },
   });
@@ -2557,7 +2563,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
 
   async function loadKioskBackgroundsFromDisk() {
     if (!window.electronAPI) return;
-    for (const id of ["templates", "camera", "printing", "qr"] as const) {
+    for (const id of ["templates", "camera", "polaroid", "printing", "qr"] as const) {
       try {
         const result = await window.electronAPI.getTitleBackground(id);
         if (result.success && result.bytes && result.mediaType) {

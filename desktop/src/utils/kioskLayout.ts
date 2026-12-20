@@ -1,7 +1,8 @@
 /**
  * Layout for the non-Welcome kiosk screens (template choose, payment,
- * shooting, printing, QR). Fractional boxes of the active booth canvas
- * (1920×1080 landscape, 1080×1920 when the booth is vertical).
+ * shooting, polaroid shooting, printing, QR). Fractional boxes of the
+ * active booth canvas (1920×1080 landscape, 1080×1920 when the booth
+ * is vertical).
  */
 import { screenOrientation } from "@/lib/boothConfig";
 import {
@@ -99,6 +100,51 @@ export function lockKioskStartButtonSize(
   return { ...box, w: (START_BTN_PX / cw) * s, h: (START_BTN_PX / ch) * s };
 }
 
+/**
+ * Polaroid shooting Start matches the live page: 17rem landscape,
+ * 10.5rem portrait.
+ */
+function polaroidStartBtnPx(): number {
+  return screenOrientation.value === "portrait" ? 10.5 * 16 : 17 * 16;
+}
+
+export function kioskPolaroidStartButtonBox(): WelcomeBox {
+  const { w: cw, h: ch } = activeCanvas();
+  const px = polaroidStartBtnPx();
+  const btnW = px / cw;
+  const btnH = px / ch;
+  if (screenOrientation.value === "portrait") {
+    return { x: 0.821, y: 0.456, w: btnW, h: btnH };
+  }
+  return { x: 0.826, y: 0.374, w: btnW, h: btnH };
+}
+
+export function lockKioskPolaroidStartButtonSize(
+  box: WelcomeBox,
+  scale = 1,
+): WelcomeBox {
+  const { w: cw, h: ch } = activeCanvas();
+  const s = Math.min(1.5, Math.max(0.5, scale));
+  const px = polaroidStartBtnPx();
+  return { ...box, w: (px / cw) * s, h: (px / ch) * s };
+}
+
+export function isKioskShootStartButton(
+  screenId: KioskScreenId,
+  itemId: string,
+): boolean {
+  return itemId === "startBtn" && (screenId === "camera" || screenId === "polaroid");
+}
+
+export function lockKioskShootStartButtonSize(
+  screenId: KioskScreenId,
+  box: WelcomeBox,
+  scale = 1,
+): WelcomeBox {
+  if (screenId === "polaroid") return lockKioskPolaroidStartButtonSize(box, scale);
+  return lockKioskStartButtonSize(box, scale);
+}
+
 /** Live PrintingView: 500px gold slot, 280px square plaque. */
 const PRINT_SLOT_W_PX = 500;
 const PRINT_SLOT_H_PX = 340;
@@ -142,6 +188,7 @@ export type KioskScreenId =
   | "templates"
   | "payment"
   | "camera"
+  | "polaroid"
   | "printing"
   | "qr";
 
@@ -277,6 +324,7 @@ export const KIOSK_SCREEN_IDS: KioskScreenId[] = [
   "templates",
   "payment",
   "camera",
+  "polaroid",
   "printing",
   "qr",
 ];
@@ -286,6 +334,7 @@ export function isKioskScreenId(id: string | null | undefined): id is KioskScree
     id === "templates" ||
     id === "payment" ||
     id === "camera" ||
+    id === "polaroid" ||
     id === "printing" ||
     id === "qr"
   );
@@ -448,6 +497,27 @@ export const KIOSK_SCREENS: KioskScreenDef[] = [
         box: kioskActionButtonBox("left"),
         buttonLabel: "Back",
         buttonVariant: "ghost",
+      },
+    ],
+  },
+  {
+    id: "polaroid",
+    name: "Polaroid shooting",
+    description: "Polaroid live viewfinder and the Start button.",
+    items: [
+      {
+        id: "viewfinder",
+        label: "Viewfinder",
+        kind: "widget",
+        box: { x: 0.026, y: 0.036, w: 0.78, h: 0.929 },
+      },
+      {
+        id: "startBtn",
+        label: "Start button",
+        kind: "button",
+        box: kioskPolaroidStartButtonBox(),
+        buttonLabel: "Start",
+        buttonVariant: "start",
       },
     ],
   },
@@ -626,6 +696,9 @@ function portraitKioskBox(
       filters: { x: 0.36, y: 0.53, w: 0.61, h: 0.16 },
       counter: { x: 0.36, y: 0.88, w: 0.61, h: 0.05 },
     },
+    polaroid: {
+      viewfinder: { x: 0.017, y: 0.011, w: 0.785, h: 0.978 },
+    },
     printing: {
       status: { x: 0.12, y: 0.5, w: 0.76, h: 0.05 },
     },
@@ -646,6 +719,9 @@ function freshKioskBox(screenId: KioskScreenId, item: KioskItemDef): WelcomeBox 
       return kioskActionButtonBox(item.id === "selectBtn" ? "right" : "left");
     }
     if (screenId === "camera" && item.id === "startBtn") return kioskStartButtonBox();
+    if (screenId === "polaroid" && item.id === "startBtn") {
+      return kioskPolaroidStartButtonBox();
+    }
     if (item.id === "doneBtn") {
       const { w: cw, h: ch } = activeCanvas();
       const w = ACTION_BTN_W_PX / cw;
@@ -734,8 +810,8 @@ export function normalizeKioskLayout(
     if (isKioskActionButton(screenId, id) && items[id]) {
       items[id] = lockKioskActionButtonSize(items[id]!, scale);
     }
-    if (screenId === "camera" && id === "startBtn" && items[id]) {
-      items[id] = lockKioskStartButtonSize(items[id]!, scale);
+    if (isKioskShootStartButton(screenId, id) && items[id]) {
+      items[id] = lockKioskShootStartButtonSize(screenId, items[id]!, scale);
     }
   }
   if (screenId === "camera" || screenId === "printing") {

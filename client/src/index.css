@@ -1,0 +1,56 @@
+:root {
+  --color-cream: #fbf2de;
+  --color-cream-dark: #bfb49d;
+  --color-brown-dark: #3d2b1f;
+  --color-brown: #5c4033;
+  --color-brown-light: #8b7355;
+  --color-gold: #c9a227;
+  --color-gold-light: #dbb84d;
+  --color-wood: #4a3728;
+  --color-wood-dark: #2d1f14;
+  --font-display: "Playfair Display", Georgia, serif;
+  --font-body: "Cormorant Garamond", Georgia, serif;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+body {
+  font-family: var(--font-body);
+  background: var(--color-cream);
+  color: var(--color-brown-dark);
+}
+
+::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+
+::-webkit-scrollbar-track {
+  background: var(--color-cream-dark);
+  border-radius: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, var(--color-gold-light) 0%, var(--color-gold) 100%);
+  border-radius: 10px;
+  border: 2px solid var(--color-cream-dark);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, var(--color-gold) 0%, #a68520 100%);
+}
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-gold) var(--color-cream-dark);
+}

@@ -1160,6 +1160,7 @@ function backgroundDir(slot) {
     "payment",
     "templates",
     "camera",
+    "polaroid",
     "printing",
     "qr",
   ]);

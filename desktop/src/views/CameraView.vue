@@ -53,8 +53,22 @@ import { isOperatorRoute } from "@/utils/operatorRoute";
 
 const router = useRouter();
 const store = usePhotoboothStore();
-const { laidOut, boxStyle, textOf, textStyle, buttonLabel, buttonLook, buttonArt } =
-  useKioskScreen("camera");
+const polaroid = computed(
+  () => useGalleryEventsStore().captureBoothMode === "polaroid",
+);
+const cameraUi = useKioskScreen("camera");
+const polaroidUi = useKioskScreen("polaroid");
+function shootUi() {
+  return polaroid.value ? polaroidUi : cameraUi;
+}
+const laidOut = computed(() => shootUi().laidOut.value);
+const boxStyle = (itemId: string) => shootUi().boxStyle(itemId);
+const textOf = (itemId: string) => shootUi().textOf(itemId);
+const textStyle = (itemId: string) => shootUi().textStyle(itemId);
+const buttonLabel = (itemId: string, fallback: string) =>
+  shootUi().buttonLabel(itemId, fallback);
+const buttonLook = (itemId: string) => shootUi().buttonLook(itemId);
+const buttonArt = (itemId: string) => shootUi().buttonArt(itemId);
 const { cameraFrameStyle, cameraFrameColor, cameraFrameSvgUrl } =
   storeToRefs(store);
 const effectiveFrameStyle = computed(() =>
@@ -418,19 +432,6 @@ const liveTemplate = computed(
 const newspaper = computed(
   () => useGalleryEventsStore().captureBoothMode === "newspaper",
 );
-const polaroid = computed(
-  () => useGalleryEventsStore().captureBoothMode === "polaroid",
-);
-/** Screen Editor boxes belong to the enclose shoot. Polaroid keeps its own row. */
-const polaroidStartLook = computed(() => {
-  const look = buttonLook("startBtn");
-  if (!look) return undefined;
-  const colors: Record<string, string> = {};
-  for (const [key, value] of Object.entries(look)) {
-    if (key.startsWith("--") && value != null) colors[key] = String(value);
-  }
-  return colors;
-});
 const paperTemplates = computed(() => store.boothTemplates);
 const canSwitchPaper = computed(
   () =>
@@ -1632,11 +1633,12 @@ onUnmounted(() => {
     ref="cameraScreenRef"
     class="camera-screen"
     :class="{
-      'kiosk-laid-out': laidOut && !polaroid,
+      'kiosk-laid-out': laidOut,
       'camera-screen--paper': newspaper,
       'camera-screen--polaroid': polaroid,
     }"
   >
+    <KioskDecor v-if="polaroid" screen-id="polaroid" />
     <!-- The live preview's colour, built from the same definition the
          capture uses (see filterPreview.ts). Zero-sized and hidden: it only
          carries the filter definition the feed elements reference.
@@ -1762,7 +1764,7 @@ onUnmounted(() => {
     <div class="camera-container">
       <div
         class="camera-stage"
-        :style="laidOut && !polaroid ? boxStyle('viewfinder') : undefined"
+        :style="laidOut ? boxStyle('viewfinder') : undefined"
       >
         <div
           class="camera-frame"
@@ -2076,7 +2078,7 @@ onUnmounted(() => {
         class="start-btn"
         :class="{ capturing: isCountingDown || isCapturing || isReviewing }"
         :disabled="isCountingDown || isCapturing || isReviewing || !cameraReady || store.hasAllPhotos"
-        :style="polaroid ? polaroidStartLook : buttonLook('startBtn')"
+        :style="buttonLook('startBtn')"
         @click="startCapture"
       >
         <img
@@ -2272,6 +2274,28 @@ onUnmounted(() => {
   height: 17rem;
   font-size: 2.6rem;
   border-width: 10px;
+}
+
+.camera-screen.camera-screen--polaroid.kiosk-laid-out {
+  display: block;
+  padding: 0;
+  gap: 0;
+}
+
+.camera-screen.camera-screen--polaroid.kiosk-laid-out .camera-container,
+.camera-screen.camera-screen--polaroid.kiosk-laid-out .action-area {
+  display: contents;
+}
+
+.camera-screen.camera-screen--polaroid.kiosk-laid-out .camera-stage,
+.camera-screen.camera-screen--polaroid.kiosk-laid-out .start-btn {
+  position: absolute;
+  margin: 0;
+}
+
+.camera-screen.camera-screen--polaroid.kiosk-laid-out .camera-frame {
+  width: 100%;
+  height: 100%;
 }
 
 .kiosk-laid-out {
@@ -3301,6 +3325,7 @@ html[data-orientation="portrait"]
 
 html[data-orientation="portrait"] .camera-screen.camera-screen--polaroid {
   grid-template-columns: minmax(0, 1fr) 11.4rem;
+  grid-template-rows: minmax(0, 1fr);
   padding: 1.35rem 1.15rem;
   gap: 0.75rem 0.8rem;
 }
@@ -3318,6 +3343,63 @@ html[data-orientation="portrait"]
   height: 10.5rem;
   font-size: 1.7rem;
   border-width: 8px;
+}
+
+/* Portrait enclose rules park the viewfinder in column 2. Polaroid
+   keeps the live picture on the left and Start on the right. */
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--polaroid:not(.kiosk-laid-out)
+  .camera-container {
+  grid-column: 1;
+  grid-row: 1;
+  height: 100%;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--polaroid:not(.kiosk-laid-out)
+  .camera-stage {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--polaroid:not(.kiosk-laid-out)
+  .camera-frame {
+  width: min(100cqw, calc(100cqh * 3 / 2));
+  height: min(100cqh, calc(100cqw * 2 / 3));
+}
+
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--polaroid:not(.kiosk-laid-out)
+  .action-area {
+  grid-column: 2;
+  grid-row: 1;
+  flex-direction: column;
+  align-self: center;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--polaroid.kiosk-laid-out {
+  display: block;
+  padding: 0;
+  gap: 0;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--polaroid.kiosk-laid-out
+  .camera-container,
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--polaroid.kiosk-laid-out
+  .action-area {
+  display: contents;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--polaroid.kiosk-laid-out
+  .start-btn {
+  width: auto;
+  height: auto;
 }
 
 html[data-orientation="portrait"]

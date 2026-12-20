@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * Screen-Editor canvas for template / payment / camera / printing / QR.
+ * Screen-Editor canvas for template / payment / camera / polaroid / printing / QR.
  * Same drag-resize chrome as WelcomeStage; widgets are live-ish previews.
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
