@@ -26,6 +26,9 @@ export interface BoothSettings {
   kioskId: string;
   pocketBaseUrl: string;
   screenOrientation: ScreenOrientation;
+  firebaseBoothId?: string;
+  firebaseBoothToken?: string;
+  boothName?: string;
 }
 
 const current: BoothSettings = {
@@ -81,6 +84,9 @@ export async function applyBoothConfig(): Promise<BoothSettings> {
       current.pocketBaseUrl = cfg.pocketBaseUrl;
       setPocketBaseUrl(cfg.pocketBaseUrl);
     }
+    if (cfg?.firebaseBoothId) current.firebaseBoothId = cfg.firebaseBoothId;
+    if (cfg?.firebaseBoothToken) current.firebaseBoothToken = cfg.firebaseBoothToken;
+    if (cfg?.boothName) current.boothName = cfg.boothName;
   } catch (e) {
     console.error("[Booth] Could not read booth config:", e);
   }
@@ -106,6 +112,15 @@ export async function saveBoothConfig(
     current.pocketBaseUrl = patch.pocketBaseUrl.trim();
     setPocketBaseUrl(current.pocketBaseUrl);
     void checkPocketBaseConnection();
+  }
+  if (typeof patch.firebaseBoothId === "string") {
+    current.firebaseBoothId = patch.firebaseBoothId.trim();
+  }
+  if (typeof patch.firebaseBoothToken === "string") {
+    current.firebaseBoothToken = patch.firebaseBoothToken.trim();
+  }
+  if (typeof patch.boothName === "string") {
+    current.boothName = patch.boothName.trim();
   }
   return true;
 }

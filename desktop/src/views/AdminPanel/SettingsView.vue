@@ -22,6 +22,11 @@ import {
 import { BOOTH_MODES, boothModeShort, type BoothMode } from "@/stores/galleryEvents";
 import { applyBoothConfig, saveBoothConfig } from "@/lib/boothConfig";
 import {
+  boothCloud,
+  initializeBoothCloud,
+  updateBoothName,
+} from "@/services/boothCloud";
+import {
   getPaperSizePx,
   resolveTemplatePaper,
   isPaperSize,
@@ -94,6 +99,8 @@ const showTimingModal = ref(false);
 // kiosk id would make every booth report as the same one.
 const boothIdInput = ref("");
 const pocketBaseInput = ref("");
+const boothNameInput = ref("");
+const firebaseBoothId = ref("");
 const boothSaved = ref(false);
 const boothSaveError = ref("");
 
@@ -107,25 +114,36 @@ onMounted(async () => {
   const cfg = await applyBoothConfig();
   boothIdInput.value = cfg.kioskId;
   pocketBaseInput.value = cfg.pocketBaseUrl;
+  const cloud = await initializeBoothCloud();
+  firebaseBoothId.value = cloud.id;
+  boothNameInput.value = cloud.name || cfg.boothName || "";
 });
 
 async function saveBooth() {
   boothSaved.value = false;
   boothSaveError.value = "";
-  if (!window.electronAPI?.setBoothConfig) {
-    boothSaveError.value =
-      "Booth settings only save in the Electron app (npm run electron:dev). Browser-only npm run dev cannot write this machine’s config.";
-    return;
+  if (window.electronAPI?.setBoothConfig) {
+    const ok = await saveBoothConfig({
+      kioskId: boothIdInput.value,
+      pocketBaseUrl: pocketBaseInput.value,
+      boothName: boothNameInput.value,
+    });
+    if (!ok) {
+      boothSaveError.value = "Could not save booth settings. Check the app log.";
+      return;
+    }
   }
-  const ok = await saveBoothConfig({
-    kioskId: boothIdInput.value,
-    pocketBaseUrl: pocketBaseInput.value,
-  });
-  if (ok) {
+  try {
+    const savedName = await updateBoothName(boothNameInput.value);
+    boothNameInput.value = savedName;
+    firebaseBoothId.value = boothCloud.value.id;
     boothSaved.value = true;
     setTimeout(() => (boothSaved.value = false), 2000);
-  } else {
-    boothSaveError.value = "Could not save booth settings. Check the app log.";
+  } catch (error) {
+    boothSaveError.value =
+      error instanceof Error
+        ? error.message
+        : "Booth name could not be saved to Firebase.";
   }
 }
 
@@ -2834,6 +2852,25 @@ function templatePriceLabel(id: string): string {
         <div class="set-list">
           <div class="set-row set-row--form">
             <div class="set-form">
+              <label class="booth-field">
+                <span>Booth name</span>
+                <input
+                  v-model="boothNameInput"
+                  type="text"
+                  placeholder="e.g. SM North Booth"
+                  spellcheck="false"
+                  @keydown.enter.prevent="saveBooth"
+                />
+              </label>
+              <label class="booth-field">
+                <span>Firebase booth ID</span>
+                <input
+                  :value="firebaseBoothId || 'Created on first launch'"
+                  type="text"
+                  readonly
+                  spellcheck="false"
+                />
+              </label>
               <label class="booth-field">
                 <span>Booth ID</span>
                 <input

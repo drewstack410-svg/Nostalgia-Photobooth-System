@@ -14,6 +14,10 @@ import {
   publishGallerySession,
   type GalleryLayoutMeta,
 } from "@/utils/gallerySession";
+import {
+  queueBoothUploadStatus,
+  type BoothUploadStatus,
+} from "@/services/boothCloud";
 import { isPlayableMp4, remuxToGuestMp4 } from "@/utils/guestMp4";
 import { mediaUrlToBytes, objectUrlFromBlob, revokeMediaUrl } from "@/utils/mediaBytes";
 
@@ -53,6 +57,7 @@ export type GalleryUploadJob = {
   shareableUrl?: string;
   assets: GalleryUploadAsset[];
   layout?: GalleryLayoutMeta;
+  uploadedAssets?: number;
   updatedAt: number;
 };
 
@@ -95,6 +100,7 @@ function persistJobs() {
     console.warn("[UploadQueue] Failed to persist jobs:", e);
   }
   listeners.forEach((cb) => cb());
+  queueBoothUploadStatus(getUploadQueueStatus());
 }
 
 export function onUploadQueueChange(cb: () => void): () => void {
@@ -109,6 +115,73 @@ export function listUploadJobs(): GalleryUploadJob[] {
 export function pendingUploadCount(): number {
   return jobs.filter((j) => j.status === "pending" || j.status === "failed")
     .length;
+}
+
+export function getUploadQueueStatus(): BoothUploadStatus {
+  const pendingCount = jobs.filter((j) => j.status === "pending").length;
+  const uploadingCount = jobs.filter((j) => j.status === "uploading").length;
+  const failedCount = jobs.filter((j) => j.status === "failed").length;
+  const doneCount = jobs.filter((j) => j.status === "done").length;
+  const current =
+    jobs.find((j) => j.status === "uploading") ||
+    jobs.find((j) => j.status === "pending") ||
+    jobs.find((j) => j.status === "failed");
+
+  if (uploadingCount && current) {
+    const total = Math.max(current.assets.length, 1);
+    const uploaded = Math.min(current.uploadedAssets || 0, total);
+    return {
+      status: "uploading",
+      progress: Math.round((uploaded / total) * 100),
+      pendingCount,
+      uploadingCount,
+      failedCount,
+      doneCount,
+      currentSessionId: current.sessionId,
+      currentShortCode: current.shortCode,
+      message: `Uploading session ${current.shortCode} · ${uploaded}/${total}`,
+    };
+  }
+
+  if (pendingCount) {
+    return {
+      status: "pending",
+      progress: 0,
+      pendingCount,
+      uploadingCount,
+      failedCount,
+      doneCount,
+      currentSessionId: current?.sessionId || "",
+      currentShortCode: current?.shortCode || "",
+      message: `${pendingCount} session${pendingCount === 1 ? "" : "s"} waiting to upload`,
+    };
+  }
+
+  if (failedCount) {
+    return {
+      status: "failed",
+      progress: 0,
+      pendingCount,
+      uploadingCount,
+      failedCount,
+      doneCount,
+      currentSessionId: current?.sessionId || "",
+      currentShortCode: current?.shortCode || "",
+      message: `${failedCount} session upload${failedCount === 1 ? "" : "s"} failed`,
+    };
+  }
+
+  return {
+    status: doneCount ? "done" : "idle",
+    progress: doneCount ? 100 : 0,
+    pendingCount,
+    uploadingCount,
+    failedCount,
+    doneCount,
+    currentSessionId: "",
+    currentShortCode: "",
+    message: doneCount ? "Uploads up to date" : "No uploads in progress",
+  };
 }
 
 export function jobForSession(sessionId?: string): GalleryUploadJob | undefined {
@@ -338,7 +411,11 @@ export async function processSessionUpload(sessionId: string): Promise<boolean> 
   if (inFlight.has(sessionId)) return false;
   inFlight.add(sessionId);
 
-  patchJob(sessionId, { status: "uploading", error: undefined });
+  patchJob(sessionId, {
+    status: "uploading",
+    error: undefined,
+    uploadedAssets: 0,
+  });
   stampStrips(sessionId, "uploading");
 
   try {
@@ -349,6 +426,11 @@ export async function processSessionUpload(sessionId: string): Promise<boolean> 
     const stripIds: string[] = [];
     const fullVids: string[] = [];
     let gifId: string | undefined;
+    let uploadedAssets = 0;
+    const markAssetDone = () => {
+      uploadedAssets += 1;
+      patchJob(sessionId, { uploadedAssets });
+    };
 
     for (const asset of job.assets) {
       const isHighlight =
@@ -359,6 +441,7 @@ export async function processSessionUpload(sessionId: string): Promise<boolean> 
       } catch (e) {
         if (isHighlight) {
           console.warn("[UploadQueue] Skip highlight load:", asset.filename, e);
+          markAssetDone();
           continue;
         }
         throw e;
@@ -366,6 +449,7 @@ export async function processSessionUpload(sessionId: string): Promise<boolean> 
       if (!payload) {
         if (isHighlight) {
           console.warn("[UploadQueue] Skip missing highlight:", asset.filename);
+          markAssetDone();
           continue;
         }
         throw new Error(`Missing local file: ${asset.filename}`);
@@ -376,6 +460,7 @@ export async function processSessionUpload(sessionId: string): Promise<boolean> 
       } catch (e) {
         if (isHighlight) {
           console.warn("[UploadQueue] Skip highlight upload:", asset.filename, e);
+          markAssetDone();
           continue;
         }
         throw e;
@@ -383,6 +468,7 @@ export async function processSessionUpload(sessionId: string): Promise<boolean> 
       if (!uploaded?.publicId) {
         if (isHighlight) {
           console.warn("[UploadQueue] Skip highlight with no id:", asset.filename);
+          markAssetDone();
           continue;
         }
         throw new Error(`Upload produced no id: ${asset.filename}`);
@@ -403,6 +489,7 @@ export async function processSessionUpload(sessionId: string): Promise<boolean> 
       } else {
         fullVids.push(uploaded.publicId);
       }
+      markAssetDone();
     }
 
     const shareableUrl = await withTimeout(

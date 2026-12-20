@@ -10,6 +10,9 @@ interface ImportMetaEnv {
   readonly VITE_R2_PUBLIC_URL?: string;
   readonly VITE_R2_FOLDER?: string;
   readonly VITE_GALLERY_BASE_URL?: string;
+  readonly VITE_USE_VERCEL?: string;
+  readonly VITE_VERCEL_API_URL?: string;
+  readonly VITE_API_URL?: string;
 }
 
 interface PhotoInfo {
@@ -122,6 +125,12 @@ interface BoothConfigValues {
   kioskId: string;
   /** Base URL of the shared PocketBase server. Empty = local default. */
   pocketBaseUrl: string;
+  /** Firebase booth document id created through the API server. */
+  firebaseBoothId?: string;
+  /** Device token for this booth. Stored only on this machine. */
+  firebaseBoothToken?: string;
+  /** Display name stored in Firebase and editable later. */
+  boothName?: string;
   /**
    * Older booth-config files may still store this. The app ignores it
    * and follows the live window instead.

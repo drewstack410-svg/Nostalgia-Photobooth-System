@@ -28,6 +28,7 @@ export const API_BASE_URL = getApiBaseUrl();
 
 export const HEALTH_URL = `${API_BASE_URL}/health`;
 export const CURRENT_USER_URL = `${API_BASE_URL}/api/users/me`;
+export const SESSIONS_URL = `${API_BASE_URL}/api/sessions`;
 
 /**
  * Load the signed-in user's Firestore profile through the API server.
@@ -50,6 +51,37 @@ export const fetchCurrentUserProfile = async (token, signal) => {
   }
 
   return payload.data;
+};
+
+/**
+ * Load booth gallery sessions through the API server.
+ * @param {string} token
+ * @param {AbortSignal} [signal]
+ */
+export const fetchGallerySessions = async (token, signal, { limit = 24, offset = 0 } = {}) => {
+  const url = new URL(SESSIONS_URL);
+  url.searchParams.set('limit', String(limit));
+  url.searchParams.set('offset', String(offset));
+
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    signal,
+    cache: 'no-store',
+  });
+
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok || !payload.success) {
+    throw new Error(payload.error || 'Failed to load booth sessions.');
+  }
+
+  return {
+    sessions: Array.isArray(payload.data) ? payload.data : [],
+    total: Number(payload.total) || 0,
+    nextOffset: payload.nextOffset ?? null,
+  };
 };
 
 /**

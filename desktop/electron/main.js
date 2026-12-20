@@ -398,7 +398,7 @@ function createWindow() {
     (details, callback) => {
       const cspHeader =
         "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; " +
-        "connect-src 'self' https://*.r2.dev https://*.r2.cloudflarestorage.com http://127.0.0.1:8090 http://localhost:8090 ws://127.0.0.1:8090 ws://localhost:8090; " +
+        "connect-src 'self' https://*.r2.dev https://*.r2.cloudflarestorage.com http://127.0.0.1:8090 http://localhost:8090 ws://127.0.0.1:8090 ws://localhost:8090 http://localhost:5000 http://127.0.0.1:5000 https://nostalgia-photobooth-system-server.vercel.app; " +
         "img-src 'self' data: blob: https: https://*.r2.dev https://*.r2.cloudflarestorage.com; " +
         "media-src 'self' blob: data:; " +
         "script-src 'self' 'unsafe-inline' 'unsafe-eval'; " +
@@ -427,7 +427,7 @@ function createWindow() {
       // Add new CSP meta tag (Cloudflare R2 + PocketBase)
       const meta = document.createElement('meta');
       meta.httpEquiv = 'Content-Security-Policy';
-      meta.content = "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self' https://*.r2.dev https://*.r2.cloudflarestorage.com http://127.0.0.1:8090 http://localhost:8090 ws://127.0.0.1:8090 ws://localhost:8090; img-src 'self' data: blob: https: https://*.r2.dev https://*.r2.cloudflarestorage.com; media-src 'self' blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline';";
+      meta.content = "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self' https://*.r2.dev https://*.r2.cloudflarestorage.com http://127.0.0.1:8090 http://localhost:8090 ws://127.0.0.1:8090 ws://localhost:8090 http://localhost:5000 http://127.0.0.1:5000 https://nostalgia-photobooth-system-server.vercel.app; img-src 'self' data: blob: https: https://*.r2.dev https://*.r2.cloudflarestorage.com; media-src 'self' blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline';";
       document.getElementsByTagName('head')[0].appendChild(meta);
       void 0;
     `,
@@ -1473,10 +1473,21 @@ ipcMain.handle("booth:get-config", async () => {
   const kioskId = (process.env.KIOSK_ID || cfg.kioskId || "").trim();
   const pocketBaseUrl = (process.env.POCKETBASE_URL || cfg.pocketBaseUrl || "").trim();
   const screenOrientation = cfg.screenOrientation === "portrait" ? "portrait" : "landscape";
+  const firebaseBoothId = String(cfg.firebaseBoothId || "").trim();
+  const firebaseBoothToken = String(cfg.firebaseBoothToken || "").trim();
+  const boothName = String(cfg.boothName || "").trim();
   console.log(
-    `[Booth] kioskId="${kioskId || "(unset)"}" pocketBaseUrl="${pocketBaseUrl || "(unset)"}" orientation="${screenOrientation}"`,
+    `[Booth] kioskId="${kioskId || "(unset)"}" pocketBaseUrl="${pocketBaseUrl || "(unset)"}" orientation="${screenOrientation}" firebaseBoothId="${firebaseBoothId || "(unset)"}"`,
   );
-  return { success: true, kioskId, pocketBaseUrl, screenOrientation };
+  return {
+    success: true,
+    kioskId,
+    pocketBaseUrl,
+    screenOrientation,
+    firebaseBoothId,
+    firebaseBoothToken,
+    boothName,
+  };
 });
 
 ipcMain.handle("booth:set-config", async (event, patch) => {
@@ -1489,6 +1500,15 @@ ipcMain.handle("booth:set-config", async (event, patch) => {
     }
     if (patch?.screenOrientation === "portrait" || patch?.screenOrientation === "landscape") {
       next.screenOrientation = patch.screenOrientation;
+    }
+    if (typeof patch?.firebaseBoothId === "string") {
+      next.firebaseBoothId = patch.firebaseBoothId.trim();
+    }
+    if (typeof patch?.firebaseBoothToken === "string") {
+      next.firebaseBoothToken = patch.firebaseBoothToken.trim();
+    }
+    if (typeof patch?.boothName === "string") {
+      next.boothName = patch.boothName.trim();
     }
     fs.mkdirSync(path.dirname(file), { recursive: true });
     const tmp = `${file}.tmp`;

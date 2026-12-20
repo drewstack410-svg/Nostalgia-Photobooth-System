@@ -10,7 +10,15 @@ import {
 } from "@/lib/boothConfig";
 import { checkPocketBaseConnection } from "@/lib/pocketbase";
 import { checkR2Connection } from "@/services/r2";
-import { startUploadQueueWatcher } from "@/services/uploadQueue";
+import {
+  getUploadQueueStatus,
+  startUploadQueueWatcher,
+} from "@/services/uploadQueue";
+import {
+  initializeBoothCloud,
+  queueBoothUploadStatus,
+} from "@/services/boothCloud";
+import UploadProgressOverlay from "@/components/UploadProgressOverlay.vue";
 import { useCustomFonts } from "@/composables/useCustomFonts";
 import VintageTheme from "@/components/VintageTheme.vue";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
@@ -205,6 +213,9 @@ onMounted(async () => {
   // machine's kiosk id and the shared server address are per-machine runtime
   // settings, not values baked into the build.
   await applyBoothConfig();
+  void initializeBoothCloud().then((cloud) => {
+    if (cloud.initialized) queueBoothUploadStatus(getUploadQueueStatus());
+  });
   store.reloadScreenLayouts();
   // Fire-and-forget so a down PocketBase never delays the title screen.
   void checkPocketBaseConnection();
@@ -257,6 +268,7 @@ onUnmounted(() => {
   </VintageTheme>
   <ConfirmDialog />
   <GlobalOnScreenKeyboard />
+  <UploadProgressOverlay />
 </template>
 
 <style scoped>

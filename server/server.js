@@ -6,8 +6,11 @@ dotenv.config();
 const express = require('express');
 const cors = require('cors');
 const userRoutes = require('./routes/userRoutes');
+const sessionRoutes = require('./routes/sessionRoutes');
+const boothRoutes = require('./routes/boothRoutes');
 
 const { firebaseAdminApp, getFirebaseAdminStatus } = require('./config/firebaseAdmin');
+const { getR2Config } = require('./config/r2');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -49,11 +52,18 @@ app.get('/health', (req, res) => {
     timestamp: new Date().toISOString(),
     firebase: Boolean(firebaseAdminApp),
     firebaseAdmin: getFirebaseAdminStatus(),
+    r2: getR2Config().ok,
   });
 });
 
 // User routes
 app.use('/api/users', userRoutes);
+
+// Booth gallery sessions
+app.use('/api/sessions', sessionRoutes);
+
+// Desktop booth identity and upload status
+app.use('/api/booths', boothRoutes);
 
 // Vercel invokes the exported Express app. Listen only for local runs.
 if (!process.env.VERCEL) {
