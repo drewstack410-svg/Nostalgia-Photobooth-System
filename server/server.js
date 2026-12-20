@@ -12,6 +12,26 @@ const { firebaseAdminApp } = require('./config/firebaseAdmin');
 const app = express();
 const PORT = process.env.PORT || 5000;
 
+// Older Vercel rewrites can present every route as /server.js.
+app.use((req, _res, next) => {
+  if (req.path !== '/server.js') {
+    next();
+    return;
+  }
+
+  const originalPath = [
+    req.headers['x-forwarded-uri'],
+    req.headers['x-invoke-path'],
+    req.headers['x-matched-path'],
+  ].find((value) => typeof value === 'string' && value.startsWith('/') && value !== '/server.js');
+
+  if (originalPath) {
+    req.url = originalPath;
+  }
+
+  next();
+});
+
 // Middleware
 app.use(cors());
 app.use(express.json());

@@ -1,10 +1,20 @@
 /**
  * API configuration from env
- * VITE_API_URL = full base URL (e.g. https://api.example.com)
+ * VITE_USE_VERCEL = true uses the deployed Vercel server, false uses the local server
+ * VITE_VERCEL_API_URL = deployed API base URL
+ * VITE_API_URL = optional local/full base URL override
  * VITE_API_PORT = port when URL is derived from host (default 5000)
  */
 
+const VERCEL_API_URL = String(
+  import.meta.env.VITE_VERCEL_API_URL || 'https://nostalgia-photobooth-system-server.vercel.app'
+).replace(/\/$/, '');
+
+export const USE_VERCEL = String(import.meta.env.VITE_USE_VERCEL || '').toLowerCase() === 'true';
+
 const getApiBaseUrl = () => {
+  if (USE_VERCEL) return VERCEL_API_URL;
+
   const envUrl = import.meta.env.VITE_API_URL;
   if (envUrl) return String(envUrl).replace(/\/$/, ''); // strip trailing slash
 
