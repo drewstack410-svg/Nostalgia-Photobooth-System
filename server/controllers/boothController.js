@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const { getFirestore, FieldValue } = require('firebase-admin/firestore');
 const { firebaseAdminApp } = require('../config/firebaseAdmin');
 const { syncGalleryCodes, readSessionMediaByCodes, mediaInventory, availableMedia, verifyUpload } = require('../services/r2Sessions');
+const { getR2Config } = require('../config/r2');
 
 const BOOTHS = 'booths';
 const DEFAULT_BOOTH_NAME = 'Nostalgia Photobooth';
@@ -115,6 +116,14 @@ function clipText(value, max) {
   return String(value || '').trim().slice(0, max);
 }
 
+function sessionGalleryUrl(code, stored) {
+  const url = clipText(stored, 500);
+  if (/^https?:\/\//i.test(url)) return url;
+  const shortCode = String(code || '').trim().toLowerCase();
+  if (!shortCode) return '';
+  return `${getR2Config().galleryBaseUrl}/?s=${encodeURIComponent(shortCode)}`;
+}
+
 function clipUrlList(value, maxItems) {
   if (!Array.isArray(value)) return [];
   return value
@@ -157,7 +166,7 @@ function publicSession(id, data = {}) {
     gifUrl: clipText(data.gifUrl, 500),
     photos,
     videos,
-    galleryUrl: clipText(data.galleryUrl, 500),
+    galleryUrl: sessionGalleryUrl(data.code || id, data.galleryUrl),
   };
 }
 
@@ -461,8 +470,21 @@ async function listBooths(req, res) {
     if (!requireFirebase(res)) return;
     const db = getFirestore(firebaseAdminApp);
     const snap = await db.collection(BOOTHS).get();
-    const booths = snap.docs
-      .map((doc) => galleryBooth(doc.id, doc.data()))
+    const booths = (await Promise.all(snap.docs.map(async doc => {
+      const booth = galleryBooth(doc.id, doc.data());
+      if (!booth.sessionCount) return booth;
+      try {
+        const recent = await doc.ref.collection('sessions').orderBy('createdAt', 'desc')
+          .limit(3).select('code', 'createdAt', 'title', 'photos', 'videos', 'fullVideos', 'coverUrl', 'printUrl', 'galleryUrl').get();
+        booth.recent = recent.docs.map(item => mergeSessionMedia(publicSession(item.id, item.data())));
+        booth.thumbnails = booth.recent.map(session => {
+          return session.photos[0] || dashboardCoverUrl(session, [], session.printUrl);
+        }).filter(url => url && !isGifUrl(url));
+      } catch (error) {
+        console.warn('Booth thumbnail unavailable:', error.message);
+      }
+      return booth;
+    })))
       .sort((a, b) => String(a.name).localeCompare(String(b.name)) || a.id.localeCompare(b.id));
     return res.json({
       success: true,
@@ -493,7 +515,9 @@ async function listBoothSessions(req, res) {
 
     const db = getFirestore(firebaseAdminApp);
     const boothRef = db.collection(BOOTHS).doc(boothId);
-    const boothSnap = await boothRef.get();
+    const [boothSnap, snap] = await Promise.all([
+      boothRef.get(), boothRef.collection('sessions').get(),
+    ]);
     if (!boothSnap.exists) {
       return res.status(404).json({
         success: false,
@@ -501,19 +525,15 @@ async function listBoothSessions(req, res) {
       });
     }
 
-    const snap = await boothRef.collection('sessions').get();
     const stored = snap.docs.map((doc) => publicSession(doc.id, doc.data()));
-    let r2Media = new Map();
-    try {
-      r2Media = await readSessionMediaByCodes(stored.map((session) => session.code));
-    } catch (error) {
-      console.error('Failed to load session videos from R2:', error.message);
-    }
-
-    const urls = await mediaInventory();
+    const preview = req.query.preview === '1';
+    const [r2Media, urls] = preview ? [new Map(), null] : await Promise.all([
+      readSessionMediaByCodes(stored.map(session => session.code)).catch(() => new Map()),
+      require('../services/r2Sessions').galleryMedia(),
+    ]);
     const sessions = stored
       .map((session) => mergeSessionMedia(session, r2Media.get(String(session.code || '').toLowerCase())))
-      .map(session => availableMedia(session, urls))
+      .map(session => urls ? availableMedia(session, urls) : session)
       .filter(session => session.printUrl || session.photos.length || session.videos.length)
       .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
 

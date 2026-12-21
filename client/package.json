@@ -18,6 +18,7 @@
     "firebase": "^12.19.0",
     "formik": "^2.4.9",
     "prop-types": "^15.8.1",
+    "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-error-boundary": "^6.1.7",

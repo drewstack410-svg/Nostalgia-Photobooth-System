@@ -15,6 +15,8 @@ import CloseIcon from '@mui/icons-material/Close';
 import FullscreenIcon from '@mui/icons-material/Fullscreen';
 import DownloadIcon from '@mui/icons-material/Download';
 import OpenInNewIcon from '@mui/icons-material/OpenInNew';
+import SessionQr from '../SessionQr';
+import { sessionGalleryUrl } from '../../utils/sessionQr';
 
 function formatSessionCode(code) {
   return String(code || '').trim().toUpperCase();
@@ -141,7 +143,7 @@ function SessionDialog({ session, onClose }) {
   const photos = sessionPhotos(session);
   const videos = sessionVideos(session);
   const printUrl = session?.printUrl || '';
-  const galleryUrl = session?.galleryUrl || '';
+  const galleryUrl = sessionGalleryUrl(session);
   const [downloading, setDownloading] = useState(false);
 
   const files = useMemo(() => {
@@ -175,7 +177,7 @@ function SessionDialog({ session, onClose }) {
   };
 
   const hasCaptures = photos.length > 0 || videos.length > 0;
-  const splitLayout = printUrl && hasCaptures;
+  const splitLayout = (printUrl || galleryUrl) && hasCaptures;
 
   return (
     <Dialog
@@ -256,7 +258,7 @@ function SessionDialog({ session, onClose }) {
           overscrollBehavior: 'contain',
         }}
       >
-        {printUrl ? (
+        {printUrl || galleryUrl ? (
           <Box
             component="section"
             sx={{
@@ -266,6 +268,8 @@ function SessionDialog({ session, onClose }) {
               },
             }}
           >
+            {printUrl ? (
+              <>
             <SectionTitle>Photo strip</SectionTitle>
             <Preview
               src={printUrl}
@@ -282,6 +286,26 @@ function SessionDialog({ session, onClose }) {
                 boxShadow: 1,
               }}
             />
+              </>
+            ) : null}
+            {galleryUrl ? (
+              <Box sx={{ mt: printUrl ? 2.5 : 0, textAlign: 'center' }}>
+                <SectionTitle>Digital copies</SectionTitle>
+                <Box sx={{ display: 'flex', justifyContent: 'center' }}>
+                  <SessionQr session={session} size={220} />
+                </Box>
+                <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
+                  Scan to open this session&apos;s photos.
+                </Typography>
+                <Typography
+                  variant="caption"
+                  color="text.secondary"
+                  sx={{ display: 'block', mt: 0.5, overflowWrap: 'anywhere' }}
+                >
+                  {galleryUrl}
+                </Typography>
+              </Box>
+            ) : null}
           </Box>
         ) : null}
 

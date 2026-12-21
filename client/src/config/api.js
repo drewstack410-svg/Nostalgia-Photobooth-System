@@ -59,8 +59,9 @@ export const fetchCurrentUserProfile = async (token, signal) => {
  * @param {string} token
  * @param {AbortSignal} [signal]
  */
-export const fetchGallerySessions = async (token, signal, { limit = 24, offset = 0 } = {}) => {
+export const fetchGallerySessions = async (token, signal, { limit = 24, offset = 0, preview = false } = {}) => {
   const url = new URL(SESSIONS_URL);
+  if (preview) url.searchParams.set('preview', '1');
   url.searchParams.set('limit', String(limit));
   url.searchParams.set('offset', String(offset));
 
@@ -114,8 +115,8 @@ export const fetchGalleryBooths = async (token, signal) => {
  * @param {string} boothId
  * @param {AbortSignal} [signal]
  */
-export const fetchBoothSessions = async (token, boothId, signal) => {
-  const res = await fetch(`${BOOTHS_URL}/${encodeURIComponent(boothId)}/sessions`, {
+export const fetchBoothSessions = async (token, boothId, signal, preview = false) => {
+  const res = await fetch(`${BOOTHS_URL}/${encodeURIComponent(boothId)}/sessions${preview ? '?preview=1' : ''}`, {
     method: 'GET',
     headers: {
       Authorization: `Bearer ${token}`,

@@ -10,6 +10,7 @@ async function getAll(req, res) {
     const result = await listGallerySessions({
       limit: req.query.limit,
       offset: req.query.offset,
+      preview: req.query.preview === '1',
     });
     return res.json({
       success: true,

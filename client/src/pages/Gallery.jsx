@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   Button,
@@ -6,7 +6,7 @@ import {
   CardActionArea,
   CardContent,
   CardMedia,
-  CircularProgress,
+  Skeleton,
   InputAdornment,
   MenuItem,
   Paper,
@@ -23,20 +23,25 @@ import PlayCircleOutlinedIcon from '@mui/icons-material/PlayCircleOutlined';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { fetchBoothSessions, fetchGalleryBooths, fetchGallerySessions } from '../config/api';
+import SessionDialog from '../components/SessionDialog';
+import SessionQr from '../components/SessionQr';
 
-async function loadAllSessions(token, signal) {
-  const sessions = [];
+async function loadAllSessions(token, signal, publish) {
   let offset = 0;
+  let first = true;
   while (!signal.aborted) {
-    const page = await fetchGallerySessions(token, signal, { limit: 100, offset });
-    sessions.push(...page.sessions);
+    const page = await fetchGallerySessions(
+      token,
+      AbortSignal.any([signal, AbortSignal.timeout(20000)]),
+      { limit: 6, offset, preview: true },
+    );
+    if (signal.aborted) return;
+    if (page.sessions.length || first) publish(page.sessions, first);
+    first = false;
     if (!(page.nextOffset > offset)) break;
     offset = Number(page.nextOffset);
   }
-  return { booth: null, sessions };
 }
-import SessionDialog from '../components/SessionDialog';
-
 const MEDIA_FILTERS = [
   { value: 'all', label: 'All media' },
   { value: 'photos', label: 'Photos' },
@@ -127,7 +132,56 @@ function EmptyState({ title, detail, icon }) {
   );
 }
 
+function matchesDate(timestamp, day) {
+  if (!day) return true;
+  if (!timestamp) return false;
+  const date = new Date(timestamp);
+  return date.getFullYear() === Number(day.slice(0, 4)) &&
+    date.getMonth() + 1 === Number(day.slice(5, 7)) && date.getDate() === Number(day.slice(8));
+}
+
+function GallerySkeletons({ sessions, count = 8 }) {
+  return Array.from({ length: count }, (_, i) => (
+    <Card key={i} elevation={0} aria-hidden="true" sx={{ borderRadius: 1.5 }}>
+      <Skeleton variant="rectangular" animation="wave"
+        sx={{ height: sessions ? { xs: 96, sm: 112 } : { xs: 72, sm: 84 } }} />
+      <Box sx={{ p: 1.15, display: 'flex', alignItems: 'center', gap: 0.75 }}>
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Skeleton width="65%" />
+          <Skeleton width="45%" />
+          <Skeleton width="85%" />
+        </Box>
+        {sessions ? <Skeleton variant="rounded" width={64} height={64} animation="wave" /> : null}
+      </Box>
+    </Card>
+  ));
+}
+
+function LoadingImage({ image, alt, sx, onError }) {
+  const [pending, setPending] = useState(true);
+  return (
+    <Box sx={{ ...sx, position: 'relative', width: '100%' }}>
+      {pending && <Skeleton variant="rectangular" animation="wave" width="100%" height="100%"
+        sx={{ position: 'absolute', inset: 0 }} />}
+      <CardMedia component="img" image={image} alt={alt} loading="lazy" decoding="async"
+        onLoad={() => setPending(false)}
+        onError={event => { setPending(false); onError(event); }}
+        sx={{ height: '100%', objectFit: 'cover', opacity: pending ? 0 : 1 }} />
+    </Box>
+  );
+}
+
+function BoothThumbnail({ images = [] }) {
+  const [index, setIndex] = useState(0);
+  return images[index] ? (
+    <LoadingImage key={images[index]} image={images[index]} alt=""
+      onError={() => setIndex(i => i + 1)}
+      sx={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+  ) : <PhotoCameraOutlinedIcon sx={{ fontSize: 28, color: 'primary.main' }} />;
+}
+
 function GalleryToolbar({
+  day, setDay,
   query,
   onQueryChange,
   filter,
@@ -161,6 +215,10 @@ function GalleryToolbar({
           },
         }}
       />
+      <TextField type="date" size="small" label={showMediaFilter ? 'Session date' : 'Last session date'}
+        value={day} onChange={event => setDay(event.target.value)}
+        slotProps={{ inputLabel: { shrink: true } }} sx={{ minWidth: 175 }} />
+      {day && <Button onClick={() => setDay('')} sx={{ whiteSpace: 'nowrap' }}>Clear date</Button>}
       {showMediaFilter ? (
         <TextField
           select
@@ -192,16 +250,21 @@ function Gallery() {
   const allSessions = !selectedBoothId && searchParams.get('view') === 'all';
   const showSessions = allSessions || Boolean(selectedBoothId);
   const [booths, setBooths] = useState([]);
+  const previews = useRef(new Map());
+  useEffect(() => { previews.current.clear(); }, [token]);
   const [sessions, setSessions] = useState([]);
   const [selectedBooth, setSelectedBooth] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState(null);
   const [query, setQuery] = useState('');
+  const [day, setDay] = useState('');
   const [mediaFilter, setMediaFilter] = useState('all');
 
   useEffect(() => {
     setQuery('');
+    setDay('');
     setMediaFilter('all');
     setSelected(null);
   }, [selectedBoothId, allSessions]);
@@ -219,18 +282,48 @@ function Gallery() {
       return undefined;
     }
 
-    setLoading(true);
+    const cached = previews.current.get(selectedBoothId);
+    const cachedSessions = Array.isArray(cached?.sessions) ? cached.sessions : [];
+    const ready = cachedSessions.length > 0;
+    setLoading(!ready);
+    setLoadingMore(allSessions || (ready && cachedSessions.length < cached.booth?.sessionCount));
     setError('');
 
-    const load = showSessions
-      ? (allSessions ? loadAllSessions(token, controller.signal)
-        : fetchBoothSessions(token, selectedBoothId, controller.signal)).then((result) => {
+    setSessions(cachedSessions);
+    setSelectedBooth(cached?.booth || null);
+    let displayed = ready;
+    const timed = (ms) => AbortSignal.any([controller.signal, AbortSignal.timeout(ms)]);
+    const load = allSessions
+      ? loadAllSessions(token, controller.signal, (batch, replace) => {
+          displayed = true;
+          setSessions(previous => replace ? batch : previous.concat(batch));
+          setLoading(false);
+          setLoadingMore(true);
+        })
+      : selectedBoothId
+      ? fetchBoothSessions(token, selectedBoothId, timed(15000), true).then(async (result) => {
           if (cancelled) return;
+          previews.current.set(selectedBoothId, result);
           setSelectedBooth(result.booth);
           setSessions(result.sessions);
-        })
-      : fetchGalleryBooths(token, controller.signal).then((result) => {
+          setLoadingMore(false);
+          setLoading(false);
+          displayed = true;
+          if (!result.sessions.length) return;
+          const verified = await fetchBoothSessions(token, selectedBoothId, timed(60000));
           if (cancelled) return;
+          previews.current.set(selectedBoothId, verified);
+          setSessions(verified.sessions);
+          setSelected(current => current && verified.sessions.find(item => item.code === current.code) || null);
+        })
+      : fetchGalleryBooths(token, timed(15000)).then((result) => {
+          if (cancelled) return;
+          for (const booth of result) {
+            const prior = previews.current.get(booth.id);
+            if (!prior || prior.booth?.lastSessionAt !== booth.lastSessionAt) {
+              previews.current.set(booth.id, { booth, sessions: booth.recent || [] });
+            }
+          }
           setBooths(result);
           setSessions([]);
           setSelectedBooth(null);
@@ -239,6 +332,10 @@ function Gallery() {
     load
       .catch((err) => {
         if (cancelled || err.name === 'AbortError') return;
+        if (displayed) {
+          console.warn('Gallery refresh incomplete:', err.message);
+          return;
+        }
         setBooths([]);
         setSessions([]);
         setError(
@@ -247,7 +344,10 @@ function Gallery() {
         );
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled) {
+          setLoading(false);
+          setLoadingMore(false);
+        }
       });
 
     return () => {
@@ -268,18 +368,19 @@ function Gallery() {
 
   const filteredBooths = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    if (!needle) return booths;
-    return booths.filter((booth) => (booth.name || 'Unnamed booth').toLowerCase().includes(needle));
-  }, [booths, query]);
+    return booths.filter((booth) => matchesDate(booth.lastSessionAt, day) &&
+      (booth.name || 'Unnamed booth').toLowerCase().includes(needle));
+  }, [booths, query, day]);
 
   const filteredSessions = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return sessions.filter((session) => {
+      if (!matchesDate(session.createdAt, day)) return false;
       if (!matchesMediaFilter(session, mediaFilter)) return false;
       if (!needle) return true;
       return sessionSearchText(session).includes(needle);
     });
-  }, [sessions, query, mediaFilter]);
+  }, [sessions, query, mediaFilter, day]);
 
   return (
     <Box
@@ -328,10 +429,10 @@ function Gallery() {
         {!loading && !error ? (
           <Typography variant="body2" color="text.secondary" sx={{ mt: 0.25, fontSize: '1.02rem' }}>
             {showSessions
-              ? query.trim() || mediaFilter !== 'all'
+              ? day || query.trim() || mediaFilter !== 'all'
                 ? `${filteredSessions.length} of ${sessions.length} session${sessions.length === 1 ? '' : 's'}`
                 : `${sessions.length} session${sessions.length === 1 ? '' : 's'}`
-              : query.trim()
+              : day || query.trim()
                 ? `${filteredBooths.length} of ${booths.length} photobooth${booths.length === 1 ? '' : 's'}`
                 : `${booths.length} photobooth${booths.length === 1 ? '' : 's'}`}
           </Typography>
@@ -340,6 +441,8 @@ function Gallery() {
 
       {!loading && !error && (showSessions ? sessions.length > 0 : booths.length > 0) ? (
         <GalleryToolbar
+          day={day}
+          setDay={setDay}
           query={query}
           onQueryChange={setQuery}
           filter={mediaFilter}
@@ -350,19 +453,9 @@ function Gallery() {
       ) : null}
 
       {loading ? (
-        <Paper
-          elevation={0}
-          sx={{
-            flex: 1,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            borderRadius: 2,
-            bgcolor: 'background.paper',
-          }}
-        >
-          <CircularProgress size={28} />
-        </Paper>
+        <Box sx={gridSx} role="status" aria-label="Loading gallery">
+          <GallerySkeletons sessions={showSessions} />
+        </Box>
       ) : error ? (
         <EmptyState
           title={showSessions ? 'Could not load sessions' : 'Could not load photobooths'}
@@ -374,7 +467,11 @@ function Gallery() {
           }
         />
       ) : showSessions ? (
-        sessions.length === 0 ? (
+        loadingMore && !filteredSessions.length ? (
+          <Box sx={gridSx} role="status" aria-label="Loading sessions">
+            <GallerySkeletons sessions count={4} />
+          </Box>
+        ) : sessions.length === 0 ? (
           <EmptyState
             title="No sessions yet"
             detail="Sessions will show here after they upload."
@@ -411,8 +508,9 @@ function Gallery() {
                 <CardActionArea onClick={() => setSelected(session)}>
                   <Box sx={{ position: 'relative' }}>
                     {session.coverUrl ? (
-                      <CardMedia
-                        component="img"
+                      <LoadingImage
+                        onError={event => { event.currentTarget.style.visibility = 'hidden'; }}
+                        key={session.coverUrl}
                         image={session.coverUrl}
                         alt={formatSessionCode(session.code)}
                         sx={{ height: { xs: 96, sm: 112 }, objectFit: 'cover', bgcolor: '#efe4cc' }}
@@ -443,40 +541,46 @@ function Gallery() {
                       />
                     ) : null}
                   </Box>
-                  <CardContent sx={{ px: 1.15, py: 1.1, '&:last-child': { pb: 1.1 } }}>
-                    <Typography
-                      variant="subtitle2"
-                      sx={{
-                        fontWeight: 800,
-                        fontSize: { xs: '1.05rem', sm: '1.15rem' },
-                        letterSpacing: '0.06em',
-                        lineHeight: 1.2,
-                        fontFamily: '"Source Sans 3", "Segoe UI", sans-serif',
-                      }}
-                      noWrap
-                    >
-                      {formatSessionCode(session.code)}
-                    </Typography>
-                    <Typography
-                      variant="body2"
-                      color="text.secondary"
-                      sx={{ fontSize: { xs: '0.92rem', sm: '0.98rem' }, lineHeight: 1.3, mt: 0.2 }}
-                      noWrap
-                    >
-                      {formatSessionDate(session.createdAt)}
-                    </Typography>
-                    <Typography
-                      variant="body2"
-                      color="text.secondary"
-                      sx={{ fontSize: { xs: '0.92rem', sm: '0.98rem' }, lineHeight: 1.3 }}
-                      noWrap
-                    >
-                      {mediaSummary(session)}
-                    </Typography>
-                  </CardContent>
                 </CardActionArea>
+                <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, px: 1.15, py: 1.1 }}>
+                  <CardActionArea onClick={() => setSelected(session)} sx={{ flex: 1, minWidth: 0, borderRadius: 1 }}>
+                    <CardContent sx={{ p: 0, '&:last-child': { pb: 0 } }}>
+                      <Typography
+                        variant="subtitle2"
+                        sx={{
+                          fontWeight: 800,
+                          fontSize: { xs: '1.05rem', sm: '1.15rem' },
+                          letterSpacing: '0.06em',
+                          lineHeight: 1.2,
+                          fontFamily: '"Source Sans 3", "Segoe UI", sans-serif',
+                        }}
+                        noWrap
+                      >
+                        {formatSessionCode(session.code)}
+                      </Typography>
+                      <Typography
+                        variant="body2"
+                        color="text.secondary"
+                        sx={{ fontSize: { xs: '0.92rem', sm: '0.98rem' }, lineHeight: 1.3, mt: 0.2 }}
+                        noWrap
+                      >
+                        {formatSessionDate(session.createdAt)}
+                      </Typography>
+                      <Typography
+                        variant="body2"
+                        color="text.secondary"
+                        sx={{ fontSize: { xs: '0.92rem', sm: '0.98rem' }, lineHeight: 1.3 }}
+                        noWrap
+                      >
+                        {mediaSummary(session)}
+                      </Typography>
+                    </CardContent>
+                  </CardActionArea>
+                  <SessionQr session={session} size={64} queued />
+                </Box>
               </Card>
             ))}
+            {loadingMore && <GallerySkeletons sessions count={4} />}
           </Box>
         )
       ) : booths.length === 0 ? (
@@ -523,7 +627,7 @@ function Gallery() {
                     bgcolor: '#efe4cc',
                   }}
                 >
-                  <PhotoCameraOutlinedIcon sx={{ fontSize: 28, color: 'primary.main' }} />
+                  <BoothThumbnail images={booth.thumbnails} />
                 </Box>
                 <CardContent sx={{ px: 1.15, py: 1.1, '&:last-child': { pb: 1.1 } }}>
                   <Typography

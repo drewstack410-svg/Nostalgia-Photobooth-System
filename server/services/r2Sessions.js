@@ -303,12 +303,12 @@ async function readSessionObjects(cfg, objects, onSession) {
     await mapPool(objects, 8, async (object) => {
       let session = null;
       try {
-        const cached = onSession && manifestCache.get(object.key);
+        const cached = manifestCache.get(object.key);
         if (cached && object.lastModified && cached.createdAt === object.lastModified) {
           session = cached;
         } else {
           session = toSession(cfg, object, await readManifest(cfg, object.key));
-          if (onSession && session) {
+          if (session) {
             if (manifestCache.size >= 2000) manifestCache.delete(manifestCache.keys().next().value);
             manifestCache.set(object.key, session);
           }
@@ -401,7 +401,23 @@ async function verifyUpload(session) {
   return availableMedia(session, urls);
 }
 
-async function listGallerySessions({ limit = 24, offset = 0 } = {}) {
+let galleryInventory;
+let inventoryExpires = 0;
+function galleryMedia() {
+  if (!galleryInventory || Date.now() >= inventoryExpires) {
+    inventoryExpires = Infinity;
+    galleryInventory = mediaInventory().then(urls => {
+      inventoryExpires = Date.now() + 60000;
+      return urls;
+    }, error => {
+      galleryInventory = null;
+      throw error;
+    });
+  }
+  return galleryInventory;
+}
+
+async function listGallerySessions({ limit = 24, offset = 0, preview = false } = {}) {
   const cfg = getR2Config();
   if (!cfg.ok) {
     const error = new Error(`R2 is not configured. Set ${cfg.missing.join(', ')}.`);
@@ -413,8 +429,8 @@ async function listGallerySessions({ limit = 24, offset = 0 } = {}) {
   const safeLimit = Math.min(Math.max(Number(limit) || 24, 1), 60);
   const safeOffset = Math.max(Number(offset) || 0, 0);
   const pageObjects = objects.slice(safeOffset, safeOffset + safeLimit);
-  const [records, urls] = await Promise.all([readSessionObjects(cfg, pageObjects), mediaInventory()]);
-  const sessions = records.map((record) => availableMedia(record, urls))
+  const [records, urls] = await Promise.all([readSessionObjects(cfg, pageObjects), preview ? null : galleryMedia()]);
+  const sessions = records.map((record) => urls ? availableMedia(record, urls) : record)
     .filter(s => s.photos.length || s.printUrl || s.videos.length).map((session) => {
     const { keys, ...rest } = session;
     return rest;
@@ -461,6 +477,7 @@ async function syncGalleryCodes(codes, onSession) {
 }
 
 module.exports = {
+  galleryMedia,
   mediaInventory,
   availableMedia,
   verifyUpload,
