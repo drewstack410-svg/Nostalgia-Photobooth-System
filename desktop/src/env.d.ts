@@ -120,41 +120,6 @@ interface TemplateLoadResult {
   error?: string;
 }
 
-interface BoothDeviceDisplay {
-  width: number;
-  height: number;
-  scaleFactor: number;
-  rotation: number;
-  primary: boolean;
-}
-
-interface BoothDeviceDetails {
-  hostname: string;
-  platform: string;
-  osType: string;
-  osRelease: string;
-  osVersion: string;
-  arch: string;
-  cpuModel: string;
-  cpuCount: number;
-  totalMemoryBytes: number;
-  freeMemoryBytes: number;
-  appVersion: string;
-  electronVersion: string;
-  chromeVersion: string;
-  nodeVersion: string;
-  locale: string;
-  timezone: string;
-  localAddresses: string[];
-  displays: BoothDeviceDisplay[];
-  screenWidth?: number;
-  screenHeight?: number;
-  orientation?: "landscape" | "portrait";
-  kioskId?: string;
-  cameras?: string[];
-  printers?: string[];
-}
-
 interface BoothConfigValues {
   /** Identifies this booth in PocketBase (`kiosk_id` on every record). */
   kioskId: string;
@@ -249,9 +214,9 @@ interface ElectronAPI {
    */
   getBoothConfig: () => Promise<BoothConfig>;
   setBoothConfig: (patch: Partial<BoothConfigValues>) => Promise<BoothConfig>;
-  getDeviceDetails?: () => Promise<{
+  getDeviceFingerprint?: () => Promise<{
     success: boolean;
-    details?: BoothDeviceDetails;
+    fingerprint?: string;
     error?: string;
   }>;
   /**
@@ -288,6 +253,9 @@ interface ElectronAPI {
     filePath: string,
     maxDim?: number,
   ) => Promise<string | null>;
+  listLocalSessions?: () => Promise<
+    Array<{ sessionId: string; folder: string; createdAt: number }>
+  >;
   listSessionFiles?: (
     folder: string,
   ) => Promise<{ name: string; path: string }[]>;
@@ -396,10 +364,11 @@ interface ElectronAPI {
   /** F — leave kiosk so Windows min/max/close show; F again returns to booth. */
   toggleWindowed: () => Promise<boolean>;
   minimizeWindow: () => Promise<boolean>;
-  /** Esc / F / U forwarded from the main process (works under kiosk). */
+  /** Esc / F / U / X forwarded from the main process (works under kiosk). */
   onEscapeHotkey: (callback: () => void) => () => void;
   onFHotkey: (callback: () => void) => () => void;
   onUHotkey: (callback: () => void) => () => void;
+  onXHotkey: (callback: () => void) => () => void;
   quitApp: () => Promise<void>;
   // Canon EDSDK API
   canonCheckAvailable: () => Promise<CanonAvailableResult>;

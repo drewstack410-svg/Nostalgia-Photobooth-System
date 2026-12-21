@@ -63,7 +63,7 @@ function cfg() {
     ),
     qrFields: list(e.PAYMENT_QR_FIELD, 'qrImage,qrUrl,qr_code_url,qr'),
     amountMinorUnits: String(e.PAYMENT_AMOUNT_MINOR_UNITS || 'false') === 'true',
-    kioskId: e.KIOSK_ID || e.VITE_KIOSK_ID || 'booth-1',
+    kioskId: (e.KIOSK_ID || '').trim(),
     currency: e.PAYMENT_CURRENCY || 'PHP',
   };
 }
@@ -176,9 +176,11 @@ function stop(reason) {
  * LumaBooth path uses, so the renderer and payment store need no
  * changes whatsoever.
  */
-async function beginSession({ amount, templateId }, emitCredit) {
+async function beginSession({ amount, templateId, kioskId }, emitCredit) {
   const c = cfg();
   if (!c.baseUrl) return { success: false, disabled: true };
+  c.kioskId ||= String(kioskId || '').trim();
+  if (!c.kioskId) return { success: false, error: 'Set a kiosk ID before accepting payments.' };
   stop('superseded');
 
   const amountToSend = c.amountMinorUnits ? Math.round(Number(amount) * 100) : Number(amount);

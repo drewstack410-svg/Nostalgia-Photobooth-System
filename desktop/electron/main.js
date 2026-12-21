@@ -8,7 +8,7 @@ const paymentMiddleware = require('./paymentMiddleware');
 const pocketbaseServer = require('./pocketbaseServer');
 const r2 = require('./r2Upload');
 const { normalizeQuicktimeToMp4 } = require('./quicktimeMp4');
-const { readDeviceDetails } = require('./deviceDetails');
+const { readDeviceFingerprint } = require('./deviceDetails');
 
 // Must be set before app ready. Packaged kiosks often sit on the GPU
 // blocklist or have no Quick Sync driver; without these switches
@@ -368,6 +368,13 @@ function createWindow() {
     ) {
       mainWindow.webContents.send("hotkey:u");
     }
+    // X opens the admin PIN dialog. Touch Keyboard clicks often arrive as `char`.
+    if (
+      (input.type === "keyDown" || input.type === "char") &&
+      (input.key === "x" || input.key === "X" || input.code === "KeyX")
+    ) {
+      mainWindow.webContents.send("hotkey:x");
+    }
   });
 
   // Grant camera and microphone permissions (required for getUserMedia)
@@ -415,26 +422,7 @@ function createWindow() {
     },
   );
 
-  // Also modify CSP meta tags in the HTML content
-  mainWindow.webContents.on("did-finish-load", () => {
-    mainWindow.webContents
-      .executeJavaScript(
-        `
-      // Remove existing CSP meta tag if present
-      const existingCSP = document.querySelector('meta[http-equiv="Content-Security-Policy"]');
-      if (existingCSP) {
-        existingCSP.remove();
-      }
-      // Add new CSP meta tag (Cloudflare R2 + PocketBase)
-      const meta = document.createElement('meta');
-      meta.httpEquiv = 'Content-Security-Policy';
-      meta.content = "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'self' https://*.r2.dev https://*.r2.cloudflarestorage.com http://127.0.0.1:8090 http://localhost:8090 ws://127.0.0.1:8090 ws://localhost:8090 http://localhost:5000 http://127.0.0.1:5000 https://nostalgia-photobooth-system-server.vercel.app; img-src 'self' data: blob: https: https://*.r2.dev https://*.r2.cloudflarestorage.com; media-src 'self' blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline';";
-      document.getElementsByTagName('head')[0].appendChild(meta);
-      void 0;
-    `,
-      )
-      .catch((err) => console.error("[Main] Error setting CSP:", err));
-  });
+  // Keep index.html's CSP intact. Additional policies can only restrict the header further.
 
   // Log when preload script loads
   mainWindow.webContents.on("did-finish-load", () => {
@@ -1010,7 +998,7 @@ ipcMain.handle('payment:session', async (_event, state) => {
   try {
     if (phase === 'begin') {
       return await paymentMiddleware.beginSession(
-        { amount: state.required, templateId: state.templateId },
+        { amount: state.required, templateId: state.templateId, kioskId: readBoothConfig().kioskId },
         emitPaymentCredit,
       );
     }
@@ -1467,11 +1455,11 @@ function readBoothConfig() {
   }
 }
 
-ipcMain.handle("device:get-details", async () => {
+ipcMain.handle("device:get-fingerprint", async () => {
   try {
-    return { success: true, details: readDeviceDetails({ app, screen }) };
+    return { success: true, fingerprint: readDeviceFingerprint() };
   } catch (error) {
-    console.error("[Device] Could not read device details:", error);
+    console.error("[Device] Could not read device fingerprint:", error);
     return { success: false, error: error.message };
   }
 });
@@ -1524,7 +1512,7 @@ ipcMain.handle("booth:set-config", async (event, patch) => {
     const tmp = `${file}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify(next, null, 2), "utf8");
     fs.renameSync(tmp, file);
-    console.log("[Booth] Saved booth config:", next);
+    console.log("[Booth] Saved booth config");
     return { success: true, ...next };
   } catch (error) {
     console.error("[Booth] Could not write booth-config.json:", error);
@@ -1882,6 +1870,50 @@ function mimeForExt(ext) {
   if (e === "webm") return "video/webm";
   return "application/octet-stream";
 }
+
+ipcMain.handle("list-local-sessions", async () => {
+  try {
+    const photosDir = path.join(app.getPath("pictures"), "NostalgiaPhotobooth");
+    if (!fs.existsSync(photosDir)) return [];
+
+    const sessions = [];
+    const walk = (dir, prefix) => {
+      let entries;
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      const sessionJson = path.join(dir, "session.json");
+      if (prefix && fs.existsSync(sessionJson)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(sessionJson, "utf8")) || {};
+          const sessionId = String(parsed.sessionId || "").trim();
+          if (sessionId) {
+            sessions.push({
+              sessionId,
+              folder: prefix.replace(/\\/g, "/"),
+              createdAt: Number(parsed.createdAt) || createdFromPhotoRel(prefix) || 0,
+            });
+          }
+        } catch (error) {
+          console.warn("[Session] Could not read", sessionJson, error.message);
+        }
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory()) continue;
+        const abs = path.join(dir, entry.name);
+        const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+        walk(abs, rel);
+      }
+    };
+    walk(photosDir, "");
+    return sessions;
+  } catch (error) {
+    console.error("[Session] list-local-sessions failed:", error);
+    return [];
+  }
+});
 
 ipcMain.handle("list-session-files", async (_event, folder) => {
   try {

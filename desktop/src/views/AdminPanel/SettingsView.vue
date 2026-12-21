@@ -98,7 +98,6 @@ const showTimingModal = ref(false);
 // ── Booth identity (per machine, runtime) ──────────────────────────────
 // Not a build-time value: one build ships to the whole fleet, so a baked-in
 // kiosk id would make every booth report as the same one.
-const boothIdInput = ref("");
 const pocketBaseInput = ref("");
 const boothNameInput = ref("");
 const firebaseBoothId = ref("");
@@ -106,28 +105,24 @@ const boothDeviceLabel = ref("");
 const boothSaved = ref(false);
 const boothSaveError = ref("");
 
-const boothWarning = computed(() =>
-  boothIdInput.value.trim()
-    ? ""
-    : 'No booth ID set — this machine reports as "default" and its sales cannot be told apart from any other booth.',
-);
-
 onMounted(async () => {
   const cfg = await applyBoothConfig();
-  boothIdInput.value = cfg.kioskId;
   pocketBaseInput.value = cfg.pocketBaseUrl;
   const cloud = await initializeBoothCloud();
   firebaseBoothId.value = cloud.id;
   boothNameInput.value = cloud.name || cfg.boothName || "";
-  boothDeviceLabel.value = (await syncBoothDeviceDetails()) || boothCloud.value.deviceLabel;
+  boothDeviceLabel.value = (await syncBoothDeviceDetails()) || boothCloud.value.fingerprint;
 });
 
 async function saveBooth() {
   boothSaved.value = false;
   boothSaveError.value = "";
+  if (!boothNameInput.value.trim()) {
+    boothSaveError.value = "Booth name is required.";
+    return;
+  }
   if (window.electronAPI?.setBoothConfig) {
     const ok = await saveBoothConfig({
-      kioskId: boothIdInput.value,
       pocketBaseUrl: pocketBaseInput.value,
       boothName: boothNameInput.value,
     });
@@ -141,7 +136,7 @@ async function saveBooth() {
     boothNameInput.value = savedName;
     firebaseBoothId.value = boothCloud.value.id;
     boothDeviceLabel.value =
-      (await syncBoothDeviceDetails()) || boothCloud.value.deviceLabel;
+      (await syncBoothDeviceDetails()) || boothCloud.value.fingerprint;
     boothSaved.value = true;
     setTimeout(() => (boothSaved.value = false), 2000);
   } catch (error) {
@@ -2877,22 +2872,12 @@ function templatePriceLabel(id: string): string {
                 />
               </label>
               <label class="booth-field">
-                <span>Device on Firebase</span>
+                <span>Device fingerprint</span>
                 <input
                   :value="boothDeviceLabel || (boothCloud.deviceSynced ? 'Saved' : 'Waiting for this machine')"
                   type="text"
                   readonly
                   spellcheck="false"
-                />
-              </label>
-              <label class="booth-field">
-                <span>Booth ID</span>
-                <input
-                  v-model="boothIdInput"
-                  type="text"
-                  placeholder="e.g. booth-07"
-                  spellcheck="false"
-                  @keydown.enter.prevent="saveBooth"
                 />
               </label>
               <label class="booth-field">
@@ -2908,11 +2893,8 @@ function templatePriceLabel(id: string): string {
             </div>
             <div class="set-form__foot">
               <p v-if="boothSaveError" class="booth-warning">{{ boothSaveError }}</p>
-              <p v-else-if="boothWarning" class="booth-warning">
-                No booth ID — sales report as “default”.
-              </p>
               <p v-else-if="boothSaved" class="booth-saved">Saved on this machine.</p>
-              <p v-else class="booth-saved">Names this machine in sales.</p>
+              <p v-else class="booth-saved">This name appears in the gallery.</p>
               <button
                 type="button"
                 class="btn btn-primary booth-save-btn"
@@ -3369,7 +3351,7 @@ function templatePriceLabel(id: string): string {
     <AdminFormModal
       v-model:open="showSecurityModal"
       title="Admin PIN"
-      description="The hidden 3-tap admin gesture on the title screen always asks for this PIN before opening the admin panel. Defaults to 1234."
+      description="The hidden 3-tap admin gesture on the title screen, and the X key on the keyboard, always ask for this PIN before opening the admin panel. Defaults to 1234."
     >
       <div class="pin-settings-form">
         <div class="current-setting" style="margin-bottom: 1rem;">

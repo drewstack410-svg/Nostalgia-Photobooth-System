@@ -224,7 +224,7 @@ function Dashboard({ window }) {
               py: 0.85,
               fontSize: '0.9rem',
               fontWeight: 700,
-              fontFamily: displayFont,
+              fontFamily: '"Source Sans 3", "Segoe UI", sans-serif',
               '&:hover': {
                 bgcolor: '#dbb84d',
                 backgroundImage: 'none',

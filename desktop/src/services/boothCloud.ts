@@ -4,16 +4,26 @@
  */
 import { computed, ref } from "vue";
 import { API_BASE_URL } from "@/config/api";
-import {
-  getBoothSettings,
-  orientationFromViewport,
-  saveBoothConfig,
-} from "@/lib/boothConfig";
+import { getBoothSettings, saveBoothConfig } from "@/lib/boothConfig";
 
 const ID_KEY = "nostalgia-firebase-booth-id";
 const TOKEN_KEY = "nostalgia-firebase-booth-token";
 const NAME_KEY = "nostalgia-booth-name";
-const DEFAULT_NAME = "Nostalgia Photobooth";
+const CONFIRMED_NAME = "nostalgia-confirmed-booth-name";
+export const boothNameRequired = ref(false);
+let registrationName = "";
+
+export function confirmRegistrationName(name: string) {
+  registrationName = name.trim();
+  writeLocal(CONFIRMED_NAME, registrationName);
+  boothNameRequired.value = false;
+}
+
+export function needsBoothName(value: string | undefined, kioskId: string) {
+  const name = value?.trim();
+  if (!name) return true;
+  return (name === "Nostalgia Photobooth" || name === kioskId) && readLocal(CONFIRMED_NAME) !== name;
+}
 
 export type BoothUploadStatus = {
   status: "idle" | "pending" | "uploading" | "failed" | "done";
@@ -27,39 +37,19 @@ export type BoothUploadStatus = {
   message: string;
 };
 
-export type BoothDeviceDetails = BoothDeviceDetailsShape;
-
-type BoothDeviceDetailsShape = {
-  hostname: string;
-  platform: string;
-  osType: string;
-  osRelease: string;
-  osVersion: string;
-  arch: string;
-  cpuModel: string;
-  cpuCount: number;
-  totalMemoryBytes: number;
-  freeMemoryBytes: number;
-  appVersion: string;
-  electronVersion: string;
-  chromeVersion: string;
-  nodeVersion: string;
-  locale: string;
-  timezone: string;
-  localAddresses: string[];
-  displays: Array<{
-    width: number;
-    height: number;
-    scaleFactor: number;
-    rotation: number;
-    primary: boolean;
-  }>;
-  screenWidth?: number;
-  screenHeight?: number;
-  orientation?: "landscape" | "portrait";
-  kioskId?: string;
-  cameras?: string[];
-  printers?: string[];
+export type BoothGallerySession = {
+  code: string;
+  sessionId: string;
+  title?: string;
+  createdAt?: string;
+  photoCount?: number;
+  videoCount?: number;
+  coverUrl?: string;
+  printUrl?: string;
+  gifUrl?: string;
+  photos: string[];
+  videos?: string[];
+  galleryUrl?: string;
 };
 
 export type BoothCloudState = {
@@ -68,7 +58,7 @@ export type BoothCloudState = {
   id: string;
   name: string;
   error: string;
-  deviceLabel: string;
+  fingerprint: string;
   deviceSynced: boolean;
 };
 
@@ -76,9 +66,9 @@ const state = ref<BoothCloudState>({
   initialized: false,
   initializing: false,
   id: "",
-  name: DEFAULT_NAME,
+  name: "",
   error: "",
-  deviceLabel: "",
+  fingerprint: "",
   deviceSynced: false,
 });
 
@@ -86,8 +76,8 @@ let token = "";
 let initPromise: Promise<BoothCloudState> | null = null;
 let statusTimer: ReturnType<typeof setTimeout> | null = null;
 let lastStatusJson = "";
-let deviceTimer: ReturnType<typeof setInterval> | null = null;
-let lastDeviceJson = "";
+let lastFingerprint = "";
+let lastKioskId = "";
 
 export const boothCloud = computed(() => state.value);
 
@@ -134,16 +124,18 @@ async function readStoredIdentity(): Promise<{
 }
 
 async function persistIdentity(id: string, nextToken: string, name: string) {
-  writeLocal(ID_KEY, id);
-  writeLocal(TOKEN_KEY, nextToken);
-  writeLocal(NAME_KEY, name);
   if (window.electronAPI?.setBoothConfig) {
-    await saveBoothConfig({
+    const saved = await saveBoothConfig({
       firebaseBoothId: id,
       firebaseBoothToken: nextToken,
       boothName: name,
     });
+    if (!saved) throw new Error("Could not save booth credentials on this machine.");
+    return;
   }
+  writeLocal(ID_KEY, id);
+  writeLocal(TOKEN_KEY, nextToken);
+  writeLocal(NAME_KEY, name);
 }
 
 function boothHeaders(): HeadersInit {
@@ -154,212 +146,195 @@ function boothHeaders(): HeadersInit {
   };
 }
 
+class BoothAuthError extends Error {}
+
+async function boothRequest(path: string, options: RequestInit, duringSetup = false) {
+  const sentToken = token;
+  const url = `${API_BASE_URL}/api/booths/me${path}`;
+  const res = await fetch(url, { ...options, headers: boothHeaders() });
+  // Startup handles its own authentication. Never wait on the same init promise.
+  if (res.status !== 401 || duringSetup) return res;
+  if (initPromise) {
+    await initPromise;
+  } else if (token === sentToken) {
+    state.value = { ...state.value, initialized: false, deviceSynced: false,
+      error: "Booth authentication expired. Reconnecting…" };
+    token = "";
+    lastStatusJson = "";
+    await initializeBoothCloud();
+  }
+  if (!state.value.initialized || !token || token === sentToken) return res;
+  return fetch(url, { ...options, headers: boothHeaders() });
+}
+
 async function parseResponse(res: Response) {
   const payload = await res.json().catch(() => ({}));
+  if (res.status === 401) throw new BoothAuthError(payload.error || "Booth authentication failed");
   if (!res.ok || !payload.success) {
     throw new Error(payload.error || `Booth API failed (${res.status})`);
   }
   return payload.data;
 }
 
-async function registerBooth(name: string) {
+async function registerBooth(name: string, fingerprint: string) {
   const res = await fetch(`${API_BASE_URL}/api/booths/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
+    body: JSON.stringify({ name, fingerprint, kioskId: getBoothSettings().kioskId,
+      nameConfirmed: registrationName === name }),
   });
-  return parseResponse(res) as Promise<{ id: string; name: string; token: string }>;
+  if (res.status === 409) {
+    const problem = await res.clone().json().catch(() => ({}));
+    if (["BOOTH_NAME_REQUIRED", "BOOTH_NAME_TAKEN"].includes(problem.code)) boothNameRequired.value = true;
+  }
+  return parseResponse(res) as Promise<{
+    id: string;
+    name: string;
+    token: string;
+    fingerprint?: string;
+    reused?: boolean;
+  }>;
 }
 
 async function fetchBooth() {
   const res = await fetch(`${API_BASE_URL}/api/booths/me`, {
     headers: boothHeaders(),
     cache: "no-store",
+    signal: AbortSignal.timeout(10000),
   });
-  return parseResponse(res) as Promise<{ id: string; name: string }>;
+  return parseResponse(res) as Promise<{ id: string; name: string; fingerprint?: string }>;
 }
 
-function deviceLabel(details: Partial<BoothDeviceDetails> | null | undefined): string {
-  if (!details) return "";
-  const host = String(details.hostname || "").trim();
-  const os = [details.osType, details.osRelease].filter(Boolean).join(" ");
-  const screen =
-    details.screenWidth && details.screenHeight
-      ? `${details.screenWidth}×${details.screenHeight}`
-      : "";
-  return [host, os, screen].filter(Boolean).join(" · ");
+async function sha256Hex(value: string): Promise<string> {
+  const bytes = new TextEncoder().encode(value);
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
 }
 
-async function listCameraLabels(): Promise<string[]> {
+async function readDeviceFingerprint(): Promise<string> {
   try {
-    if (!navigator.mediaDevices?.enumerateDevices) return [];
-    const devices = await navigator.mediaDevices.enumerateDevices();
-    return devices
-      .filter((device) => device.kind === "videoinput")
-      .map((device, index) => device.label.trim() || `Camera ${index + 1}`)
-      .slice(0, 12);
+    const result = await window.electronAPI?.getDeviceFingerprint?.();
+    const fingerprint = String(result?.fingerprint || "").trim().toLowerCase();
+    if (result?.success && /^[a-f0-9]{64}$/.test(fingerprint)) return fingerprint;
   } catch {
-    return [];
+    /* fall through to a browser hash */
   }
-}
-
-async function listPrinterNames(): Promise<string[]> {
-  try {
-    const result = await window.electronAPI?.getPrinters?.();
-    return (result?.printers || [])
-      .map((printer) => String(printer.displayName || printer.name || "").trim())
-      .filter(Boolean)
-      .slice(0, 12);
-  } catch {
-    return [];
-  }
-}
-
-async function collectDeviceDetails(): Promise<BoothDeviceDetails> {
-  const fallback: BoothDeviceDetails = {
-    hostname: "",
-    platform: window.electronAPI?.platform || "",
-    osType: "",
-    osRelease: "",
-    osVersion: "",
-    arch: "",
-    cpuModel: "",
-    cpuCount: 0,
-    totalMemoryBytes: 0,
-    freeMemoryBytes: 0,
-    appVersion: "",
-    electronVersion: "",
-    chromeVersion: "",
-    nodeVersion: "",
-    locale: navigator.language || "",
-    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "",
-    localAddresses: [],
-    displays: [],
-  };
-
-  let details = fallback;
-  try {
-    const result = await window.electronAPI?.getDeviceDetails?.();
-    if (result?.success && result.details) details = { ...fallback, ...result.details };
-  } catch {
-    /* keep the browser fallback */
-  }
-
-  const settings = getBoothSettings();
-  return {
-    ...details,
-    screenWidth: window.screen?.width || 0,
-    screenHeight: window.screen?.height || 0,
-    orientation: orientationFromViewport(),
-    kioskId: settings.kioskId || "",
-    cameras: await listCameraLabels(),
-    printers: await listPrinterNames(),
-  };
-}
-
-function startDeviceDetailSync() {
-  if (deviceTimer) return;
-  void syncBoothDeviceDetails();
-  deviceTimer = setInterval(() => {
-    void syncBoothDeviceDetails();
-  }, 5 * 60 * 1000);
+  return sha256Hex(
+    [navigator.userAgent, navigator.platform, navigator.language].join("|"),
+  );
 }
 
 export async function syncBoothDeviceDetails(): Promise<string> {
   if (!state.value.initialized || !token) {
     await initializeBoothCloud();
   }
-  if (!state.value.initialized || !token) return state.value.deviceLabel;
+  if (!state.value.initialized || !token) return state.value.fingerprint;
 
   try {
-    const details = await collectDeviceDetails();
-    const json = JSON.stringify(details);
-    state.value = {
-      ...state.value,
-      deviceLabel: deviceLabel(details),
-    };
-    if (json === lastDeviceJson && state.value.deviceSynced) {
-      return state.value.deviceLabel;
+    const fingerprint = await readDeviceFingerprint();
+    state.value = { ...state.value, fingerprint };
+    const kioskId = getBoothSettings().kioskId;
+    if (fingerprint === lastFingerprint && kioskId === lastKioskId && state.value.deviceSynced) {
+      return state.value.fingerprint;
     }
 
     const res = await fetch(`${API_BASE_URL}/api/booths/me/device`, {
       method: "PUT",
       headers: boothHeaders(),
-      body: json,
+      body: JSON.stringify({ fingerprint, kioskId }),
     });
-    const remote = (await parseResponse(res)) as {
-      device?: BoothDeviceDetails | null;
-    };
-    lastDeviceJson = json;
+    const remote = (await parseResponse(res)) as { fingerprint?: string };
+    lastFingerprint = fingerprint;
+    lastKioskId = kioskId;
     state.value = {
       ...state.value,
-      deviceLabel: deviceLabel(remote.device || details),
+      fingerprint: remote.fingerprint || fingerprint,
       deviceSynced: true,
       error: "",
     };
-    return state.value.deviceLabel;
+    return state.value.fingerprint;
   } catch (error) {
-    lastDeviceJson = "";
+    lastFingerprint = "";
     state.value = { ...state.value, deviceSynced: false };
     console.warn(
-      "[Booth] Could not write device details to Firebase:",
+      "[Booth] Could not write device fingerprint to Firebase:",
       error instanceof Error ? error.message : error,
     );
-    return state.value.deviceLabel;
+    return state.value.fingerprint;
   }
 }
 
 export async function initializeBoothCloud(): Promise<BoothCloudState> {
+  if (boothNameRequired.value) return state.value;
   if (state.value.initialized && state.value.id && token) return state.value;
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
     state.value = { ...state.value, initializing: true, error: "" };
     const stored = await readStoredIdentity();
-    const fallbackName =
-      stored.name || getBoothSettings().kioskId || DEFAULT_NAME;
+    const name = registrationName || stored.name.trim();
 
     try {
+      if (!name) throw new Error("Booth name is required.");
       if (stored.id && stored.token) {
         state.value = {
           ...state.value,
           id: stored.id,
-          name: stored.name || fallbackName,
+          name,
         };
         token = stored.token;
         try {
           const remote = await fetchBooth();
+          if (remote.name !== name && (readLocal(CONFIRMED_NAME) === name ||
+              needsBoothName(remote.name, getBoothSettings().kioskId))) {
+            remote.name = await patchBoothName(name, true);
+          }
           await persistIdentity(remote.id, stored.token, remote.name);
+          registrationName = "";
           state.value = {
             ...state.value,
             initialized: true,
             initializing: false,
             id: remote.id,
             name: remote.name,
+            fingerprint: remote.fingerprint || "",
             error: "",
           };
-          startDeviceDetailSync();
+          await syncBoothDeviceDetails();
           return state.value;
         } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          if (!/not registered|authentication|token/i.test(message)) {
+          if (!(error instanceof BoothAuthError)) throw error;
+          if (!registrationName && error.message === "Booth is not registered.") {
+            boothNameRequired.value = true;
             throw error;
           }
         }
       }
 
-      const created = await registerBooth(fallbackName);
+      if (!registrationName && (!stored.id || !stored.token)) {
+        boothNameRequired.value = true;
+        throw new Error("Booth name is required.");
+      }
+      const fingerprint = await readDeviceFingerprint();
+      const created = await registerBooth(name, fingerprint);
       token = created.token;
-      await persistIdentity(created.id, created.token, created.name);
+      state.value = { ...state.value, id: created.id };
+      await persistIdentity(created.id, created.token, name);
+      registrationName = "";
+      if (created.name !== name) created.name = await patchBoothName(name, true);
       state.value = {
         ...state.value,
         initialized: true,
         initializing: false,
         id: created.id,
         name: created.name,
+        fingerprint: created.fingerprint || fingerprint,
+        deviceSynced: true,
         error: "",
       };
-      startDeviceDetailSync();
+      lastFingerprint = created.fingerprint || fingerprint;
       return state.value;
     } catch (error) {
       const message =
@@ -381,7 +356,8 @@ export async function initializeBoothCloud(): Promise<BoothCloudState> {
 }
 
 export async function updateBoothName(name: string): Promise<string> {
-  const nextName = String(name || "").trim() || DEFAULT_NAME;
+  const nextName = String(name || "").trim();
+  if (!nextName) throw new Error("Booth name is required.");
   if (!state.value.initialized || !token) {
     await initializeBoothCloud();
   }
@@ -389,14 +365,19 @@ export async function updateBoothName(name: string): Promise<string> {
     throw new Error(state.value.error || "Booth is not initialized.");
   }
 
-  const res = await fetch(`${API_BASE_URL}/api/booths/me`, {
+  const savedName = await patchBoothName(nextName);
+  writeLocal(CONFIRMED_NAME, savedName);
+  await persistIdentity(state.value.id, token, savedName);
+  state.value = { ...state.value, name: savedName, error: "" };
+  return savedName;
+}
+
+async function patchBoothName(nextName: string, duringSetup = false): Promise<string> {
+  const res = await boothRequest("", {
     method: "PATCH",
-    headers: boothHeaders(),
     body: JSON.stringify({ name: nextName }),
-  });
+  }, duringSetup);
   const remote = (await parseResponse(res)) as { id: string; name: string };
-  await persistIdentity(remote.id, token, remote.name);
-  state.value = { ...state.value, name: remote.name, error: "" };
   return remote.name;
 }
 
@@ -409,9 +390,8 @@ export async function syncBoothUploadStatus(
   lastStatusJson = json;
 
   try {
-    const res = await fetch(`${API_BASE_URL}/api/booths/me/upload-status`, {
+    const res = await boothRequest("/upload-status", {
       method: "PUT",
-      headers: boothHeaders(),
       body: json,
     });
     await parseResponse(res);
@@ -430,4 +410,98 @@ export function queueBoothUploadStatus(status: BoothUploadStatus): void {
     statusTimer = null;
     void syncBoothUploadStatus(status);
   }, 350);
+}
+
+export async function publishBoothSession(
+  session: BoothGallerySession,
+): Promise<void> {
+  if (!state.value.initialized || !token) {
+    await initializeBoothCloud();
+  }
+  if (!state.value.initialized || !token) throw new Error(state.value.error || "Booth offline");
+
+  const res = await boothRequest("/sessions", {
+    method: "PUT",
+    body: JSON.stringify(session),
+    signal: AbortSignal.timeout(30000),
+  });
+  const saved = await parseResponse(res);
+  if (saved?.code !== session.code || saved.sessionId !== session.sessionId) {
+    throw new Error("Firebase did not confirm the session");
+  }
+}
+
+export async function listSyncedSessions(): Promise<Pick<BoothGallerySession, "sessionId" | "code">[]> {
+  await initializeBoothCloud();
+  if (!state.value.initialized || !token) throw new Error(state.value.error || "Booth offline");
+  const response = await boothRequest("/sessions", {
+    method: "GET",
+    cache: "no-store",
+    signal: AbortSignal.timeout(20000),
+  });
+  const data = await parseResponse(response);
+  if (!Array.isArray(data)) throw new Error("Missing Firebase session list");
+  return data;
+}
+
+export async function syncBoothSessionsFromR2(payload: {
+  sessionIds: string[];
+  shortCodes: string[];
+}, onSaved: (session: Pick<BoothGallerySession, "sessionId" | "code">) => void,
+onScan: (checked: number, count: number) => void,
+onSkipped: (code: string) => void): Promise<void> {
+  if (!state.value.initialized || !token) {
+    await initializeBoothCloud();
+  }
+  if (!state.value.initialized || !token) {
+    throw new Error(state.value.error || "Booth offline");
+  }
+
+  const res = await boothRequest("/sessions/sync-r2", {
+    method: "PUT",
+    body: JSON.stringify({ ...payload, stream: true }),
+    signal: AbortSignal.timeout(300000),
+  });
+  if (res.ok && res.body && res.headers.get("content-type")?.includes("application/x-ndjson")) {
+    const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer = "";
+    let complete = false;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const lines = (buffer + value).split("\n");
+      buffer = lines.pop() || "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const event = JSON.parse(line);
+        if (event.error) throw new Error(event.error);
+        if (event.session) onSaved(event.session);
+        if (event.skipped) onSkipped(event.skipped);
+        if (event.checked !== undefined) onScan(event.checked, event.count);
+        if (event.done) complete = true;
+      }
+    }
+    if (!complete) throw new Error("Session sync interrupted");
+    return;
+  }
+  // Older servers return one JSON response.
+  const data = await parseResponse(res);
+  if (!Array.isArray(data)) throw new Error("Missing Firebase confirmations");
+  data.forEach(onSaved);
+}
+
+export async function syncBoothSessions(
+  sessions: BoothGallerySession[],
+): Promise<void> {
+  if (!sessions.length) return;
+  if (!state.value.initialized || !token) {
+    await initializeBoothCloud();
+  }
+  if (!state.value.initialized || !token) return;
+
+  const res = await boothRequest("/sessions/sync", {
+    method: "PUT",
+    body: JSON.stringify({ sessions }),
+  });
+  await parseResponse(res);
 }

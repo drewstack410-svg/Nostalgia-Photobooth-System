@@ -63,22 +63,17 @@ export function getBoothSettings(): BoothSettings {
 /** Reads this machine's config and applies it. Safe to call outside Electron. */
 export async function applyBoothConfig(): Promise<BoothSettings> {
   const api = window.electronAPI;
-  if (!api?.getBoothConfig) {
-    console.warn("[Booth] No electronAPI — keeping build-time defaults");
-    return getBoothSettings();
-  }
   try {
-    const cfg = await api.getBoothConfig();
-    if (cfg?.kioskId) {
-      current.kioskId = cfg.kioskId;
-      setKioskId(cfg.kioskId);
-    } else {
-      // Loud on purpose: unset means this booth is indistinguishable from
-      // every other one in the fleet's sales data.
-      console.warn(
-        '[Booth] No kiosk id set — this machine reports as "default". ' +
-          "Set it in Admin → Settings → Booth before the booth goes out.",
-      );
+    const cfg: Partial<BoothSettings> = api?.getBoothConfig
+      ? await api.getBoothConfig()
+      : {
+          kioskId: localStorage.getItem("nostalgia-kiosk-id") || "",
+          boothName: localStorage.getItem("nostalgia-booth-name") || "",
+          firebaseBoothId: localStorage.getItem("nostalgia-firebase-booth-id") || "",
+        };
+    if (cfg?.kioskId?.trim()) {
+      current.kioskId = cfg.kioskId.trim();
+      setKioskId(current.kioskId);
     }
     if (cfg?.pocketBaseUrl) {
       current.pocketBaseUrl = cfg.pocketBaseUrl;
@@ -98,11 +93,17 @@ export async function saveBoothConfig(
   patch: Partial<BoothSettings>,
 ): Promise<boolean> {
   const api = window.electronAPI;
-  if (!api?.setBoothConfig) return false;
-  const res = await api.setBoothConfig(patch);
-  if (!res?.success) {
-    console.error("[Booth] Save failed:", res?.error);
-    return false;
+  if (patch.kioskId !== undefined && !patch.kioskId.trim()) return false;
+  if (!api?.setBoothConfig) {
+    if (api || !patch.kioskId) return false;
+    localStorage.setItem("nostalgia-kiosk-id", patch.kioskId.trim());
+    if (patch.boothName) localStorage.setItem("nostalgia-booth-name", patch.boothName.trim());
+  } else {
+    const res = await api.setBoothConfig(patch);
+    if (!res?.success) {
+      console.error("[Booth] Save failed:", res?.error);
+      return false;
+    }
   }
   if (typeof patch.kioskId === "string" && patch.kioskId.trim()) {
     current.kioskId = patch.kioskId.trim();

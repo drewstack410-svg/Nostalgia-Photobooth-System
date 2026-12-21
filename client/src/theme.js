@@ -48,7 +48,7 @@ const theme = createTheme({
     divider: creamDark,
   },
   typography: {
-    fontFamily: '"Cormorant Garamond", Georgia, serif',
+    fontFamily: '"Source Sans 3", "Segoe UI", sans-serif',
     h1: {
       fontFamily: '"Playfair Display", Georgia, serif',
       fontWeight: 700,
@@ -81,7 +81,7 @@ const theme = createTheme({
       fontSize: '1.1rem',
     },
     button: {
-      fontFamily: '"Playfair Display", Georgia, serif',
+      fontFamily: '"Source Sans 3", "Segoe UI", sans-serif',
       textTransform: 'none',
       fontWeight: 600,
       letterSpacing: '0.02em',

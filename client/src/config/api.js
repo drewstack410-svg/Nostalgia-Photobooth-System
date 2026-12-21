@@ -29,6 +29,7 @@ export const API_BASE_URL = getApiBaseUrl();
 export const HEALTH_URL = `${API_BASE_URL}/health`;
 export const CURRENT_USER_URL = `${API_BASE_URL}/api/users/me`;
 export const SESSIONS_URL = `${API_BASE_URL}/api/sessions`;
+export const BOOTHS_URL = `${API_BASE_URL}/api/booths`;
 
 /**
  * Load the signed-in user's Firestore profile through the API server.
@@ -81,6 +82,57 @@ export const fetchGallerySessions = async (token, signal, { limit = 24, offset =
     sessions: Array.isArray(payload.data) ? payload.data : [],
     total: Number(payload.total) || 0,
     nextOffset: payload.nextOffset ?? null,
+  };
+};
+
+/**
+ * Load registered photobooths for the signed-in dashboard.
+ * @param {string} token
+ * @param {AbortSignal} [signal]
+ */
+export const fetchGalleryBooths = async (token, signal) => {
+  const res = await fetch(BOOTHS_URL, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    signal,
+    cache: 'no-store',
+  });
+
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok || !payload.success) {
+    throw new Error(payload.error || 'Failed to load photobooths.');
+  }
+
+  return Array.isArray(payload.data) ? payload.data : [];
+};
+
+/**
+ * Load Firebase sessions for one photobooth.
+ * @param {string} token
+ * @param {string} boothId
+ * @param {AbortSignal} [signal]
+ */
+export const fetchBoothSessions = async (token, boothId, signal) => {
+  const res = await fetch(`${BOOTHS_URL}/${encodeURIComponent(boothId)}/sessions`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    signal,
+    cache: 'no-store',
+  });
+
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok || !payload.success) {
+    throw new Error(payload.error || 'Failed to load booth sessions.');
+  }
+
+  return {
+    booth: payload.booth || null,
+    sessions: Array.isArray(payload.data) ? payload.data : [],
+    total: Number(payload.total) || 0,
   };
 };
 

@@ -1,6 +1,6 @@
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
-import App from './App.vue'
+import App from './BoothStartup.vue'
 import router from './router'
 import './assets/main.css'
 import './assets/portrait.css'

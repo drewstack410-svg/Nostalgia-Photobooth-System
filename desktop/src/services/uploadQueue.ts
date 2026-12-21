@@ -10,12 +10,17 @@ import { getR2Status, uploadBytesToR2, uploadToR2 } from "@/services/r2";
 import { usePhotoboothStore } from "@/stores/photobooth";
 import type { MediaUploadStatus } from "@/stores/photobooth";
 import {
+  gallerySessionPayload,
   makeGalleryShortCode,
   publishGallerySession,
+  shortCodeFromGalleryUrl,
   type GalleryLayoutMeta,
 } from "@/utils/gallerySession";
 import {
+  publishBoothSession,
+  listSyncedSessions,
   queueBoothUploadStatus,
+  syncBoothSessionsFromR2,
   type BoothUploadStatus,
 } from "@/services/boothCloud";
 import { isPlayableMp4, remuxToGuestMp4 } from "@/utils/guestMp4";
@@ -58,6 +63,7 @@ export type GalleryUploadJob = {
   assets: GalleryUploadAsset[];
   layout?: GalleryLayoutMeta;
   uploadedAssets?: number;
+  pendingPublication?: ReturnType<typeof gallerySessionPayload>;
   updatedAt: number;
 };
 
@@ -70,6 +76,14 @@ let processing = false;
 let watcherStarted = false;
 const inFlight = new Set<string>();
 const listeners = new Set<() => void>();
+const knownIds = new Set<string>();
+const confirmed = new Set<string>();
+const skipped = new Map<string, "missing" | "no code">();
+let checking = false;
+let checkingStorage = false;
+let scanMessage = "";
+let scanned = false;
+let syncError = "";
 
 function loadJobs(): GalleryUploadJob[] {
   try {
@@ -99,6 +113,10 @@ function persistJobs() {
   } catch (e) {
     console.warn("[UploadQueue] Failed to persist jobs:", e);
   }
+  notifyProgress();
+}
+
+function notifyProgress() {
   listeners.forEach((cb) => cb());
   queueBoothUploadStatus(getUploadQueueStatus());
 }
@@ -118,69 +136,39 @@ export function pendingUploadCount(): number {
 }
 
 export function getUploadQueueStatus(): BoothUploadStatus {
-  const pendingCount = jobs.filter((j) => j.status === "pending").length;
-  const uploadingCount = jobs.filter((j) => j.status === "uploading").length;
-  const failedCount = jobs.filter((j) => j.status === "failed").length;
-  const doneCount = jobs.filter((j) => j.status === "done").length;
-  const current =
-    jobs.find((j) => j.status === "uploading") ||
-    jobs.find((j) => j.status === "pending") ||
-    jobs.find((j) => j.status === "failed");
-
-  if (uploadingCount && current) {
-    const total = Math.max(current.assets.length, 1);
-    const uploaded = Math.min(current.uploadedAssets || 0, total);
-    return {
-      status: "uploading",
-      progress: Math.round((uploaded / total) * 100),
-      pendingCount,
-      uploadingCount,
-      failedCount,
-      doneCount,
-      currentSessionId: current.sessionId,
-      currentShortCode: current.shortCode,
-      message: `Uploading session ${current.shortCode} · ${uploaded}/${total}`,
-    };
+  const ids = new Set(knownIds);
+  const outstanding = new Set<string>();
+  for (const job of jobs) {
+    ids.add(job.sessionId);
+    if (job.status !== "done") outstanding.add(job.sessionId);
   }
-
-  if (pendingCount) {
-    return {
-      status: "pending",
-      progress: 0,
-      pendingCount,
-      uploadingCount,
-      failedCount,
-      doneCount,
-      currentSessionId: current?.sessionId || "",
-      currentShortCode: current?.shortCode || "",
-      message: `${pendingCount} session${pendingCount === 1 ? "" : "s"} waiting to upload`,
-    };
-  }
-
-  if (failedCount) {
-    return {
-      status: "failed",
-      progress: 0,
-      pendingCount,
-      uploadingCount,
-      failedCount,
-      doneCount,
-      currentSessionId: current?.sessionId || "",
-      currentShortCode: current?.shortCode || "",
-      message: `${failedCount} session upload${failedCount === 1 ? "" : "s"} failed`,
-    };
-  }
-
+  const total = ids.size;
+  const doneCount = [...ids].filter(id => confirmed.has(id) && !outstanding.has(id)).length;
+  const failedCount = jobs.filter(j => j.status === "failed").length;
+  const uploading = jobs.filter(j => j.status === "uploading");
+  const current = uploading[0] || jobs.find(j => j.status !== "done");
+  const verifying = checking || (!scanned && !syncError);
+  const skippedCount = skipped.size;
+  const complete = scanned && !checking && !syncError && doneCount + skippedCount === total;
+  const status = uploading.length || verifying ? "uploading"
+    : failedCount || syncError ? "failed"
+    : !complete ? "pending" : total ? "done" : "idle";
+  const summary = complete ? "Sync complete" : `${doneCount}/${total - skippedCount} sessions synced`;
+  const partial = uploading.reduce((sum, job) =>
+    sum + (job.pendingPublication ? 0.95 : (job.uploadedAssets || 0) / (job.assets.length + 2)), 0);
+  const detail = syncError || (uploading.length && current
+    ? current.pendingPublication ? "Saving to Firebase" : `${current.uploadedAssets || 0}/${current.assets.length} files`
+    : checkingStorage ? scanMessage || "Checking remaining sessions in R2"
+    : verifying ? "Checking Firebase" : failedCount ? `${failedCount} failed, retrying`
+    : !complete ? "Waiting for confirmation" : "");
   return {
-    status: doneCount ? "done" : "idle",
-    progress: doneCount ? 100 : 0,
-    pendingCount,
-    uploadingCount,
-    failedCount,
-    doneCount,
-    currentSessionId: "",
-    currentShortCode: "",
-    message: doneCount ? "Uploads up to date" : "No uploads in progress",
+    status,
+    progress: total ? Math.min(complete ? 100 : 99, Math.floor((doneCount + skippedCount + partial) * 100 / total)) : 0,
+    doneCount, failedCount, uploadingCount: uploading.length,
+    pendingCount: total - doneCount - skippedCount - failedCount - uploading.length,
+    currentSessionId: current?.sessionId || "",
+    currentShortCode: current?.shortCode || "",
+    message: total ? [summary, detail].filter(Boolean).join(" · ") : detail || "No uploads in progress",
   };
 }
 
@@ -393,6 +381,9 @@ async function uploadAsset(
 }
 
 export function enqueueGalleryUpload(job: GalleryUploadJob): GalleryUploadJob {
+  knownIds.add(job.sessionId);
+  skipped.delete(job.sessionId);
+  confirmed.delete(job.sessionId);
   const next: GalleryUploadJob = {
     ...job,
     status: "pending",
@@ -419,6 +410,13 @@ export async function processSessionUpload(sessionId: string): Promise<boolean> 
   stampStrips(sessionId, "uploading");
 
   try {
+    if (job.pendingPublication) {
+      await publishBoothSession(job.pendingPublication);
+      confirmed.add(sessionId);
+      stampStrips(sessionId, "done", job.shareableUrl);
+      patchJob(sessionId, { status: "done", pendingPublication: undefined });
+      return true;
+    }
     const photoIds: string[] = [];
     const fullStillIds: string[] = [];
     const photoMeta: Array<{ url: string; publicId: string }> = [];
@@ -514,6 +512,15 @@ export async function processSessionUpload(sessionId: string): Promise<boolean> 
       throw new Error("Gallery manifest upload failed");
     }
 
+    const pendingPublication = gallerySessionPayload({
+      code: job.shortCode, sessionId,
+      createdAt: new Date(job.sessionTs || Date.now()).toISOString(),
+      photoIds: photoIds.length ? photoIds : fullStillIds,
+      videoIds: stripIds, fullVids, printId, gifId, galleryUrl: shareableUrl,
+    });
+    patchJob(sessionId, { pendingPublication, shareableUrl });
+    await publishBoothSession(pendingPublication);
+    confirmed.add(sessionId);
     const store = usePhotoboothStore();
     store.patchRecentStripSession(sessionId, {
       uploadStatus: "done",
@@ -524,6 +531,7 @@ export async function processSessionUpload(sessionId: string): Promise<boolean> 
     });
     patchJob(sessionId, {
       status: "done",
+      pendingPublication: undefined,
       error: undefined,
       shareableUrl,
     });
@@ -837,6 +845,101 @@ export async function retryUploadFromFolder(opts: {
   return { ok, sessionId, shareableUrl };
 }
 
+export async function syncCompletedBoothSessions(): Promise<void> {
+  if (checking) return;
+  checking = true;
+  syncError = "";
+  persistJobs();
+  try {
+    await reconcileSessions();
+    scanned = true;
+  } catch (error) {
+    syncError = "Sync failed, retrying";
+    console.warn("[Booth] Session verification failed:", error);
+  } finally {
+    checkingStorage = false;
+    checking = false;
+    persistJobs();
+  }
+}
+
+async function reconcileSessions() {
+  const store = usePhotoboothStore();
+  const local = (await window.electronAPI?.listLocalSessions?.()) || [];
+  const byCode = new Map<string, string>();
+  for (const item of local) if (item.sessionId) knownIds.add(item.sessionId);
+
+  for (const job of jobs) {
+    knownIds.add(job.sessionId);
+    if (job.shortCode) byCode.set(job.shortCode, job.sessionId);
+    const fromUrl = shortCodeFromGalleryUrl(job.shareableUrl);
+    if (fromUrl) byCode.set(fromUrl, job.sessionId);
+  }
+
+  for (const strip of store.recentStrips) {
+    const fromUrl = shortCodeFromGalleryUrl(strip.shareableUrl);
+    const id = strip.sessionId || byCode.get(fromUrl) || (fromUrl && `code:${fromUrl}`);
+    if (!id) continue;
+    knownIds.add(id);
+    if (fromUrl) byCode.set(fromUrl, id);
+  }
+
+  if (!knownIds.size) return;
+  persistJobs();
+  const matchLocal = (session: { sessionId: string; code: string }) =>
+    knownIds.has(session.sessionId) ? session.sessionId : byCode.get(session.code.toLowerCase());
+  for (const session of await listSyncedSessions()) {
+    const id = matchLocal(session);
+    if (id) {
+      skipped.delete(id);
+      confirmed.add(id);
+    }
+  }
+  const queued = new Set(jobs.filter(j => j.status !== "done").map(j => j.sessionId));
+  const missing = new Set([...knownIds].filter(id => !confirmed.has(id) && !queued.has(id) && !skipped.has(id)));
+  if (!missing.size) return;
+  checkingStorage = true;
+  scanMessage = "";
+  notifyProgress();
+  const codes = [...byCode].filter(([, id]) => missing.has(id));
+  const linked = new Set(codes.map(([, id]) => id));
+  const absent = new Set<string>();
+  for (const id of missing) if (!linked.has(id)) skipped.set(id, "no code");
+  if (codes.length) await syncBoothSessionsFromR2({
+    sessionIds: [...missing],
+    shortCodes: codes.map(([code]) => code),
+  }, session => {
+    const id = matchLocal(session);
+    if (id && missing.has(id)) {
+      confirmed.add(id);
+      notifyProgress();
+    }
+  }, (checked, count) => {
+    scanMessage = checked === count ? "Finishing sync" : `Checking R2 ${checked}/${count}`;
+    notifyProgress();
+  }, code => absent.add(code));
+  const unresolved = new Set(codes.filter(([code]) => !absent.has(code)).map(([, id]) => id));
+  for (const id of linked) {
+    if (confirmed.has(id) || jobs.some(j => j.sessionId === id && j.status !== "done")) continue;
+    if (!unresolved.has(id)) skipped.set(id, "missing");
+    else syncError = "R2 check failed, retrying";
+  }
+  // Restore lost queue entries only for sessions previously marked for upload.
+  // Never publish an arbitrary local folder or replace an existing QR code.
+  for (const item of local) {
+    const id = item.sessionId;
+    if (!missing.has(id) || linked.has(id) || confirmed.has(id) || jobForSession(id)) continue;
+    const strip = store.recentStrips.find(s => s.sessionId === id &&
+      (s.uploadStatus === "failed" || s.uploadStatus === "pending"));
+    if (!strip) continue;
+    const rebuilt = await reconstructJobFromFolder(id, item.folder, strip.templateId);
+    if (!rebuilt || jobForSession(id)) continue;
+    rebuilt.shortCode = shortCodeFromGalleryUrl(strip.shareableUrl) || rebuilt.shortCode;
+    enqueueGalleryUpload(rebuilt);
+  }
+  if (pendingUploadCount()) void processPendingUploads();
+}
+
 export function startUploadQueueWatcher(): void {
   if (watcherStarted || typeof window === "undefined") return;
   watcherStarted = true;
@@ -848,4 +951,10 @@ export function startUploadQueueWatcher(): void {
     if (pendingUploadCount() > 0) void processPendingUploads();
   }, AUTO_RESUME_MS);
   void processPendingUploads();
+  window.setInterval(() => {
+    if (syncError || [...knownIds].some(id => !confirmed.has(id) && !skipped.has(id) &&
+      !jobs.some(job => job.sessionId === id && job.status !== "done"))) {
+      void syncCompletedBoothSessions();
+    }
+  }, 120000);
 }

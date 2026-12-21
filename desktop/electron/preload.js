@@ -43,7 +43,7 @@ try {
     // at build time — one build has to serve every booth in the fleet.
     getBoothConfig: () => ipcRenderer.invoke('booth:get-config'),
     setBoothConfig: (patch) => ipcRenderer.invoke('booth:set-config', patch),
-    getDeviceDetails: () => ipcRenderer.invoke('device:get-details'),
+    getDeviceFingerprint: () => ipcRenderer.invoke('device:get-fingerprint'),
 
     // Templates (custom layouts + built-in overrides) live in a JSON file
     // under userData, NOT localStorage — an imported template carries its
@@ -97,6 +97,7 @@ try {
       return ipcRenderer.invoke('read-photo-thumb', filePath, maxDim);
     },
 
+    listLocalSessions: () => ipcRenderer.invoke('list-local-sessions'),
     listSessionFiles: (folder) => ipcRenderer.invoke('list-session-files', folder),
     readSessionFile: (relOrAbs) => ipcRenderer.invoke('read-session-file', relOrAbs),
     
@@ -193,7 +194,7 @@ try {
       return ipcRenderer.invoke('toggle-windowed');
     },
 
-    /** Esc / F / U from main (kiosk-safe). Returns an unsubscribe function. */
+    /** Esc / F / U / X from main (kiosk-safe). Returns an unsubscribe function. */
     onEscapeHotkey: (callback) => {
       const handler = () => {
         try {
@@ -228,6 +229,18 @@ try {
       };
       ipcRenderer.on('hotkey:u', handler);
       return () => ipcRenderer.removeListener('hotkey:u', handler);
+    },
+
+    onXHotkey: (callback) => {
+      const handler = () => {
+        try {
+          callback();
+        } catch (err) {
+          console.warn('[Preload] onXHotkey callback error:', err);
+        }
+      };
+      ipcRenderer.on('hotkey:x', handler);
+      return () => ipcRenderer.removeListener('hotkey:x', handler);
     },
     
     quitApp: () => {

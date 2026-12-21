@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import {
   boothCloud,
   initializeBoothCloud,
@@ -10,11 +10,17 @@ import {
 } from "@/services/uploadQueue";
 
 const queue = ref(getUploadQueueStatus());
+const dismissed = ref(false);
+watch([() => queue.value.currentSessionId, () => boothCloud.value.error, () => queue.value.status],
+  ([id, error, status], [previousId]) => {
+    if ((id && id !== previousId) || error || status === "failed") dismissed.value = false;
+  },
+);
 let unsubscribe: (() => void) | null = null;
 let retryTimer: ReturnType<typeof setInterval> | null = null;
 
 const visible = computed(
-  () => boothCloud.value.initialized || boothCloud.value.initializing || Boolean(boothCloud.value.error),
+  () => boothCloud.value.initializing || boothCloud.value.initialized || Boolean(boothCloud.value.error),
 );
 
 const title = computed(() => {
@@ -66,7 +72,7 @@ onUnmounted(() => {
 
 <template>
   <aside
-    v-if="visible"
+    v-if="visible && !dismissed"
     class="upload-progress"
     :class="`upload-progress--${tone}`"
     aria-live="polite"
@@ -74,6 +80,12 @@ onUnmounted(() => {
     <div class="upload-progress__head">
       <strong>{{ title }}</strong>
       <span>{{ progress }}%</span>
+      <button
+        type="button"
+        class="upload-progress__close"
+        aria-label="Dismiss upload status"
+        @click.stop="dismissed = true"
+      >×</button>
     </div>
     <p>{{ detail }}</p>
     <div class="upload-progress__track" aria-hidden="true">
@@ -99,15 +111,35 @@ onUnmounted(() => {
 
 .upload-progress__head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   font-family: var(--font-display), Georgia, serif;
 }
 
 .upload-progress__head strong {
+  flex: 1;
+  overflow-wrap: anywhere;
   font-size: 0.98rem;
   font-weight: 600;
+}
+
+.upload-progress__close {
+  pointer-events: auto;
+  flex: 0 0 40px;
+  height: 40px;
+  margin: -6px -6px -6px 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  font: 24px/1 sans-serif;
+  cursor: pointer;
+}
+
+.upload-progress__close:hover,
+.upload-progress__close:focus-visible {
+  background: rgba(255, 255, 255, 0.16);
 }
 
 .upload-progress__head span {

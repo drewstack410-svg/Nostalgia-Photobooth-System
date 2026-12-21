@@ -2,7 +2,7 @@
  * PocketBase sync for dashboard data.
  * - Creates new records only when values differ from the latest in the DB
  *   (avoids duplicate entries on edit/refresh).
- * - Multi-kiosk: all collections filter by `kiosk_id` (from `VITE_KIOSK_ID`).
+ * - Multi-kiosk: all collections filter by the runtime `kiosk_id`.
  * @module dashboardPb
  */
 import { pb } from "./pocketbase";
@@ -11,12 +11,7 @@ import { pb } from "./pocketbase";
 // Kiosk identity
 // -----------------------------------------------------------------------------
 
-/** Resolved once at load; falls back to "default" if VITE_KIOSK_ID is missing or empty. */
-let KIOSK_ID = ((): string => {
-  const id =
-    typeof import.meta !== "undefined" && import.meta.env?.VITE_KIOSK_ID;
-  return typeof id === "string" && id.trim() ? id.trim() : "default";
-})();
+let KIOSK_ID = "";
 
 /**
  * Sets which booth this machine reports as.
@@ -38,7 +33,7 @@ export function setKioskId(id: string) {
 
 /**
  * Returns the current kiosk identifier used for all PocketBase filters.
- * @returns Kiosk ID string (e.g. from env or "default").
+ * @returns The ID configured at startup.
  */
 export function getKioskId(): string {
   return KIOSK_ID;

@@ -4,7 +4,6 @@ import { useRoute, useRouter } from "vue-router";
 import { usePhotoboothStore } from "@/stores/photobooth";
 import { useGalleryEventsStore } from "@/stores/galleryEvents";
 import {
-  applyBoothConfig,
   orientationFromViewport,
   screenOrientation,
 } from "@/lib/boothConfig";
@@ -13,6 +12,7 @@ import { checkR2Connection } from "@/services/r2";
 import {
   getUploadQueueStatus,
   startUploadQueueWatcher,
+  syncCompletedBoothSessions,
 } from "@/services/uploadQueue";
 import {
   initializeBoothCloud,
@@ -23,11 +23,14 @@ import { useCustomFonts } from "@/composables/useCustomFonts";
 import VintageTheme from "@/components/VintageTheme.vue";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
 import GlobalOnScreenKeyboard from "@/components/GlobalOnScreenKeyboard.vue";
+import AdminPinDialog from "@/components/AdminPinDialog.vue";
+import { useAdminAccess } from "@/composables/useAdminAccess";
 
 const route = useRoute();
 const router = useRouter();
 const store = usePhotoboothStore();
 const galleryEvents = useGalleryEventsStore();
+const { showPinModal, openAdminPinDialog } = useAdminAccess();
 
 /**
  * True when THIS screen renders its own full-bleed background media.
@@ -199,22 +202,47 @@ function onGlobalHotkey(e: KeyboardEvent) {
   }
 }
 
+/** Debounce so keydown + keypress + main-process IPC don't open twice. */
+let lastXHotkeyAt = 0;
+function requestAdminFromXHotkey() {
+  if (showPinModal.value) return;
+  if (route.name === "admin") return;
+  if (isTypingTarget(document.activeElement)) return;
+  const now = Date.now();
+  if (now - lastXHotkeyAt < 250) return;
+  lastXHotkeyAt = now;
+  openAdminPinDialog();
+}
+
+/**
+ * X on a physical or on-screen keyboard opens the admin PIN dialog.
+ * Windows Touch Keyboard often delivers the click as keypress/`char`.
+ */
+function onAdminXHotkey(e: KeyboardEvent) {
+  if (showPinModal.value) return;
+  if (e.key !== "x" && e.key !== "X") return;
+  if (isTypingTarget(e.target) || isTypingTarget(document.activeElement)) return;
+  e.preventDefault();
+  requestAdminFromXHotkey();
+}
+
 let unsubscribeFHotkey: (() => void) | null = null;
+let unsubscribeXHotkey: (() => void) | null = null;
 let portraitMedia: MediaQueryList | null = null;
 
 onMounted(async () => {
   window.addEventListener("keydown", onGlobalHotkey);
+  window.addEventListener("keydown", onAdminXHotkey, true);
+  window.addEventListener("keypress", onAdminXHotkey, true);
   window.addEventListener("resize", onViewportChange);
   portraitMedia = window.matchMedia("(orientation: portrait)");
   portraitMedia.addEventListener("change", onViewportChange);
   syncOrientationToScreen();
   unsubscribeFHotkey = window.electronAPI?.onFHotkey?.(toggleWindowedFromHotkey) ?? null;
-  // Booth identity first, before anything reads or writes PocketBase — this
-  // machine's kiosk id and the shared server address are per-machine runtime
-  // settings, not values baked into the build.
-  await applyBoothConfig();
+  unsubscribeXHotkey = window.electronAPI?.onXHotkey?.(requestAdminFromXHotkey) ?? null;
   void initializeBoothCloud().then((cloud) => {
-    if (cloud.initialized) queueBoothUploadStatus(getUploadQueueStatus());
+    if (!cloud.initialized) return;
+    queueBoothUploadStatus(getUploadQueueStatus());
   });
   store.reloadScreenLayouts();
   // Fire-and-forget so a down PocketBase never delays the title screen.
@@ -226,6 +254,7 @@ onMounted(async () => {
   await store.hydrateTemplatesFromDisk();
   store.loadRecentStrips();
   await store.loadSavedPhotos();
+  void syncCompletedBoothSessions();
   await store.loadTitleBackgroundFromDisk();
   await store.loadPaymentBackgroundFromDisk();
   if (typeof store.loadKioskBackgroundsFromDisk === "function") {
@@ -237,11 +266,15 @@ onMounted(async () => {
 
 onUnmounted(() => {
   window.removeEventListener("keydown", onGlobalHotkey);
+  window.removeEventListener("keydown", onAdminXHotkey, true);
+  window.removeEventListener("keypress", onAdminXHotkey, true);
   window.removeEventListener("resize", onViewportChange);
   portraitMedia?.removeEventListener("change", onViewportChange);
   portraitMedia = null;
   unsubscribeFHotkey?.();
   unsubscribeFHotkey = null;
+  unsubscribeXHotkey?.();
+  unsubscribeXHotkey = null;
 });
 </script>
 
@@ -267,6 +300,7 @@ onUnmounted(() => {
     </div>
   </VintageTheme>
   <ConfirmDialog />
+  <AdminPinDialog />
   <GlobalOnScreenKeyboard />
   <UploadProgressOverlay />
 </template>

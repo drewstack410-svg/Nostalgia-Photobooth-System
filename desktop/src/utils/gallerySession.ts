@@ -62,6 +62,83 @@ export function galleryManifestDataUrl(manifest: GalleryManifest): string {
   return `data:application/json;base64,${btoa(json)}`;
 }
 
+export function r2PublicUrl(key?: string): string {
+  const value = String(key || "").trim();
+  if (!value) return "";
+  if (/^https?:\/\//i.test(value)) return value;
+  const base = (import.meta.env.VITE_R2_PUBLIC_URL || "").replace(/\/+$/, "");
+  if (!base) return "";
+  const path = value
+    .split("/")
+    .map((part) => encodeURIComponent(part))
+    .join("/");
+  return `${base}/${path}`;
+}
+
+export function galleryFolder(): string {
+  return String(import.meta.env.VITE_R2_FOLDER || "nostalgia-photobooth").replace(
+    /^\/+|\/+$/g,
+    "",
+  );
+}
+
+export function shortCodeFromGalleryUrl(url?: string): string {
+  try {
+    const parsed = new URL(String(url || ""));
+    return String(parsed.searchParams.get("s") || "").trim().toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
+export async function readGalleryManifest(
+  shortCode: string,
+): Promise<GalleryManifest | null> {
+  const code = String(shortCode || "").trim();
+  const base = (import.meta.env.VITE_R2_PUBLIC_URL || "").replace(/\/+$/, "");
+  if (!code || !base) return null;
+  const folder = galleryFolder();
+  const url = `${base}/${folder}/s/${encodeURIComponent(code)}.json`;
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) return null;
+  return (await res.json()) as GalleryManifest;
+}
+
+export function gallerySessionPayload(opts: {
+  code: string;
+  sessionId: string;
+  createdAt?: string;
+  title?: string;
+  photoIds?: string[];
+  videoIds?: string[];
+  fullVids?: string[];
+  printId?: string;
+  gifId?: string;
+  galleryUrl?: string;
+}) {
+  const photos = (opts.photoIds || []).map((id) => r2PublicUrl(id)).filter(Boolean);
+  const videos = [...(opts.videoIds || []), ...(opts.fullVids || [])]
+    .map((id) => r2PublicUrl(id))
+    .filter(Boolean)
+    .filter((url, index, list) => list.indexOf(url) === index);
+  const printUrl = r2PublicUrl(opts.printId);
+  const gifUrl = r2PublicUrl(opts.gifId);
+  return {
+    code: opts.code,
+    sessionId: opts.sessionId,
+    title: opts.title || "Nostalgia Photobooth",
+    createdAt: opts.createdAt || new Date().toISOString(),
+    photoCount: photos.length,
+    videoCount: videos.length,
+    coverUrl: printUrl || gifUrl || photos[0] || "",
+    printUrl,
+    gifUrl,
+    photos,
+    videos,
+    galleryUrl: opts.galleryUrl || buildShortGalleryUrl(opts.code),
+  };
+}
+
 export type GalleryLayoutMeta = {
   slots?: string;
   par?: string;

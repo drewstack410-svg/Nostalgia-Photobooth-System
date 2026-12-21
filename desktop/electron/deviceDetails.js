@@ -1,61 +1,84 @@
 /**
- * Machine details for the photobooth kiosk.
- * Collected in the main process so hostname, OS, and displays stay accurate.
+ * Stable machine fingerprint for the photobooth kiosk.
+ * Only the hash leaves this process — raw hardware values stay local.
  */
 
+const crypto = require("crypto");
+const fs = require("fs");
 const os = require("os");
+const { execFileSync } = require("child_process");
 
-function clip(value, max) {
-  return String(value || "").trim().slice(0, max);
-}
-
-function localIPv4() {
-  const addresses = [];
+function macAddresses() {
+  const macs = [];
   const nets = os.networkInterfaces();
   for (const entries of Object.values(nets)) {
     for (const entry of entries || []) {
       if (!entry || entry.internal) continue;
-      const family = entry.family === 4 || entry.family === "IPv4";
-      if (!family || !entry.address) continue;
-      if (!addresses.includes(entry.address)) addresses.push(entry.address);
+      const mac = String(entry.mac || "").trim().toLowerCase();
+      if (!mac || mac === "00:00:00:00:00:00") continue;
+      if (!macs.includes(mac)) macs.push(mac);
     }
   }
-  return addresses.slice(0, 8);
+  return macs.sort();
 }
 
-function readDeviceDetails({ app, screen }) {
-  const cpus = os.cpus() || [];
-  const primaryId = screen.getPrimaryDisplay()?.id;
-  const displays = screen.getAllDisplays().slice(0, 8).map((display) => ({
-    width: display.size?.width || 0,
-    height: display.size?.height || 0,
-    scaleFactor: display.scaleFactor || 1,
-    rotation: display.rotation || 0,
-    primary: display.id === primaryId,
-  }));
+function windowsMachineGuid() {
+  if (process.platform !== "win32") return "";
+  try {
+    const out = execFileSync(
+      "reg",
+      ["query", "HKLM\\SOFTWARE\\Microsoft\\Cryptography", "/v", "MachineGuid"],
+      { encoding: "utf8", windowsHide: true },
+    );
+    const match = String(out).match(/MachineGuid\s+REG_SZ\s+([0-9a-fA-F-]+)/);
+    return match ? match[1].trim() : "";
+  } catch {
+    return "";
+  }
+}
 
-  return {
-    hostname: clip(os.hostname(), 80),
-    platform: clip(process.platform, 32),
-    osType: clip(os.type(), 40),
-    osRelease: clip(os.release(), 40),
-    osVersion: clip(typeof os.version === "function" ? os.version() : "", 80),
-    arch: clip(os.arch(), 16),
-    cpuModel: clip(cpus[0]?.model || "", 120),
-    cpuCount: cpus.length,
-    totalMemoryBytes: os.totalmem(),
-    freeMemoryBytes: os.freemem(),
-    appVersion: clip(app.getVersion(), 32),
-    electronVersion: clip(process.versions.electron, 32),
-    chromeVersion: clip(process.versions.chrome, 32),
-    nodeVersion: clip(process.versions.node, 32),
-    locale: clip(app.getLocale(), 24),
-    timezone: clip(Intl.DateTimeFormat().resolvedOptions().timeZone, 64),
-    localAddresses: localIPv4(),
-    displays,
-  };
+function unixMachineId() {
+  const paths = ["/etc/machine-id", "/var/lib/dbus/machine-id"];
+  for (const file of paths) {
+    try {
+      const value = fs.readFileSync(file, "utf8").trim();
+      if (value) return value;
+    } catch {
+      /* try the next path */
+    }
+  }
+  return "";
+}
+
+function macPlatformUuid() {
+  if (process.platform !== "darwin") return "";
+  try {
+    const out = execFileSync("ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"], {
+      encoding: "utf8",
+    });
+    const match = String(out).match(/"IOPlatformUUID"\s=\s"([^"]+)"/);
+    return match ? match[1].trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+function machineId() {
+  return windowsMachineGuid() || unixMachineId() || macPlatformUuid();
+}
+
+function readDeviceFingerprint() {
+  const cpus = os.cpus() || [];
+  const parts = [
+    machineId(),
+    process.platform,
+    os.arch(),
+    String(cpus[0]?.model || "").trim(),
+    macAddresses().join(","),
+  ];
+  return crypto.createHash("sha256").update(parts.join("|"), "utf8").digest("hex");
 }
 
 module.exports = {
-  readDeviceDetails,
+  readDeviceFingerprint,
 };
