@@ -8,6 +8,7 @@ import { useDashboardStore } from "@/stores/dashboard";
 import { useVoucherStore, voucherLabel } from "@/stores/vouchers";
 import { createBillAcceptorAdapter, type BillAcceptorAdapter } from "@/services/billAcceptor";
 import TemplateLivePreview from "@/components/TemplateLivePreview.vue";
+import GuestEmailField from "@/components/GuestEmailField.vue";
 import { screenOrientation } from "@/lib/boothConfig";
 import { useKioskScreen } from "@/composables/useKioskScreen";
 
@@ -215,7 +216,7 @@ function onBypassKey(e: KeyboardEvent) {
 
 const paymentQrSrc = computed(() => store.paymentQrUrl);
 const canShoot = computed(
-  () => !store.paymentEnabled || paymentStore.isPaid || paymentStore.paidForSession,
+  () => paymentStore.hasGuestEmail && (!store.paymentEnabled || paymentStore.isPaid || paymentStore.paidForSession),
 );
 const voucherCode = ref("");
 const voucherMessage = ref("");
@@ -387,7 +388,8 @@ onUnmounted(() => {
       </button>
     </div>
     <footer class="portrait-dock">
-      <div v-if="store.paymentEnabled && !canShoot" class="portrait-dock__pay">
+      <GuestEmailField compact />
+      <div v-if="store.paymentEnabled && !paymentStore.isPaid && !paymentStore.paidForSession" class="portrait-dock__pay">
         <img
           v-if="paymentQrSrc"
           :src="paymentQrSrc"

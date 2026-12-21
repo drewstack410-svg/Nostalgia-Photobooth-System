@@ -232,6 +232,7 @@ function SessionDialog({ session, onClose }) {
             {[
               photos.length ? `${photos.length} photo${photos.length === 1 ? '' : 's'}` : '',
               videos.length ? `${videos.length} video${videos.length === 1 ? '' : 's'}` : '',
+              session?.email || '',
             ]
               .filter(Boolean)
               .join(' · ')}

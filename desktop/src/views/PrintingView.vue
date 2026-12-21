@@ -1547,6 +1547,9 @@ async function saveComposite() {
               templateId: templateId || null,
               boothMode: boothMode || null,
               createdAt: sessionTs,
+              email: usePaymentStore().guestEmail || null,
+              eventId: useGalleryEventsStore().activeEvent?.id || null,
+              eventName: useGalleryEventsStore().activeEvent?.name || null,
             }),
           );
           await window.electronAPI.saveSessionBytes({
@@ -1690,6 +1693,10 @@ async function saveComposite() {
             sessionFolder,
             shortCode: galleryShortCode,
             templateId,
+            email: usePaymentStore().guestEmail,
+            eventId: useGalleryEventsStore().activeEvent?.id,
+            eventName: useGalleryEventsStore().activeEvent?.name,
+            boothMode: useGalleryEventsStore().activeEvent?.mode || useGalleryEventsStore().captureBoothMode || undefined,
             status: "pending",
             assets,
             layout: {

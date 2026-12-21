@@ -6,6 +6,7 @@ import { usePaymentStore } from "@/stores/payment";
 import { useGalleryEventsStore } from "@/stores/galleryEvents";
 import TemplatePreview from "@/components/TemplatePreview.vue";
 import KioskDecor from "@/components/KioskDecor.vue";
+import GuestEmailField from "@/components/GuestEmailField.vue";
 import PortraitTemplateSelect from "@/views/PortraitTemplateSelect.vue";
 import PolaroidTemplateSelect from "@/views/PolaroidTemplateSelect.vue";
 import ReceiptTemplateSelect from "@/views/ReceiptTemplateSelect.vue";
@@ -305,6 +306,7 @@ function selectTemplate() {
     router.push("/bill-acceptor");
     return;
   }
+  if (!paymentStore.hasGuestEmail) return;
   paymentStore.grantSessionAccess();
   router.push("/camera");
 }
@@ -544,10 +546,15 @@ onUnmounted(() => {
       />
       <template v-else>{{ buttonLabel("backBtn", "Back") }}</template>
     </button>
+    <GuestEmailField
+      v-if="!store.paymentEnabled && !portrait && !polaroid && !receipt"
+      class="tpl-email"
+    />
     <button
       v-if="templates.length > 0 && !portrait"
       type="button"
       class="wood-btn kiosk-action-btn tpl-select-btn"
+      :disabled="!store.paymentEnabled && !paymentStore.hasGuestEmail"
       :style="buttonLook('selectBtn')"
       @click="selectTemplate"
     >
@@ -706,6 +713,14 @@ onUnmounted(() => {
 
 /* Placement only — size and type come from .kiosk-action-btn so the
    Screen Editor preview stays pixel-identical. */
+.tpl-email {
+  position: absolute;
+  left: 50%;
+  bottom: 6.5rem;
+  transform: translateX(-50%);
+  z-index: 20;
+}
+
 .tpl-back-btn,
 .tpl-select-btn {
   position: absolute;

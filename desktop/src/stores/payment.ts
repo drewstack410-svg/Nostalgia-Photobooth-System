@@ -24,6 +24,7 @@
  */
 import { defineStore } from "pinia";
 import { ref, computed } from "vue";
+import { isGuestEmail, normalizeGuestEmail } from "@/utils/guestEmail";
 
 export type PaymentStatus =
   | "idle" // no sale in progress
@@ -78,6 +79,13 @@ export const usePaymentStore = defineStore("payment", () => {
   const listPrice = ref(0);
   /** Voucher accepted for this sale. Cleared when the sale ends. */
   const appliedVoucher = ref<AppliedVoucher | null>(null);
+  /** Guest email collected on the payment screen for this sitting. */
+  const guestEmail = ref("");
+  const hasGuestEmail = computed(() => isGuestEmail(guestEmail.value));
+
+  function setGuestEmail(value: string) {
+    guestEmail.value = normalizeGuestEmail(value);
+  }
 
   /** True once enough money is in to cover the price. */
   const isPaid = computed(
@@ -188,6 +196,7 @@ export const usePaymentStore = defineStore("payment", () => {
     paidForSession.value = false;
     sessionTender.value = null;
     appliedVoucher.value = null;
+    guestEmail.value = "";
   }
 
   /** Operator took cash (the U key) instead of waiting on the middleware. */
@@ -211,6 +220,7 @@ export const usePaymentStore = defineStore("payment", () => {
     paidForSession.value = false;
     sessionTender.value = null;
     appliedVoucher.value = null;
+    guestEmail.value = "";
   }
 
   return {
@@ -225,6 +235,8 @@ export const usePaymentStore = defineStore("payment", () => {
     sessionTender,
     listPrice,
     appliedVoucher,
+    guestEmail,
+    hasGuestEmail,
     // derived
     isPaid,
     remaining,
@@ -241,5 +253,6 @@ export const usePaymentStore = defineStore("payment", () => {
     markQrPayment,
     setDue,
     setAppliedVoucher,
+    setGuestEmail,
   };
 });

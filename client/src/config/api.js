@@ -110,13 +110,44 @@ export const fetchGalleryBooths = async (token, signal) => {
 };
 
 /**
- * Load Firebase sessions for one photobooth.
+ * Load Firebase events for one photobooth.
  * @param {string} token
  * @param {string} boothId
  * @param {AbortSignal} [signal]
  */
-export const fetchBoothSessions = async (token, boothId, signal, preview = false) => {
-  const res = await fetch(`${BOOTHS_URL}/${encodeURIComponent(boothId)}/sessions${preview ? '?preview=1' : ''}`, {
+export const fetchBoothEvents = async (token, boothId, signal) => {
+  const res = await fetch(`${BOOTHS_URL}/${encodeURIComponent(boothId)}/events`, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    signal,
+    cache: 'no-store',
+  });
+
+  const payload = await res.json().catch(() => ({}));
+  if (!res.ok || !payload.success) {
+    throw new Error(payload.error || 'Failed to load booth events.');
+  }
+
+  return {
+    booth: payload.booth || null,
+    events: Array.isArray(payload.data) ? payload.data : [],
+    total: Number(payload.total) || 0,
+  };
+};
+
+/**
+ * Load Firebase sessions for one photobooth event.
+ * @param {string} token
+ * @param {string} boothId
+ * @param {AbortSignal} [signal]
+ */
+export const fetchBoothSessions = async (token, boothId, signal, preview = false, eventId = '') => {
+  const eventPath = eventId
+    ? `/events/${encodeURIComponent(eventId)}/sessions`
+    : '/sessions';
+  const res = await fetch(`${BOOTHS_URL}/${encodeURIComponent(boothId)}${eventPath}${preview ? '?preview=1' : ''}`, {
     method: 'GET',
     headers: {
       Authorization: `Bearer ${token}`,

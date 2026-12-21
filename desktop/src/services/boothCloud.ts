@@ -50,6 +50,28 @@ export type BoothGallerySession = {
   photos: string[];
   videos?: string[];
   galleryUrl?: string;
+  email?: string;
+  eventId?: string;
+  eventName?: string;
+  boothMode?: string;
+};
+
+export type BoothSessionAssignment = {
+  code: string;
+  sessionId: string;
+  eventId: string;
+  eventName: string;
+  boothMode?: string;
+};
+
+export type BoothGalleryEvent = {
+  id: string;
+  name: string;
+  description?: string;
+  date?: string;
+  mode?: string;
+  createdAt?: string;
+  updatedAt?: string;
 };
 
 export type BoothCloudState = {
@@ -444,9 +466,24 @@ export async function listSyncedSessions(): Promise<Pick<BoothGallerySession, "s
   return data;
 }
 
+export async function assignBoothSessions(assignments: BoothSessionAssignment[]): Promise<void> {
+  if (!assignments.length) return;
+  if (!state.value.initialized || !token) {
+    await initializeBoothCloud();
+  }
+  if (!state.value.initialized || !token) return;
+  const res = await boothRequest("/sessions/assign", {
+    method: "PUT",
+    body: JSON.stringify({ assignments }),
+    signal: AbortSignal.timeout(60000),
+  });
+  await parseResponse(res);
+}
+
 export async function syncBoothSessionsFromR2(payload: {
   sessionIds: string[];
   shortCodes: string[];
+  assignments?: BoothSessionAssignment[];
 }, onSaved: (session: Pick<BoothGallerySession, "sessionId" | "code">) => void,
 onScan: (checked: number, count: number) => void,
 onSkipped: (code: string) => void): Promise<void> {
@@ -488,6 +525,29 @@ onSkipped: (code: string) => void): Promise<void> {
   const data = await parseResponse(res);
   if (!Array.isArray(data)) throw new Error("Missing Firebase confirmations");
   data.forEach(onSaved);
+}
+
+export async function syncBoothEvents(events: BoothGalleryEvent[]): Promise<void> {
+  if (!state.value.initialized || !token) {
+    await initializeBoothCloud();
+  }
+  if (!state.value.initialized || !token) return;
+
+  const res = await boothRequest("/events", {
+    method: "PUT",
+    body: JSON.stringify({
+      events: events.map((event) => ({
+        id: event.id,
+        name: event.name,
+        description: event.description || "",
+        date: event.date || "",
+        mode: event.mode || "",
+        createdAt: event.createdAt || "",
+        updatedAt: event.updatedAt || "",
+      })),
+    }),
+  });
+  await parseResponse(res);
 }
 
 export async function syncBoothSessions(

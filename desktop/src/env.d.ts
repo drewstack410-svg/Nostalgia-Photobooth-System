@@ -254,7 +254,14 @@ interface ElectronAPI {
     maxDim?: number,
   ) => Promise<string | null>;
   listLocalSessions?: () => Promise<
-    Array<{ sessionId: string; folder: string; createdAt: number }>
+    Array<{
+      sessionId: string;
+      folder: string;
+      createdAt: number;
+      eventId?: string;
+      eventName?: string;
+      boothMode?: string;
+    }>
   >;
   listSessionFiles?: (
     folder: string,

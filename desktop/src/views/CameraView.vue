@@ -1575,6 +1575,10 @@ onMounted(() => {
     router.replace("/bill-acceptor");
     return;
   }
+  if (!paymentStore.hasGuestEmail) {
+    router.replace("/templates");
+    return;
+  }
   // Esc (physical + OSK via main IPC). keypress covers soft keyboards
   // that emit Escape as char/keypress instead of keydown.
   window.addEventListener("keydown", onShootHotkey, true);

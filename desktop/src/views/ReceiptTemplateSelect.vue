@@ -18,6 +18,7 @@ import {
   vignettePreviewStyle,
 } from "@/utils/filterPreview";
 import { usePaymentStore } from "@/stores/payment";
+import GuestEmailField from "@/components/GuestEmailField.vue";
 import { useDashboardStore } from "@/stores/dashboard";
 import { useVoucherStore, voucherLabel } from "@/stores/vouchers";
 import { createBillAcceptorAdapter, type BillAcceptorAdapter } from "@/services/billAcceptor";
@@ -936,6 +937,7 @@ let openingLiveCam = false;
 /** After pay, swap the template slot for the landscape live camera. */
 async function openLiveCam() {
   if (openingLiveCam || showLiveCam.value || stopped || shooting.value) return;
+  if (!paymentStore.hasGuestEmail) return;
   if (store.paymentEnabled && !paymentStore.isPaid && !paymentStore.paidForSession) {
     return;
   }
@@ -1072,9 +1074,9 @@ async function shoot() {
 
 // Payment clears → replace the template area with the live camera.
 watch(
-  () => paymentStore.isPaid,
-  (paid) => {
-    if (!paid || !store.paymentEnabled || saleConsumed || showLiveCam.value) return;
+  () => [paymentStore.isPaid, paymentStore.hasGuestEmail] as const,
+  ([paid, emailed]) => {
+    if (!paid || !emailed || !store.paymentEnabled || saleConsumed || showLiveCam.value) return;
     void openLiveCam();
   },
 );
@@ -1195,7 +1197,7 @@ function onBypassKey(e: KeyboardEvent) {
 
 const paymentQrSrc = computed(() => store.paymentQrUrl);
 const canShoot = computed(
-  () => !store.paymentEnabled || paymentStore.isPaid || paymentStore.paidForSession,
+  () => paymentStore.hasGuestEmail && (!store.paymentEnabled || paymentStore.isPaid || paymentStore.paidForSession),
 );
 const quantity = ref(1);
 let copiesBeforeSale: number | null = null;
@@ -1638,6 +1640,7 @@ onUnmounted(() => {
     </div>
     -->
     <footer v-if="!showQr" class="portrait-dock">
+      <GuestEmailField v-if="!shooting" compact />
       <p
         v-if="showLiveCam && !shooting && !reviewing && !showReceiptPreview"
         class="portrait-dock__retake-note"

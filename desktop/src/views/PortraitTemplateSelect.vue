@@ -18,6 +18,7 @@ import {
   vignettePreviewStyle,
 } from "@/utils/filterPreview";
 import { usePaymentStore } from "@/stores/payment";
+import GuestEmailField from "@/components/GuestEmailField.vue";
 import { useDashboardStore } from "@/stores/dashboard";
 import { useVoucherStore, voucherLabel } from "@/stores/vouchers";
 import { createBillAcceptorAdapter, type BillAcceptorAdapter } from "@/services/billAcceptor";
@@ -772,6 +773,7 @@ async function finishHighlightClip(
 
 async function shoot() {
   if (shooting.value) return;
+  if (!paymentStore.hasGuestEmail) return;
   if (store.paymentEnabled && !paymentStore.isPaid && !paymentStore.paidForSession) return;
   const template = props.templates[props.modelValue];
   if (!template) return;
@@ -940,7 +942,7 @@ function onBypassKey(e: KeyboardEvent) {
 
 const paymentQrSrc = computed(() => store.paymentQrUrl);
 const canShoot = computed(
-  () => !store.paymentEnabled || paymentStore.isPaid || paymentStore.paidForSession,
+  () => paymentStore.hasGuestEmail && (!store.paymentEnabled || paymentStore.isPaid || paymentStore.paidForSession),
 );
 const voucherCode = ref("");
 const voucherMessage = ref("");
@@ -1229,6 +1231,7 @@ onUnmounted(() => {
     </div>
     -->
     <footer v-if="!showQr" class="portrait-dock">
+      <GuestEmailField v-if="!shooting" compact />
       <p
         v-if="store.paymentEnabled && canShoot && !shooting && !reviewing"
         class="portrait-dock__retake-note"

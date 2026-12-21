@@ -17,6 +17,7 @@ import {
 import {
   initializeBoothCloud,
   queueBoothUploadStatus,
+  syncBoothEvents,
 } from "@/services/boothCloud";
 import UploadProgressOverlay from "@/components/UploadProgressOverlay.vue";
 import { useCustomFonts } from "@/composables/useCustomFonts";
@@ -243,7 +244,19 @@ onMounted(async () => {
   void initializeBoothCloud().then((cloud) => {
     if (!cloud.initialized) return;
     queueBoothUploadStatus(getUploadQueueStatus());
+    void syncBoothEvents(galleryEvents.events).catch((error) => {
+      console.warn("[Booth] Could not save events to Firebase:", error);
+    });
   });
+  watch(
+    () => galleryEvents.events,
+    (events) => {
+      void syncBoothEvents(events).catch((error) => {
+        console.warn("[Booth] Could not save events to Firebase:", error);
+      });
+    },
+    { deep: true },
+  );
   store.reloadScreenLayouts();
   // Fire-and-forget so a down PocketBase never delays the title screen.
   void checkPocketBaseConnection();

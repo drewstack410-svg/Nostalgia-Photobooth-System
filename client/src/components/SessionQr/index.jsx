@@ -47,7 +47,7 @@ function SessionQr({ session, size = 72, fullscreen = true, queued = false }) {
       sx={{ width: size, height: size, display: 'block', borderRadius: 1, bgcolor: '#f5f0e1' }}
     />
   ) : (
-    <Skeleton variant="rounded" width={size} height={size} animation="wave" />
+    <Skeleton variant="rectangular" width={size} height={size} animation="wave" sx={{ borderRadius: 1 }} />
   );
 
   return (

@@ -11,6 +11,8 @@ const { getR2Config } = require('../config/r2');
 
 const BOOTHS = 'booths';
 const DEFAULT_BOOTH_NAME = 'Nostalgia Photobooth';
+const GENERAL_EVENT_ID = 'general';
+const GENERAL_EVENT_NAME = 'General';
 
 function hashToken(token) {
   return crypto.createHash('sha256').update(String(token), 'utf8').digest('hex');
@@ -116,6 +118,33 @@ function clipText(value, max) {
   return String(value || '').trim().slice(0, max);
 }
 
+function normalizeEmail(value) {
+  const email = clipText(value, 120).toLowerCase();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : '';
+}
+
+function rawEventId(value) {
+  return clipText(value, 80).replace(/\//g, '');
+}
+
+function normalizeEventId(value) {
+  return rawEventId(value) || GENERAL_EVENT_ID;
+}
+
+function publicEvent(id, data = {}) {
+  return {
+    id,
+    name: clipText(data.name, 80) || (id === GENERAL_EVENT_ID ? GENERAL_EVENT_NAME : id),
+    description: clipText(data.description, 240),
+    date: clipText(data.date, 20),
+    mode: clipText(data.mode, 20),
+    sessionCount: Number(data.sessionCount) || 0,
+    lastSessionAt: isoTime(data.lastSessionAt),
+    createdAt: isoTime(data.createdAt),
+    updatedAt: isoTime(data.updatedAt),
+  };
+}
+
 function sessionGalleryUrl(code, stored) {
   const url = clipText(stored, 500);
   if (/^https?:\/\//i.test(url)) return url;
@@ -167,6 +196,10 @@ function publicSession(id, data = {}) {
     photos,
     videos,
     galleryUrl: sessionGalleryUrl(data.code || id, data.galleryUrl),
+    email: normalizeEmail(data.email),
+    eventId: normalizeEventId(data.eventId),
+    eventName: clipText(data.eventName, 80) || GENERAL_EVENT_NAME,
+    boothMode: clipText(data.boothMode, 20),
   };
 }
 
@@ -195,6 +228,10 @@ function normalizeSession(body = {}) {
     galleryUrl: /^https?:\/\//i.test(clipText(body.galleryUrl, 500))
       ? clipText(body.galleryUrl, 500)
       : '',
+    email: normalizeEmail(body.email),
+    eventId: normalizeEventId(body.eventId),
+    eventName: clipText(body.eventName, 80) || GENERAL_EVENT_NAME,
+    boothMode: clipText(body.boothMode, 20),
   };
 }
 
@@ -472,11 +509,12 @@ async function listBooths(req, res) {
     const snap = await db.collection(BOOTHS).get();
     const booths = (await Promise.all(snap.docs.map(async doc => {
       const booth = galleryBooth(doc.id, doc.data());
-      if (!booth.sessionCount) return booth;
       try {
-        const recent = await doc.ref.collection('sessions').orderBy('createdAt', 'desc')
-          .limit(3).select('code', 'createdAt', 'title', 'photos', 'videos', 'fullVideos', 'coverUrl', 'printUrl', 'galleryUrl').get();
-        booth.recent = recent.docs.map(item => mergeSessionMedia(publicSession(item.id, item.data())));
+        booth.eventCount = await countBoothEvents(doc.ref);
+        if (!booth.sessionCount) return booth;
+        const recentSessions = await readBoothSessions(doc.ref);
+        const recent = recentSessions.slice(0, 3);
+        booth.recent = recent.map(item => mergeSessionMedia(item));
         booth.thumbnails = booth.recent.map(session => {
           return session.photos[0] || dashboardCoverUrl(session, [], session.printUrl);
         }).filter(url => url && !isGifUrl(url));
@@ -515,9 +553,7 @@ async function listBoothSessions(req, res) {
 
     const db = getFirestore(firebaseAdminApp);
     const boothRef = db.collection(BOOTHS).doc(boothId);
-    const [boothSnap, snap] = await Promise.all([
-      boothRef.get(), boothRef.collection('sessions').get(),
-    ]);
+    const boothSnap = await boothRef.get();
     if (!boothSnap.exists) {
       return res.status(404).json({
         success: false,
@@ -525,7 +561,8 @@ async function listBoothSessions(req, res) {
       });
     }
 
-    const stored = snap.docs.map((doc) => publicSession(doc.id, doc.data()));
+    const eventId = clipText(req.params.eventId || req.query.event, 80);
+    const stored = await readBoothSessions(boothRef, eventId || '');
     const preview = req.query.preview === '1';
     const [r2Media, urls] = preview ? [new Map(), null] : await Promise.all([
       readSessionMediaByCodes(stored.map(session => session.code)).catch(() => new Map()),
@@ -565,14 +602,40 @@ async function writeBoothSession(boothRef, body, urls) {
     throw error;
   }
 
-  const ref = boothRef.collection('sessions').doc(session.code);
-  const existing = await ref.get();
+  const copies = await findBoothSessionCopies(boothRef, session.code);
+  const located = copies.find((copy) => copy.eventId !== GENERAL_EVENT_ID) || copies[0] || null;
+  const resolved = resolveSessionEvent(body, located?.data);
+  const eventId = resolved.eventId;
+  const eventName = resolved.eventName;
+  const boothMode = clipText(body.boothMode, 20) || clipText(located?.data?.boothMode, 20);
+  const eventRef = boothRef.collection('events').doc(eventId);
+  const ref = eventRef.collection('sessions').doc(session.code);
+  const [existing, eventSnap] = await Promise.all([ref.get(), eventRef.get()]);
+  const email = session.email
+    || (existing.exists ? normalizeEmail(existing.data()?.email) : '')
+    || normalizeEmail(located?.data?.email);
+  await eventRef.set({
+    name: eventName,
+    ...(boothMode ? { mode: boothMode } : {}),
+    updatedAt: FieldValue.serverTimestamp(),
+    ...(eventSnap.exists ? {} : { createdAt: FieldValue.serverTimestamp() }),
+  }, { merge: true });
   await ref.set({
     ...session,
+    eventId,
+    eventName,
+    boothMode,
+    email,
     updatedAt: FieldValue.serverTimestamp(),
   });
+  await removeSessionCopies(copies, ref.path);
 
-  if (!existing.exists) {
+  const created = !existing.exists && !located;
+  if (created) {
+    await eventRef.update({
+      sessionCount: FieldValue.increment(1),
+      lastSessionAt: session.createdAt,
+    });
     await boothRef.update({
       sessionCount: FieldValue.increment(1),
       lastSessionAt: session.createdAt,
@@ -580,6 +643,7 @@ async function writeBoothSession(boothRef, body, urls) {
       lastSeenAt: FieldValue.serverTimestamp(),
     });
   } else {
+    await eventRef.update({ lastSessionAt: session.createdAt });
     await boothRef.update({
       lastSessionAt: session.createdAt,
       lastSeenAt: FieldValue.serverTimestamp(),
@@ -629,10 +693,80 @@ function matchBoothSession(session, sessionIds, shortCodes) {
   return { matched: false, sessionId: '' };
 }
 
+function resolveSessionEvent(body = {}, existing = {}) {
+  const incomingId = rawEventId(body.eventId);
+  const incomingName = clipText(body.eventName, 80);
+  const storedId = rawEventId(existing?.eventId);
+  const storedName = clipText(existing?.eventName, 80);
+  const eventId = incomingId || storedId || GENERAL_EVENT_ID;
+  const eventName = incomingName
+    || (eventId === storedId ? storedName : '')
+    || (eventId === GENERAL_EVENT_ID ? GENERAL_EVENT_NAME : eventId);
+  return { eventId, eventName };
+}
+
+async function findBoothSessionCopies(boothRef, code) {
+  const copies = [];
+  const eventsSnap = await boothRef.collection('events').get();
+  for (const doc of eventsSnap.docs) {
+    const snap = await doc.ref.collection('sessions').doc(code).get();
+    if (snap.exists) copies.push({ ref: snap.ref, eventId: doc.id, data: snap.data(), legacy: false });
+  }
+  const legacy = await boothRef.collection('sessions').doc(code).get();
+  if (legacy.exists) copies.push({ ref: legacy.ref, eventId: GENERAL_EVENT_ID, data: legacy.data(), legacy: true });
+  return copies;
+}
+
+async function findBoothSession(boothRef, code) {
+  const copies = await findBoothSessionCopies(boothRef, code);
+  return copies[0] || null;
+}
+
+async function removeSessionCopies(copies, keepPath) {
+  await Promise.all(copies
+    .filter((copy) => copy.ref.path !== keepPath)
+    .map((copy) => copy.ref.delete()));
+}
+
+async function countBoothEvents(boothRef) {
+  const eventsSnap = await boothRef.collection('events').get();
+  let count = eventsSnap.size;
+  if (!eventsSnap.docs.some((doc) => doc.id === GENERAL_EVENT_ID)) {
+    const legacy = await boothRef.collection('sessions').limit(1).get();
+    if (!legacy.empty) count += 1;
+  }
+  return count;
+}
+
+async function readBoothSessions(boothRef, eventId = '') {
+  const wanted = eventId ? normalizeEventId(eventId) : '';
+  const eventsSnap = await boothRef.collection('events').get();
+  const nested = (await Promise.all(eventsSnap.docs
+    .filter((doc) => !wanted || doc.id === wanted)
+    .map(async (doc) => {
+      const snap = await doc.ref.collection('sessions').get();
+      return snap.docs.map((item) => publicSession(item.id, {
+        ...item.data(),
+        eventId: doc.id,
+        eventName: doc.data()?.name || item.data()?.eventName,
+      }));
+    }))).flat();
+  const includeLegacy = !wanted || wanted === GENERAL_EVENT_ID;
+  const legacySnap = includeLegacy ? await boothRef.collection('sessions').get() : { docs: [] };
+  const seen = new Set(nested.map((session) => session.code));
+  const legacy = legacySnap.docs
+    .map((doc) => publicSession(doc.id, {
+      ...doc.data(),
+      eventId: doc.data()?.eventId || GENERAL_EVENT_ID,
+      eventName: doc.data()?.eventName || GENERAL_EVENT_NAME,
+    }))
+    .filter((session) => !seen.has(session.code));
+  return nested.concat(legacy)
+    .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+}
+
 async function refreshBoothSessionCount(boothRef) {
-  const snap = await boothRef.collection('sessions').get();
-  const sessions = snap.docs.map((doc) => publicSession(doc.id, doc.data()));
-  sessions.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  const sessions = await readBoothSessions(boothRef);
   await boothRef.update({
     sessionCount: sessions.length,
     lastSessionAt: sessions[0]?.createdAt || null,
@@ -688,7 +822,12 @@ async function syncSessionsFromR2(req, res) {
           return;
         }
         const match = matchBoothSession(session, sessionIds, shortCodes);
-        const record = await writeBoothSession(req.boothRef, { ...session, sessionId: match.sessionId });
+        const assignment = findSessionAssignment(req.body?.assignments, match.sessionId, session.code);
+        const record = await writeBoothSession(req.boothRef, {
+          ...session,
+          sessionId: match.sessionId || assignment?.sessionId || '',
+          ...(assignment || {}),
+        });
         saved.push(record);
         send({ session: { code: record.code, sessionId: record.sessionId } });
       } catch (error) {
@@ -760,14 +899,181 @@ async function syncSessions(req, res) {
 // Read only this booth's saved identities, without listing R2 or loading media.
 async function listSyncedSessions(req, res) {
   try {
-    const snap = await req.boothRef.collection('sessions').select('sessionId', 'code').get();
-    const data = snap.docs.map(doc => ({
-      code: doc.get('code') || doc.id,
-      sessionId: doc.get('sessionId') || '',
+    const sessions = await readBoothSessions(req.boothRef);
+    const data = sessions.map(session => ({
+      code: session.code,
+      sessionId: session.sessionId || '',
     }));
     res.set('Cache-Control', 'no-store').json({ success: true, data });
   } catch (error) {
     res.status(500).json({ success: false, error: 'Failed to check saved booth sessions.' });
+  }
+}
+
+/**
+ * GET /api/booths/:boothId/events
+ * Lists this booth's events, including General for older flat sessions.
+ */
+async function listBoothEvents(req, res) {
+  try {
+    if (!requireFirebase(res)) return;
+    const boothId = clipText(req.params.boothId, 80);
+    if (!boothId) {
+      return res.status(400).json({ success: false, error: 'Booth id is required.' });
+    }
+    const db = getFirestore(firebaseAdminApp);
+    const boothRef = db.collection(BOOTHS).doc(boothId);
+    const boothSnap = await boothRef.get();
+    if (!boothSnap.exists) {
+      return res.status(404).json({ success: false, error: 'Booth was not found.' });
+    }
+
+    const events = await readBoothEvents(boothRef);
+    return res.json({
+      success: true,
+      data: events,
+      booth: galleryBooth(boothSnap.id, boothSnap.data()),
+      total: events.length,
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      error: error.message || 'Failed to load booth events.',
+    });
+  }
+}
+
+async function readBoothEvents(boothRef) {
+  const [eventsSnap, sessions] = await Promise.all([
+    boothRef.collection('events').get(),
+    readBoothSessions(boothRef),
+  ]);
+  const byId = new Map();
+  for (const doc of eventsSnap.docs) {
+    byId.set(doc.id, {
+      ...publicEvent(doc.id, doc.data()),
+      sessionCount: 0,
+      lastSessionAt: isoTime(doc.data()?.lastSessionAt),
+      thumbnails: [],
+    });
+  }
+  for (const session of sessions) {
+    const id = normalizeEventId(session.eventId);
+    if (!byId.has(id)) {
+      byId.set(id, {
+        ...publicEvent(id, { name: session.eventName }),
+        sessionCount: 0,
+        lastSessionAt: '',
+        thumbnails: [],
+      });
+    }
+    const event = byId.get(id);
+    event.sessionCount += 1;
+    if (!event.lastSessionAt || String(session.createdAt || '') > String(event.lastSessionAt || '')) {
+      event.lastSessionAt = session.createdAt || event.lastSessionAt;
+    }
+    const cover = [session.coverUrl, session.printUrl, ...(session.photos || [])]
+      .find((url) => url && !isGifUrl(url));
+    if (cover && event.thumbnails.length < 3 && !event.thumbnails.includes(cover)) {
+      event.thumbnails.push(cover);
+    }
+  }
+  return [...byId.values()]
+    .filter((event) => event.sessionCount > 0 || event.id !== GENERAL_EVENT_ID)
+    .sort((a, b) => String(b.lastSessionAt || b.date || '').localeCompare(String(a.lastSessionAt || a.date || ''))
+      || a.name.localeCompare(b.name));
+}
+
+/**
+ * PUT /api/booths/me/events
+ * Saves this booth's gallery events under the booth document.
+ */
+async function syncEvents(req, res) {
+  try {
+    const incoming = Array.isArray(req.body?.events) ? req.body.events.slice(0, 200) : [];
+    const saved = [];
+    for (const item of incoming) {
+      const id = rawEventId(item?.id);
+      const name = clipText(item?.name, 80);
+      if (!id || !name || id === GENERAL_EVENT_ID) continue;
+      const eventRef = req.boothRef.collection('events').doc(id);
+      const existing = await eventRef.get();
+      await eventRef.set({
+        name,
+        description: clipText(item?.description, 240),
+        date: clipText(item?.date, 20),
+        mode: clipText(item?.mode, 20),
+        updatedAt: clipText(item?.updatedAt, 40) || new Date().toISOString(),
+        ...(existing.exists ? {} : {
+          createdAt: clipText(item?.createdAt, 40) || new Date().toISOString(),
+          sessionCount: 0,
+        }),
+      }, { merge: true });
+      const snap = await eventRef.get();
+      saved.push(publicEvent(snap.id, snap.data()));
+    }
+    return res.json({ success: true, data: saved, total: saved.length });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      error: error.message || 'Failed to save booth events.',
+    });
+  }
+}
+
+function findSessionAssignment(assignments, sessionId, code) {
+  const list = Array.isArray(assignments) ? assignments : [];
+  const wantedCode = normalizeSessionCode(code);
+  const wantedId = clipText(sessionId, 80);
+  return list.find((item) =>
+    (wantedId && clipText(item?.sessionId, 80) === wantedId)
+    || (wantedCode && normalizeSessionCode(item?.code) === wantedCode),
+  ) || null;
+}
+
+/**
+ * PUT /api/booths/me/sessions/assign
+ * Moves already saved sessions into the local event they match.
+ */
+async function assignSessions(req, res) {
+  try {
+    const incoming = Array.isArray(req.body?.assignments) ? req.body.assignments.slice(0, 200) : [];
+    const saved = [];
+    for (const item of incoming) {
+      const code = normalizeSessionCode(item?.code);
+      const eventId = rawEventId(item?.eventId);
+      if (!code || !eventId || eventId === GENERAL_EVENT_ID) continue;
+      const copies = await findBoothSessionCopies(req.boothRef, code);
+      if (!copies.length) continue;
+      const source = copies.find((copy) => copy.eventId === eventId) || copies[0];
+      const eventName = clipText(item?.eventName, 80) || source.data?.eventName || eventId;
+      const boothMode = clipText(item?.boothMode, 20) || clipText(source.data?.boothMode, 20);
+      const eventRef = req.boothRef.collection('events').doc(eventId);
+      const target = eventRef.collection('sessions').doc(code);
+      await eventRef.set({
+        name: eventName,
+        ...(boothMode ? { mode: boothMode } : {}),
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
+      await target.set({
+        ...source.data,
+        code,
+        sessionId: clipText(item?.sessionId, 80) || source.data?.sessionId || '',
+        eventId,
+        eventName,
+        boothMode,
+        updatedAt: FieldValue.serverTimestamp(),
+      }, { merge: true });
+      await removeSessionCopies(copies, target.path);
+      saved.push({ code, sessionId: clipText(item?.sessionId, 80) || source.data?.sessionId || '', eventId });
+    }
+    await refreshBoothSessionCount(req.boothRef);
+    return res.json({ success: true, data: saved, total: saved.length });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      error: error.message || 'Failed to assign booth sessions.',
+    });
   }
 }
 
@@ -779,9 +1085,12 @@ module.exports = {
   updateDevice,
   updateUploadStatus,
   listBooths,
+  listBoothEvents,
   listBoothSessions,
   upsertSession,
+  syncEvents,
   syncSessions,
   syncSessionsFromR2,
+  assignSessions,
   hashToken,
 };

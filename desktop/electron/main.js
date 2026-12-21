@@ -1894,6 +1894,9 @@ ipcMain.handle("list-local-sessions", async () => {
               sessionId,
               folder: prefix.replace(/\\/g, "/"),
               createdAt: Number(parsed.createdAt) || createdFromPhotoRel(prefix) || 0,
+              eventId: String(parsed.eventId || "").trim(),
+              eventName: String(parsed.eventName || "").trim(),
+              boothMode: String(parsed.boothMode || "").trim(),
             });
           }
         } catch (error) {

@@ -11,6 +11,7 @@ import {
   type BillAcceptorAdapter,
 } from "@/services/billAcceptor";
 import KioskDecor from "@/components/KioskDecor.vue";
+import GuestEmailField from "@/components/GuestEmailField.vue";
 import { useKioskScreen } from "@/composables/useKioskScreen";
 import { isOperatorRoute } from "@/utils/operatorRoute";
 
@@ -95,6 +96,7 @@ function goToCameraAfterPay() {
   // route.name === "bill-acceptor" (that can fail mid-transition and
   // leave U looking "dead" after credit already applied).
   if (isUnmounted || advancingPaid) return;
+  if (!paymentStore.hasGuestEmail) return;
   advancingPaid = true;
   const applied = paymentStore.appliedVoucher;
   if (applied) voucherStore.commitUse(applied.id);
@@ -166,6 +168,13 @@ function onPaid() {
 watch(isPaid, (paid) => {
   if (paid) onPaid();
 });
+
+watch(
+  () => paymentStore.hasGuestEmail,
+  (ready) => {
+    if (ready && isPaid.value) onPaid();
+  },
+);
 
 const showInactivityWarning = ref(false);
 const inactivityCountdown = ref(10);
@@ -508,6 +517,8 @@ onUnmounted(() => {
         </template>
       </h1>
 
+      <GuestEmailField />
+
       <form
         v-if="!isPaid && status !== 'error'"
         class="voucher-entry"
@@ -550,7 +561,11 @@ onUnmounted(() => {
           </p>
           <p v-else-if="isPaid" class="pay-frame-message">
             Payment Received<br />
-            <span class="pay-frame-sub">Starting your session…</span>
+            <span class="pay-frame-sub">{{
+              paymentStore.hasGuestEmail
+                ? "Starting your session…"
+                : "Enter your email to continue"
+            }}</span>
           </p>
           <!-- Operator-uploaded payment QR (Settings → Payment → Payment
                QR code). Falls back to the amount + hint when none is set. -->
@@ -716,6 +731,7 @@ onUnmounted(() => {
 .kiosk-laid-out .pay-frame,
 .kiosk-laid-out .payment-progress,
 .kiosk-laid-out .voucher-entry,
+.kiosk-laid-out .guest-email,
 .kiosk-laid-out .back-btn {
   position: absolute;
   margin: 0;
@@ -724,6 +740,14 @@ onUnmounted(() => {
 .kiosk-laid-out .voucher-entry {
   left: 50%;
   top: 22%;
+  transform: translateX(-50%);
+  z-index: 40;
+}
+
+.kiosk-laid-out :deep(.guest-email) {
+  position: absolute;
+  left: 50%;
+  top: 16%;
   transform: translateX(-50%);
   z-index: 40;
 }

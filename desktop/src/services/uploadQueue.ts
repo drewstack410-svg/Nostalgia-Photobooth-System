@@ -8,6 +8,8 @@
  */
 import { getR2Status, uploadBytesToR2, uploadToR2 } from "@/services/r2";
 import { usePhotoboothStore } from "@/stores/photobooth";
+import { usePaymentStore } from "@/stores/payment";
+import { isBoothMode, useGalleryEventsStore, type GalleryEvent } from "@/stores/galleryEvents";
 import type { MediaUploadStatus } from "@/stores/photobooth";
 import {
   gallerySessionPayload,
@@ -21,6 +23,8 @@ import {
   listSyncedSessions,
   queueBoothUploadStatus,
   syncBoothSessionsFromR2,
+  assignBoothSessions,
+  type BoothSessionAssignment,
   type BoothUploadStatus,
 } from "@/services/boothCloud";
 import { isPlayableMp4, remuxToGuestMp4 } from "@/utils/guestMp4";
@@ -62,6 +66,10 @@ export type GalleryUploadJob = {
   shareableUrl?: string;
   assets: GalleryUploadAsset[];
   layout?: GalleryLayoutMeta;
+  email?: string;
+  eventId?: string;
+  eventName?: string;
+  boothMode?: string;
   uploadedAssets?: number;
   pendingPublication?: ReturnType<typeof gallerySessionPayload>;
   updatedAt: number;
@@ -386,6 +394,8 @@ export function enqueueGalleryUpload(job: GalleryUploadJob): GalleryUploadJob {
   confirmed.delete(job.sessionId);
   const next: GalleryUploadJob = {
     ...job,
+    email: job.email || usePaymentStore().guestEmail || undefined,
+    ...sessionEventFields(job),
     status: "pending",
     error: undefined,
     updatedAt: Date.now(),
@@ -517,6 +527,10 @@ export async function processSessionUpload(sessionId: string): Promise<boolean> 
       createdAt: new Date(job.sessionTs || Date.now()).toISOString(),
       photoIds: photoIds.length ? photoIds : fullStillIds,
       videoIds: stripIds, fullVids, printId, gifId, galleryUrl: shareableUrl,
+      email: job.email,
+      eventId: job.eventId,
+      eventName: job.eventName,
+      boothMode: job.boothMode,
     });
     patchJob(sessionId, { pendingPublication, shareableUrl });
     await publishBoothSession(pendingPublication);
@@ -643,6 +657,141 @@ export async function retryPendingUploads(): Promise<UploadRetryResult> {
   return { ok: uploaded > 0, uploaded };
 }
 
+function eventNameFromFolder(folder?: string | null): string {
+  const match = String(folder || "").replace(/\\/g, "/").match(/(?:^|\/)Events\/([^/]+)\//i);
+  return match?.[1] ? decodeURIComponent(match[1]) : "";
+}
+
+function sanitizeEventFolderName(name: string): string {
+  const cleaned = String(name || "")
+    .trim()
+    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/[. ]+$/g, "")
+    .slice(0, 60);
+  return cleaned || "Event";
+}
+
+function eventFolderFromPath(folder?: string | null): string {
+  const match = String(folder || "").replace(/\\/g, "/").match(/(?:^|\/)Events\/([^/]+)\//i);
+  return match?.[1] ? decodeURIComponent(match[1]).toLowerCase() : "";
+}
+
+function matchLocalEvent(
+  local: { folder?: string; eventId?: string; eventName?: string; sessionId?: string },
+  events: GalleryEvent[],
+): GalleryEvent | null {
+  const eventId = String(local.eventId || "").trim();
+  if (eventId) {
+    const byId = events.find((event) => event.id === eventId);
+    if (byId) return byId;
+  }
+  const folderName = eventFolderFromPath(local.folder) || sanitizeEventFolderName(local.eventName || "").toLowerCase();
+  if (folderName && folderName !== "event") {
+    const byFolder = events.filter((event) => sanitizeEventFolderName(event.name).toLowerCase() === folderName);
+    if (byFolder.length === 1) return byFolder[0]!;
+    if (byFolder.length > 1) {
+      return [...byFolder].sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))[0] || null;
+    }
+  }
+  const folder = String(local.folder || "").replace(/\\/g, "/").toLowerCase();
+  if (!folder) return null;
+  const strips = usePhotoboothStore().recentStrips.filter((strip) => strip.sessionId === local.sessionId);
+  return events.find((event) => event.photoIds.some((photoId) => {
+    const id = String(photoId || "").replace(/\\/g, "/").toLowerCase();
+    if (!id) return false;
+    if (id.includes(`/${folder}/`) || id.startsWith(`${folder}/`) || id.includes(folder)) return true;
+    return strips.some((strip) => strip.id === photoId || String(strip.path || "").replace(/\\/g, "/").toLowerCase() === id);
+  })) || null;
+}
+
+async function readLocalSessionMeta(folder: string) {
+  try {
+    const meta = await window.electronAPI?.readSessionFile?.(`${folder}/session.json`);
+    if (!meta?.success || !meta.bytes) return {};
+    const bytes = meta.bytes instanceof Uint8Array ? meta.bytes : new Uint8Array(meta.bytes as ArrayBuffer);
+    return JSON.parse(new TextDecoder().decode(bytes)) || {};
+  } catch {
+    return {};
+  }
+}
+
+function localCodedSessions(
+  synced: Array<{ sessionId: string; code: string }>,
+): Array<{ sessionId: string; code: string }> {
+  const found = new Map<string, { sessionId: string; code: string }>();
+  const add = (sessionId: string, code: string) => {
+    const normalized = String(code || "").trim().toLowerCase();
+    if (!normalized) return;
+    const prior = found.get(normalized);
+    found.set(normalized, {
+      code: normalized,
+      sessionId: sessionId || prior?.sessionId || "",
+    });
+  };
+  for (const session of synced) add(session.sessionId, session.code);
+  for (const job of jobs) add(job.sessionId, job.shortCode || shortCodeFromGalleryUrl(job.shareableUrl));
+  for (const strip of usePhotoboothStore().recentStrips) {
+    add(strip.sessionId || "", shortCodeFromGalleryUrl(strip.shareableUrl));
+  }
+  return [...found.values()];
+}
+
+async function buildLocalEventAssignments(
+  synced: Array<{ sessionId: string; code: string }>,
+): Promise<BoothSessionAssignment[]> {
+  const events = useGalleryEventsStore().events;
+  if (!events.length) return [];
+  const local = (await window.electronAPI?.listLocalSessions?.()) || [];
+  const bySession = new Map(local.map((item) => [item.sessionId, item]));
+  const strips = usePhotoboothStore().recentStrips;
+  const assignments: BoothSessionAssignment[] = [];
+  for (const session of localCodedSessions(synced)) {
+    const code = String(session.code || "").toLowerCase();
+    const strip = strips.find((entry) => shortCodeFromGalleryUrl(entry.shareableUrl) === code);
+    const sessionId = session.sessionId || strip?.sessionId || "";
+    const item = bySession.get(sessionId);
+    const job = jobs.find((entry) => entry.sessionId === sessionId || entry.shortCode === code);
+    const folder = item?.folder || job?.sessionFolder || sessionFolderFromPath(strip?.path) || "";
+    const meta = folder ? await readLocalSessionMeta(folder) : {};
+    const event = matchLocalEvent({
+      folder,
+      sessionId,
+      eventId: String(item?.eventId || meta.eventId || job?.eventId || ""),
+      eventName: String(item?.eventName || meta.eventName || job?.eventName || ""),
+    }, events);
+    if (!event || !session.code) continue;
+    const boothMode = [meta.boothMode, item?.boothMode, job?.boothMode, event.mode]
+      .map((value) => String(value || ""))
+      .find((value) => isBoothMode(value)) || "";
+    assignments.push({
+      code: session.code,
+      sessionId: sessionId || item?.sessionId || "",
+      eventId: event.id,
+      eventName: event.name,
+      boothMode,
+    });
+  }
+  return assignments;
+}
+
+function sessionEventFields(job: Pick<GalleryUploadJob, "eventId" | "eventName" | "boothMode" | "sessionFolder" | "sessionId">) {
+  const event = matchLocalEvent({
+    folder: job.sessionFolder,
+    sessionId: job.sessionId,
+    eventId: job.eventId,
+    eventName: job.eventName,
+  }, useGalleryEventsStore().events);
+  const eventName = String(event?.name || job.eventName || eventNameFromFolder(job.sessionFolder) || "").trim();
+  const eventId = String(event?.id || job.eventId || "").trim();
+  const boothMode = String(job.boothMode || event?.mode || "").trim();
+  return {
+    ...(eventId ? { eventId } : {}),
+    ...(eventName ? { eventName } : {}),
+    ...(boothMode ? { boothMode } : {}),
+  };
+}
+
 function sessionFolderFromPath(filePath?: string): string | null {
   if (!filePath) return null;
   const norm = filePath.replace(/\\/g, "/");
@@ -674,6 +823,24 @@ async function reconstructJobFromFolder(
   if (!files?.length) return null;
 
   const sessionTs = Number(sessionId.replace(/^session_/, "")) || Date.now();
+  let email = "";
+  let eventId = "";
+  let eventName = eventNameFromFolder(folder);
+  try {
+    const meta = await window.electronAPI?.readSessionFile?.(`${folder}/session.json`);
+    if (meta?.success && meta.bytes) {
+      const bytes = meta.bytes instanceof Uint8Array ? meta.bytes : new Uint8Array(meta.bytes as ArrayBuffer);
+      const parsed = JSON.parse(new TextDecoder().decode(bytes)) || {};
+      email = String(parsed.email || "").trim();
+      eventId = String(parsed.eventId || "").trim();
+      eventName = String(parsed.eventName || eventName).trim();
+    }
+  } catch {
+    /* Older folders may not have email or event details yet. */
+  }
+  if (!eventId && eventName) {
+    eventId = useGalleryEventsStore().events.find((event) => event.name === eventName)?.id || "";
+  }
   const assets: GalleryUploadAsset[] = [];
   const printStills: GalleryUploadAsset[] = [];
   const fullStills: GalleryUploadAsset[] = [];
@@ -739,6 +906,9 @@ async function reconstructJobFromFolder(
     sessionFolder: folder,
     shortCode: makeGalleryShortCode(),
     templateId,
+    email: email || undefined,
+    eventId: eventId || undefined,
+    eventName: eventName || undefined,
     status: "pending",
     assets,
     updatedAt: Date.now(),
@@ -888,13 +1058,24 @@ async function reconcileSessions() {
   persistJobs();
   const matchLocal = (session: { sessionId: string; code: string }) =>
     knownIds.has(session.sessionId) ? session.sessionId : byCode.get(session.code.toLowerCase());
-  for (const session of await listSyncedSessions()) {
+  const synced = await listSyncedSessions();
+  for (const session of synced) {
     const id = matchLocal(session);
     if (id) {
       skipped.delete(id);
       confirmed.add(id);
     }
   }
+  const assignments = await buildLocalEventAssignments(synced);
+  const placeSessions = async () => {
+    if (!assignments.length) return;
+    try {
+      await assignBoothSessions(assignments);
+    } catch (error) {
+      console.warn("[Booth] Could not place sessions into events:", error);
+    }
+  };
+  await placeSessions();
   const queued = new Set(jobs.filter(j => j.status !== "done").map(j => j.sessionId));
   const missing = new Set([...knownIds].filter(id => !confirmed.has(id) && !queued.has(id) && !skipped.has(id)));
   if (!missing.size) return;
@@ -908,6 +1089,7 @@ async function reconcileSessions() {
   if (codes.length) await syncBoothSessionsFromR2({
     sessionIds: [...missing],
     shortCodes: codes.map(([code]) => code),
+    assignments: assignments.filter((item) => codes.some(([code]) => code === item.code)),
   }, session => {
     const id = matchLocal(session);
     if (id && missing.has(id)) {
@@ -937,6 +1119,7 @@ async function reconcileSessions() {
     rebuilt.shortCode = shortCodeFromGalleryUrl(strip.shareableUrl) || rebuilt.shortCode;
     enqueueGalleryUpload(rebuilt);
   }
+  await placeSessions();
   if (pendingUploadCount()) void processPendingUploads();
 }
 
@@ -957,4 +1140,10 @@ export function startUploadQueueWatcher(): void {
       void syncCompletedBoothSessions();
     }
   }, 120000);
+}
+
+if (typeof window !== "undefined") {
+  window.setTimeout(() => {
+    void syncCompletedBoothSessions();
+  }, 1500);
 }

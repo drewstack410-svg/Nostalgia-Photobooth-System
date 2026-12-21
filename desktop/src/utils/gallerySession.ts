@@ -115,6 +115,10 @@ export function gallerySessionPayload(opts: {
   printId?: string;
   gifId?: string;
   galleryUrl?: string;
+  email?: string;
+  eventId?: string;
+  eventName?: string;
+  boothMode?: string;
 }) {
   const photos = (opts.photoIds || []).map((id) => r2PublicUrl(id)).filter(Boolean);
   const videos = [...(opts.videoIds || []), ...(opts.fullVids || [])]
@@ -136,6 +140,10 @@ export function gallerySessionPayload(opts: {
     photos,
     videos,
     galleryUrl: opts.galleryUrl || buildShortGalleryUrl(opts.code),
+    email: String(opts.email || "").trim().toLowerCase(),
+    eventId: String(opts.eventId || "").trim(),
+    eventName: String(opts.eventName || "").trim(),
+    boothMode: String(opts.boothMode || "").trim(),
   };
 }
 
