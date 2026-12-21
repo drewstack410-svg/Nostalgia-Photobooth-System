@@ -43,6 +43,7 @@ try {
     // at build time — one build has to serve every booth in the fleet.
     getBoothConfig: () => ipcRenderer.invoke('booth:get-config'),
     setBoothConfig: (patch) => ipcRenderer.invoke('booth:set-config', patch),
+    getDeviceDetails: () => ipcRenderer.invoke('device:get-details'),
 
     // Templates (custom layouts + built-in overrides) live in a JSON file
     // under userData, NOT localStorage — an imported template carries its

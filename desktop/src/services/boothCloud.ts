@@ -4,7 +4,11 @@
  */
 import { computed, ref } from "vue";
 import { API_BASE_URL } from "@/config/api";
-import { getBoothSettings, saveBoothConfig } from "@/lib/boothConfig";
+import {
+  getBoothSettings,
+  orientationFromViewport,
+  saveBoothConfig,
+} from "@/lib/boothConfig";
 
 const ID_KEY = "nostalgia-firebase-booth-id";
 const TOKEN_KEY = "nostalgia-firebase-booth-token";
@@ -23,12 +27,49 @@ export type BoothUploadStatus = {
   message: string;
 };
 
+export type BoothDeviceDetails = BoothDeviceDetailsShape;
+
+type BoothDeviceDetailsShape = {
+  hostname: string;
+  platform: string;
+  osType: string;
+  osRelease: string;
+  osVersion: string;
+  arch: string;
+  cpuModel: string;
+  cpuCount: number;
+  totalMemoryBytes: number;
+  freeMemoryBytes: number;
+  appVersion: string;
+  electronVersion: string;
+  chromeVersion: string;
+  nodeVersion: string;
+  locale: string;
+  timezone: string;
+  localAddresses: string[];
+  displays: Array<{
+    width: number;
+    height: number;
+    scaleFactor: number;
+    rotation: number;
+    primary: boolean;
+  }>;
+  screenWidth?: number;
+  screenHeight?: number;
+  orientation?: "landscape" | "portrait";
+  kioskId?: string;
+  cameras?: string[];
+  printers?: string[];
+};
+
 export type BoothCloudState = {
   initialized: boolean;
   initializing: boolean;
   id: string;
   name: string;
   error: string;
+  deviceLabel: string;
+  deviceSynced: boolean;
 };
 
 const state = ref<BoothCloudState>({
@@ -37,12 +78,16 @@ const state = ref<BoothCloudState>({
   id: "",
   name: DEFAULT_NAME,
   error: "",
+  deviceLabel: "",
+  deviceSynced: false,
 });
 
 let token = "";
 let initPromise: Promise<BoothCloudState> | null = null;
 let statusTimer: ReturnType<typeof setTimeout> | null = null;
 let lastStatusJson = "";
+let deviceTimer: ReturnType<typeof setInterval> | null = null;
+let lastDeviceJson = "";
 
 export const boothCloud = computed(() => state.value);
 
@@ -134,6 +179,136 @@ async function fetchBooth() {
   return parseResponse(res) as Promise<{ id: string; name: string }>;
 }
 
+function deviceLabel(details: Partial<BoothDeviceDetails> | null | undefined): string {
+  if (!details) return "";
+  const host = String(details.hostname || "").trim();
+  const os = [details.osType, details.osRelease].filter(Boolean).join(" ");
+  const screen =
+    details.screenWidth && details.screenHeight
+      ? `${details.screenWidth}×${details.screenHeight}`
+      : "";
+  return [host, os, screen].filter(Boolean).join(" · ");
+}
+
+async function listCameraLabels(): Promise<string[]> {
+  try {
+    if (!navigator.mediaDevices?.enumerateDevices) return [];
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    return devices
+      .filter((device) => device.kind === "videoinput")
+      .map((device, index) => device.label.trim() || `Camera ${index + 1}`)
+      .slice(0, 12);
+  } catch {
+    return [];
+  }
+}
+
+async function listPrinterNames(): Promise<string[]> {
+  try {
+    const result = await window.electronAPI?.getPrinters?.();
+    return (result?.printers || [])
+      .map((printer) => String(printer.displayName || printer.name || "").trim())
+      .filter(Boolean)
+      .slice(0, 12);
+  } catch {
+    return [];
+  }
+}
+
+async function collectDeviceDetails(): Promise<BoothDeviceDetails> {
+  const fallback: BoothDeviceDetails = {
+    hostname: "",
+    platform: window.electronAPI?.platform || "",
+    osType: "",
+    osRelease: "",
+    osVersion: "",
+    arch: "",
+    cpuModel: "",
+    cpuCount: 0,
+    totalMemoryBytes: 0,
+    freeMemoryBytes: 0,
+    appVersion: "",
+    electronVersion: "",
+    chromeVersion: "",
+    nodeVersion: "",
+    locale: navigator.language || "",
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || "",
+    localAddresses: [],
+    displays: [],
+  };
+
+  let details = fallback;
+  try {
+    const result = await window.electronAPI?.getDeviceDetails?.();
+    if (result?.success && result.details) details = { ...fallback, ...result.details };
+  } catch {
+    /* keep the browser fallback */
+  }
+
+  const settings = getBoothSettings();
+  return {
+    ...details,
+    screenWidth: window.screen?.width || 0,
+    screenHeight: window.screen?.height || 0,
+    orientation: orientationFromViewport(),
+    kioskId: settings.kioskId || "",
+    cameras: await listCameraLabels(),
+    printers: await listPrinterNames(),
+  };
+}
+
+function startDeviceDetailSync() {
+  if (deviceTimer) return;
+  void syncBoothDeviceDetails();
+  deviceTimer = setInterval(() => {
+    void syncBoothDeviceDetails();
+  }, 5 * 60 * 1000);
+}
+
+export async function syncBoothDeviceDetails(): Promise<string> {
+  if (!state.value.initialized || !token) {
+    await initializeBoothCloud();
+  }
+  if (!state.value.initialized || !token) return state.value.deviceLabel;
+
+  try {
+    const details = await collectDeviceDetails();
+    const json = JSON.stringify(details);
+    state.value = {
+      ...state.value,
+      deviceLabel: deviceLabel(details),
+    };
+    if (json === lastDeviceJson && state.value.deviceSynced) {
+      return state.value.deviceLabel;
+    }
+
+    const res = await fetch(`${API_BASE_URL}/api/booths/me/device`, {
+      method: "PUT",
+      headers: boothHeaders(),
+      body: json,
+    });
+    const remote = (await parseResponse(res)) as {
+      device?: BoothDeviceDetails | null;
+    };
+    lastDeviceJson = json;
+    state.value = {
+      ...state.value,
+      deviceLabel: deviceLabel(remote.device || details),
+      deviceSynced: true,
+      error: "",
+    };
+    return state.value.deviceLabel;
+  } catch (error) {
+    lastDeviceJson = "";
+    state.value = { ...state.value, deviceSynced: false };
+    console.warn(
+      "[Booth] Could not write device details to Firebase:",
+      error instanceof Error ? error.message : error,
+    );
+    return state.value.deviceLabel;
+  }
+}
+
 export async function initializeBoothCloud(): Promise<BoothCloudState> {
   if (state.value.initialized && state.value.id && token) return state.value;
   if (initPromise) return initPromise;
@@ -156,12 +331,14 @@ export async function initializeBoothCloud(): Promise<BoothCloudState> {
           const remote = await fetchBooth();
           await persistIdentity(remote.id, stored.token, remote.name);
           state.value = {
+            ...state.value,
             initialized: true,
             initializing: false,
             id: remote.id,
             name: remote.name,
             error: "",
           };
+          startDeviceDetailSync();
           return state.value;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -175,12 +352,14 @@ export async function initializeBoothCloud(): Promise<BoothCloudState> {
       token = created.token;
       await persistIdentity(created.id, created.token, created.name);
       state.value = {
+        ...state.value,
         initialized: true,
         initializing: false,
         id: created.id,
         name: created.name,
         error: "",
       };
+      startDeviceDetailSync();
       return state.value;
     } catch (error) {
       const message =
@@ -190,6 +369,7 @@ export async function initializeBoothCloud(): Promise<BoothCloudState> {
         initialized: false,
         initializing: false,
         error: message,
+        deviceSynced: false,
       };
       return state.value;
     } finally {

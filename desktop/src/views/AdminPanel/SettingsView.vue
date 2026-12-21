@@ -24,6 +24,7 @@ import { applyBoothConfig, saveBoothConfig } from "@/lib/boothConfig";
 import {
   boothCloud,
   initializeBoothCloud,
+  syncBoothDeviceDetails,
   updateBoothName,
 } from "@/services/boothCloud";
 import {
@@ -101,6 +102,7 @@ const boothIdInput = ref("");
 const pocketBaseInput = ref("");
 const boothNameInput = ref("");
 const firebaseBoothId = ref("");
+const boothDeviceLabel = ref("");
 const boothSaved = ref(false);
 const boothSaveError = ref("");
 
@@ -117,6 +119,7 @@ onMounted(async () => {
   const cloud = await initializeBoothCloud();
   firebaseBoothId.value = cloud.id;
   boothNameInput.value = cloud.name || cfg.boothName || "";
+  boothDeviceLabel.value = (await syncBoothDeviceDetails()) || boothCloud.value.deviceLabel;
 });
 
 async function saveBooth() {
@@ -137,6 +140,8 @@ async function saveBooth() {
     const savedName = await updateBoothName(boothNameInput.value);
     boothNameInput.value = savedName;
     firebaseBoothId.value = boothCloud.value.id;
+    boothDeviceLabel.value =
+      (await syncBoothDeviceDetails()) || boothCloud.value.deviceLabel;
     boothSaved.value = true;
     setTimeout(() => (boothSaved.value = false), 2000);
   } catch (error) {
@@ -2866,6 +2871,15 @@ function templatePriceLabel(id: string): string {
                 <span>Firebase booth ID</span>
                 <input
                   :value="firebaseBoothId || 'Created on first launch'"
+                  type="text"
+                  readonly
+                  spellcheck="false"
+                />
+              </label>
+              <label class="booth-field">
+                <span>Device on Firebase</span>
+                <input
+                  :value="boothDeviceLabel || (boothCloud.deviceSynced ? 'Saved' : 'Waiting for this machine')"
                   type="text"
                   readonly
                   spellcheck="false"

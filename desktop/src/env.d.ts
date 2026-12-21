@@ -120,6 +120,41 @@ interface TemplateLoadResult {
   error?: string;
 }
 
+interface BoothDeviceDisplay {
+  width: number;
+  height: number;
+  scaleFactor: number;
+  rotation: number;
+  primary: boolean;
+}
+
+interface BoothDeviceDetails {
+  hostname: string;
+  platform: string;
+  osType: string;
+  osRelease: string;
+  osVersion: string;
+  arch: string;
+  cpuModel: string;
+  cpuCount: number;
+  totalMemoryBytes: number;
+  freeMemoryBytes: number;
+  appVersion: string;
+  electronVersion: string;
+  chromeVersion: string;
+  nodeVersion: string;
+  locale: string;
+  timezone: string;
+  localAddresses: string[];
+  displays: BoothDeviceDisplay[];
+  screenWidth?: number;
+  screenHeight?: number;
+  orientation?: "landscape" | "portrait";
+  kioskId?: string;
+  cameras?: string[];
+  printers?: string[];
+}
+
 interface BoothConfigValues {
   /** Identifies this booth in PocketBase (`kiosk_id` on every record). */
   kioskId: string;
@@ -214,6 +249,11 @@ interface ElectronAPI {
    */
   getBoothConfig: () => Promise<BoothConfig>;
   setBoothConfig: (patch: Partial<BoothConfigValues>) => Promise<BoothConfig>;
+  getDeviceDetails?: () => Promise<{
+    success: boolean;
+    details?: BoothDeviceDetails;
+    error?: string;
+  }>;
   /**
    * Templates live in userData/templates.json rather than localStorage —
    * imported artwork is base64 and overruns the ~5MB origin quota, after

@@ -8,6 +8,7 @@ const paymentMiddleware = require('./paymentMiddleware');
 const pocketbaseServer = require('./pocketbaseServer');
 const r2 = require('./r2Upload');
 const { normalizeQuicktimeToMp4 } = require('./quicktimeMp4');
+const { readDeviceDetails } = require('./deviceDetails');
 
 // Must be set before app ready. Packaged kiosks often sit on the GPU
 // blocklist or have no Quick Sync driver; without these switches
@@ -1465,6 +1466,15 @@ function readBoothConfig() {
     return {};
   }
 }
+
+ipcMain.handle("device:get-details", async () => {
+  try {
+    return { success: true, details: readDeviceDetails({ app, screen }) };
+  } catch (error) {
+    console.error("[Device] Could not read device details:", error);
+    return { success: false, error: error.message };
+  }
+});
 
 ipcMain.handle("booth:get-config", async () => {
   const cfg = readBoothConfig();

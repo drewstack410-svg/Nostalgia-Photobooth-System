@@ -19,12 +19,44 @@ function normalizeName(value) {
   return name.slice(0, 80) || DEFAULT_BOOTH_NAME;
 }
 
+function publicDevice(device) {
+  if (!device || typeof device !== 'object') return null;
+  return {
+    hostname: device.hostname || '',
+    platform: device.platform || '',
+    osType: device.osType || '',
+    osRelease: device.osRelease || '',
+    osVersion: device.osVersion || '',
+    arch: device.arch || '',
+    cpuModel: device.cpuModel || '',
+    cpuCount: Number(device.cpuCount) || 0,
+    totalMemoryBytes: Number(device.totalMemoryBytes) || 0,
+    freeMemoryBytes: Number(device.freeMemoryBytes) || 0,
+    appVersion: device.appVersion || '',
+    electronVersion: device.electronVersion || '',
+    chromeVersion: device.chromeVersion || '',
+    nodeVersion: device.nodeVersion || '',
+    locale: device.locale || '',
+    timezone: device.timezone || '',
+    localAddresses: Array.isArray(device.localAddresses) ? device.localAddresses : [],
+    displays: Array.isArray(device.displays) ? device.displays : [],
+    screenWidth: Number(device.screenWidth) || 0,
+    screenHeight: Number(device.screenHeight) || 0,
+    orientation: device.orientation || '',
+    kioskId: device.kioskId || '',
+    cameras: Array.isArray(device.cameras) ? device.cameras : [],
+    printers: Array.isArray(device.printers) ? device.printers : [],
+    updatedAt: device.updatedAt?.toDate?.()?.toISOString?.() || device.updatedAt || null,
+  };
+}
+
 function publicBooth(id, data = {}) {
   return {
     id,
     name: data.name || DEFAULT_BOOTH_NAME,
     createdAt: data.createdAt?.toDate?.()?.toISOString?.() || data.createdAt || null,
     updatedAt: data.updatedAt?.toDate?.()?.toISOString?.() || data.updatedAt || null,
+    device: publicDevice(data.device),
     upload: data.upload || {
       status: 'idle',
       progress: 0,
@@ -58,6 +90,66 @@ function clampProgress(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return 0;
   return Math.min(100, Math.max(0, Math.round(n)));
+}
+
+function clipText(value, max) {
+  return String(value || '').trim().slice(0, max);
+}
+
+function clipList(value, maxItems, maxLen) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .map((item) => clipText(item, maxLen))
+    .filter(Boolean)
+    .slice(0, maxItems);
+}
+
+function clampInt(value, max) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(Math.floor(n), max);
+}
+
+function normalizeDisplays(value) {
+  if (!Array.isArray(value)) return [];
+  return value.slice(0, 8).map((display) => ({
+    width: clampInt(display?.width, 20000),
+    height: clampInt(display?.height, 20000),
+    scaleFactor: Math.min(8, Math.max(0, Number(display?.scaleFactor) || 1)),
+    rotation: clampInt(display?.rotation, 360),
+    primary: Boolean(display?.primary),
+  }));
+}
+
+function normalizeDevice(body = {}) {
+  const orientation = body.orientation === 'portrait' ? 'portrait' : 'landscape';
+  return {
+    hostname: clipText(body.hostname, 80),
+    platform: clipText(body.platform, 32),
+    osType: clipText(body.osType, 40),
+    osRelease: clipText(body.osRelease, 40),
+    osVersion: clipText(body.osVersion, 80),
+    arch: clipText(body.arch, 16),
+    cpuModel: clipText(body.cpuModel, 120),
+    cpuCount: clampInt(body.cpuCount, 256),
+    totalMemoryBytes: clampInt(body.totalMemoryBytes, Number.MAX_SAFE_INTEGER),
+    freeMemoryBytes: clampInt(body.freeMemoryBytes, Number.MAX_SAFE_INTEGER),
+    appVersion: clipText(body.appVersion, 32),
+    electronVersion: clipText(body.electronVersion, 32),
+    chromeVersion: clipText(body.chromeVersion, 32),
+    nodeVersion: clipText(body.nodeVersion, 32),
+    locale: clipText(body.locale, 24),
+    timezone: clipText(body.timezone, 64),
+    localAddresses: clipList(body.localAddresses, 8, 64),
+    displays: normalizeDisplays(body.displays),
+    screenWidth: clampInt(body.screenWidth, 20000),
+    screenHeight: clampInt(body.screenHeight, 20000),
+    orientation,
+    kioskId: clipText(body.kioskId, 80),
+    cameras: clipList(body.cameras, 12, 120),
+    printers: clipList(body.printers, 12, 120),
+    updatedAt: FieldValue.serverTimestamp(),
+  };
 }
 
 function normalizeUploadStatus(body = {}) {
@@ -173,6 +265,38 @@ async function updateMe(req, res) {
 }
 
 /**
+ * PUT /api/booths/me/device
+ * Stores this machine's details on the booth document.
+ */
+async function updateDevice(req, res) {
+  try {
+    const device = normalizeDevice(req.body || {});
+    if (!device.hostname && !device.platform) {
+      return res.status(400).json({
+        success: false,
+        error: 'Device details are required.',
+      });
+    }
+
+    await req.boothRef.update({
+      device,
+      lastSeenAt: FieldValue.serverTimestamp(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    const snap = await req.boothRef.get();
+    return res.json({
+      success: true,
+      data: publicBooth(snap.id, snap.data()),
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      error: error.message || 'Failed to update device details.',
+    });
+  }
+}
+
+/**
  * PUT /api/booths/me/upload-status
  * Writes the current session-upload status for this booth.
  */
@@ -200,6 +324,7 @@ module.exports = {
   register,
   getMe,
   updateMe,
+  updateDevice,
   updateUploadStatus,
   hashToken,
 };
