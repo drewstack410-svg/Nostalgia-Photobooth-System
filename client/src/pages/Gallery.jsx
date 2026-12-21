@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Box,
   Button,
@@ -26,22 +26,7 @@ import { fetchBoothSessions, fetchGalleryBooths, fetchGallerySessions } from '..
 import SessionDialog from '../components/SessionDialog';
 import SessionQr from '../components/SessionQr';
 
-async function loadAllSessions(token, signal, publish) {
-  let offset = 0;
-  let first = true;
-  while (!signal.aborted) {
-    const page = await fetchGallerySessions(
-      token,
-      AbortSignal.any([signal, AbortSignal.timeout(20000)]),
-      { limit: 6, offset, preview: true },
-    );
-    if (signal.aborted) return;
-    if (page.sessions.length || first) publish(page.sessions, first);
-    first = false;
-    if (!(page.nextOffset > offset)) break;
-    offset = Number(page.nextOffset);
-  }
-}
+const PAGE_SIZE = 8;
 const MEDIA_FILTERS = [
   { value: 'all', label: 'All media' },
   { value: 'photos', label: 'Photos' },
@@ -171,6 +156,20 @@ function LoadingImage({ image, alt, sx, onError }) {
   );
 }
 
+function useNearEnd(enabled, onNearEnd) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const node = ref.current;
+    if (!enabled || !node) return undefined;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) onNearEnd();
+    }, { rootMargin: '240px 0px' });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [enabled, onNearEnd]);
+  return ref;
+}
+
 function BoothThumbnail({ images = [] }) {
   const [index, setIndex] = useState(0);
   return images[index] ? (
@@ -261,12 +260,18 @@ function Gallery() {
   const [query, setQuery] = useState('');
   const [day, setDay] = useState('');
   const [mediaFilter, setMediaFilter] = useState('all');
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [hasMorePages, setHasMorePages] = useState(false);
+  const pageOffset = useRef(0);
+  const paging = useRef(false);
+  const loadAbort = useRef(null);
 
   useEffect(() => {
     setQuery('');
     setDay('');
     setMediaFilter('all');
     setSelected(null);
+    setVisibleCount(PAGE_SIZE);
   }, [selectedBoothId, allSessions]);
 
   useEffect(() => {
@@ -286,7 +291,11 @@ function Gallery() {
     const cachedSessions = Array.isArray(cached?.sessions) ? cached.sessions : [];
     const ready = cachedSessions.length > 0;
     setLoading(!ready);
-    setLoadingMore(allSessions || (ready && cachedSessions.length < cached.booth?.sessionCount));
+    setLoadingMore(false);
+    setHasMorePages(false);
+    pageOffset.current = 0;
+    paging.current = false;
+    loadAbort.current = controller;
     setError('');
 
     setSessions(cachedSessions);
@@ -294,27 +303,22 @@ function Gallery() {
     let displayed = ready;
     const timed = (ms) => AbortSignal.any([controller.signal, AbortSignal.timeout(ms)]);
     const load = allSessions
-      ? loadAllSessions(token, controller.signal, (batch, replace) => {
+      ? fetchGallerySessions(token, timed(20000), { limit: PAGE_SIZE, offset: 0, preview: true }).then((page) => {
+          if (cancelled) return;
           displayed = true;
-          setSessions(previous => replace ? batch : previous.concat(batch));
+          setSessions(page.sessions);
+          pageOffset.current = page.nextOffset || page.sessions.length;
+          setHasMorePages(page.nextOffset > 0);
           setLoading(false);
-          setLoadingMore(true);
         })
       : selectedBoothId
-      ? fetchBoothSessions(token, selectedBoothId, timed(15000), true).then(async (result) => {
+      ? fetchBoothSessions(token, selectedBoothId, timed(15000), true).then((result) => {
           if (cancelled) return;
           previews.current.set(selectedBoothId, result);
           setSelectedBooth(result.booth);
           setSessions(result.sessions);
-          setLoadingMore(false);
           setLoading(false);
           displayed = true;
-          if (!result.sessions.length) return;
-          const verified = await fetchBoothSessions(token, selectedBoothId, timed(60000));
-          if (cancelled) return;
-          previews.current.set(selectedBoothId, verified);
-          setSessions(verified.sessions);
-          setSelected(current => current && verified.sessions.find(item => item.code === current.code) || null);
         })
       : fetchGalleryBooths(token, timed(15000)).then((result) => {
           if (cancelled) return;
@@ -382,6 +386,62 @@ function Gallery() {
     });
   }, [sessions, query, mediaFilter, day]);
 
+  const visibleSessions = filteredSessions.slice(0, visibleCount);
+  const visibleBooths = filteredBooths.slice(0, visibleCount);
+  const filtering = Boolean(query.trim() || day || mediaFilter !== 'all');
+  const canRevealMore = showSessions
+    ? visibleCount < filteredSessions.length || (allSessions && hasMorePages)
+    : visibleCount < filteredBooths.length;
+
+  const loadNextPage = useCallback(() => {
+    if (!allSessions || !hasMorePages || paging.current || !token) return;
+    const controller = loadAbort.current;
+    const offset = pageOffset.current;
+    paging.current = true;
+    setLoadingMore(true);
+    fetchGallerySessions(
+      token,
+      AbortSignal.any([controller?.signal, AbortSignal.timeout(20000)].filter(Boolean)),
+      { limit: PAGE_SIZE, offset, preview: true },
+    ).then((page) => {
+      if (controller?.signal.aborted) return;
+      setSessions((previous) => previous.concat(page.sessions));
+      pageOffset.current = page.nextOffset ?? offset + page.sessions.length;
+      setHasMorePages(page.nextOffset != null);
+      setVisibleCount((count) => count + PAGE_SIZE);
+    }).catch((err) => {
+      if (err.name !== 'AbortError') console.warn('Gallery page incomplete:', err.message);
+    }).finally(() => {
+      paging.current = false;
+      if (!controller?.signal.aborted) setLoadingMore(false);
+    });
+  }, [allSessions, hasMorePages, token]);
+
+  const revealMore = useCallback(() => {
+    if (showSessions && visibleCount < filteredSessions.length) {
+      setVisibleCount((count) => count + PAGE_SIZE);
+      return;
+    }
+    if (!showSessions && visibleCount < filteredBooths.length) {
+      setVisibleCount((count) => count + PAGE_SIZE);
+      return;
+    }
+    loadNextPage();
+  }, [showSessions, visibleCount, filteredSessions.length, filteredBooths.length, loadNextPage]);
+
+  const sentinelRef = useNearEnd(canRevealMore && !loading && !loadingMore, revealMore);
+
+  useEffect(() => {
+    if (!allSessions || !filtering || !hasMorePages || loading || loadingMore) return;
+    loadNextPage();
+  }, [allSessions, filtering, hasMorePages, loading, loadingMore, loadNextPage]);
+
+  useEffect(() => {
+    if (!canRevealMore || loading || loadingMore) return;
+    const node = sentinelRef.current;
+    if (node && node.getBoundingClientRect().top < window.innerHeight + 240) revealMore();
+  }, [canRevealMore, loading, loadingMore, revealMore, sentinelRef, visibleSessions.length, visibleBooths.length]);
+
   return (
     <Box
       sx={{
@@ -430,8 +490,8 @@ function Gallery() {
           <Typography variant="body2" color="text.secondary" sx={{ mt: 0.25, fontSize: '1.02rem' }}>
             {showSessions
               ? day || query.trim() || mediaFilter !== 'all'
-                ? `${filteredSessions.length} of ${sessions.length} session${sessions.length === 1 ? '' : 's'}`
-                : `${sessions.length} session${sessions.length === 1 ? '' : 's'}`
+                ? `${filteredSessions.length} of ${sessions.length}${hasMorePages ? '+' : ''} session${sessions.length === 1 ? '' : 's'}`
+                : `${sessions.length}${hasMorePages ? '+' : ''} session${sessions.length === 1 && !hasMorePages ? '' : 's'}`
               : day || query.trim()
                 ? `${filteredBooths.length} of ${booths.length} photobooth${booths.length === 1 ? '' : 's'}`
                 : `${booths.length} photobooth${booths.length === 1 ? '' : 's'}`}
@@ -442,11 +502,20 @@ function Gallery() {
       {!loading && !error && (showSessions ? sessions.length > 0 : booths.length > 0) ? (
         <GalleryToolbar
           day={day}
-          setDay={setDay}
+          setDay={(value) => {
+            setDay(value);
+            setVisibleCount(PAGE_SIZE);
+          }}
           query={query}
-          onQueryChange={setQuery}
+          onQueryChange={(value) => {
+            setQuery(value);
+            setVisibleCount(PAGE_SIZE);
+          }}
           filter={mediaFilter}
-          onFilterChange={setMediaFilter}
+          onFilterChange={(value) => {
+            setMediaFilter(value);
+            setVisibleCount(PAGE_SIZE);
+          }}
           searchPlaceholder={showSessions ? 'Search sessions' : 'Search photobooths'}
           showMediaFilter={showSessions}
         />
@@ -482,6 +551,11 @@ function Gallery() {
             }
           />
         ) : filteredSessions.length === 0 ? (
+          allSessions && (hasMorePages || loadingMore) ? (
+            <Box sx={gridSx} role="status" aria-label="Loading sessions">
+              <GallerySkeletons sessions count={4} />
+            </Box>
+          ) : (
           <EmptyState
             title="No matching sessions"
             detail="Try another search or filter."
@@ -491,9 +565,10 @@ function Gallery() {
               />
             }
           />
+          )
         ) : (
           <Box sx={gridSx}>
-            {filteredSessions.map((session) => (
+            {visibleSessions.map((session) => (
               <Card
                 key={session.code}
                 elevation={0}
@@ -576,11 +651,12 @@ function Gallery() {
                       </Typography>
                     </CardContent>
                   </CardActionArea>
-                  <SessionQr session={session} size={64} queued />
+                  <SessionQr key={session.code} session={session} size={64} queued />
                 </Box>
               </Card>
             ))}
             {loadingMore && <GallerySkeletons sessions count={4} />}
+            {(canRevealMore || loadingMore) ? <Box ref={sentinelRef} sx={{ gridColumn: '1 / -1', height: 8 }} /> : null}
           </Box>
         )
       ) : booths.length === 0 ? (
@@ -605,7 +681,7 @@ function Gallery() {
         />
       ) : (
         <Box sx={gridSx}>
-          {filteredBooths.map((booth) => (
+          {visibleBooths.map((booth) => (
             <Card
               key={booth.id}
               elevation={0}
@@ -659,6 +735,7 @@ function Gallery() {
               </CardActionArea>
             </Card>
           ))}
+          {(canRevealMore || loadingMore) ? <Box ref={sentinelRef} sx={{ gridColumn: '1 / -1', height: 8 }} /> : null}
         </Box>
       )}
 

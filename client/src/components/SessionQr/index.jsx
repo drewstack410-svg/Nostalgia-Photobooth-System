@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import PropTypes from 'prop-types';
 import { Box, Dialog, IconButton, Skeleton } from '@mui/material';
 import CloseIcon from '@mui/icons-material/Close';
@@ -8,11 +8,23 @@ function SessionQr({ session, size = 72, fullscreen = true, queued = false }) {
   const url = sessionGalleryUrl(session);
   const [src, setSrc] = useState('');
   const [open, setOpen] = useState(false);
+  const [near, setNear] = useState(!queued);
+  const hostRef = useRef(null);
+
+  useEffect(() => {
+    if (!queued) return undefined;
+    const node = hostRef.current;
+    if (!node) return undefined;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.isIntersecting) setNear(true);
+    }, { rootMargin: '180px 0px' });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [queued, url]);
 
   useEffect(() => {
     let cancelled = false;
-    setSrc('');
-    if (!url) return undefined;
+    if (!url || !near) return undefined;
     encodeSessionQr(url, size > 120 ? 600 : 240, queued)
       .then((dataUrl) => {
         if (!cancelled) setSrc(dataUrl);
@@ -23,7 +35,7 @@ function SessionQr({ session, size = 72, fullscreen = true, queued = false }) {
     return () => {
       cancelled = true;
     };
-  }, [url, size, queued]);
+  }, [url, size, queued, near]);
 
   if (!url) return null;
 
@@ -39,7 +51,7 @@ function SessionQr({ session, size = 72, fullscreen = true, queued = false }) {
   );
 
   return (
-    <>
+    <Box ref={hostRef} sx={{ lineHeight: 0, flexShrink: 0 }}>
       {fullscreen ? (
         <Box
           component="button"
@@ -92,7 +104,7 @@ function SessionQr({ session, size = 72, fullscreen = true, queued = false }) {
           ) : null}
         </Dialog>
       ) : null}
-    </>
+    </Box>
   );
 }
 
