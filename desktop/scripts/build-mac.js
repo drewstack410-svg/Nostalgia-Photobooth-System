@@ -15,7 +15,10 @@ if (process.platform !== "darwin") {
 }
 
 const root = path.join(__dirname, "..");
-const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+process.env.VITE_USE_VERCEL = "true";
+process.env.VITE_VERCEL_API_URL =
+  process.env.VITE_VERCEL_API_URL ||
+  "https://nostalgia-photobooth-system-server.vercel.app";
 const run = (args) => {
   const r = spawnSync(process.execPath, args, {
     cwd: root,
