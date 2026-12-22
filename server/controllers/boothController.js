@@ -8,6 +8,7 @@ const { getFirestore, FieldValue } = require('firebase-admin/firestore');
 const { firebaseAdminApp } = require('../config/firebaseAdmin');
 const { syncGalleryCodes, readSessionMediaByCodes, mediaInventory, availableMedia, verifyUpload } = require('../services/r2Sessions');
 const { getR2Config } = require('../config/r2');
+const { sendSessionGalleryEmail } = require('../services/mail');
 
 const BOOTHS = 'booths';
 const DEFAULT_BOOTH_NAME = 'Nostalgia Photobooth';
@@ -588,16 +589,24 @@ async function listBoothSessions(req, res) {
   }
 }
 
-async function writeBoothSession(boothRef, body, urls) {
+async function writeBoothSession(boothRef, body, urls, options = {}) {
   const normalized = normalizeSession(body);
   if (!normalized.code) {
     const error = new Error('Session code is required.');
     error.status = 400;
     throw error;
   }
-  const session = urls ? availableMedia(normalized, urls) : await verifyUpload(normalized);
+  let session = urls ? availableMedia(normalized, urls) : await verifyUpload(normalized);
+  if (!urls && normalized.printUrl && !session.printUrl) {
+    session = await verifyUpload(normalized);
+  }
   if (!session.photos.length && !session.videos.length && !session.printUrl) {
     const error = new Error('No session photos, strip or videos found in R2.');
+    error.status = 400;
+    throw error;
+  }
+  if (options.requireOutput && !session.printUrl) {
+    const error = new Error('Print output is required.');
     error.status = 400;
     throw error;
   }
@@ -614,23 +623,32 @@ async function writeBoothSession(boothRef, body, urls) {
   const email = session.email
     || (existing.exists ? normalizeEmail(existing.data()?.email) : '')
     || normalizeEmail(located?.data?.email);
+  const created = !existing.exists && !located;
+  if (options.requireEmail && created && !email) {
+    const error = new Error('Guest email is required.');
+    error.status = 400;
+    throw error;
+  }
   await eventRef.set({
     name: eventName,
     ...(boothMode ? { mode: boothMode } : {}),
     updatedAt: FieldValue.serverTimestamp(),
     ...(eventSnap.exists ? {} : { createdAt: FieldValue.serverTimestamp() }),
   }, { merge: true });
+  const priorSentAt = existing.exists
+    ? existing.data()?.emailSentAt
+    : located?.data?.emailSentAt;
   await ref.set({
     ...session,
     eventId,
     eventName,
     boothMode,
     email,
+    ...(priorSentAt ? { emailSentAt: priorSentAt } : {}),
     updatedAt: FieldValue.serverTimestamp(),
   });
   await removeSessionCopies(copies, ref.path);
 
-  const created = !existing.exists && !located;
   if (created) {
     await eventRef.update({
       sessionCount: FieldValue.increment(1),
@@ -654,13 +672,48 @@ async function writeBoothSession(boothRef, body, urls) {
   return publicSession(snap.id, snap.data());
 }
 
+async function deliverSessionEmail(boothRef, session, boothName) {
+  const email = normalizeEmail(session?.email);
+  const code = normalizeSessionCode(session?.code);
+  if (!email || !code) {
+    const error = new Error('Guest email is required.');
+    error.status = 400;
+    throw error;
+  }
+
+  const copies = await findBoothSessionCopies(boothRef, code);
+  const located = copies.find((copy) => copy.ref) || copies[0] || null;
+  if (located?.data?.emailSentAt) return;
+
+  try {
+    await sendSessionGalleryEmail({
+      to: email,
+      galleryUrl: session.galleryUrl,
+      code,
+      boothName,
+    });
+  } catch (error) {
+    if (!error.status) error.status = 502;
+    throw error;
+  }
+
+  const targets = copies.length ? copies : [];
+  await Promise.all(targets.map((copy) => copy.ref.set({
+    emailSentAt: FieldValue.serverTimestamp(),
+  }, { merge: true })));
+}
+
 /**
  * PUT /api/booths/me/sessions
  * Stores one completed gallery session on this booth in Firebase.
  */
 async function upsertSession(req, res) {
   try {
-    const session = await writeBoothSession(req.boothRef, req.body || {});
+    const session = await writeBoothSession(req.boothRef, req.body || {}, null, {
+      requireOutput: true,
+      requireEmail: true,
+    });
+    await deliverSessionEmail(req.boothRef, session, req.booth?.name);
     return res.json({
       success: true,
       data: session,
@@ -827,6 +880,7 @@ async function syncSessionsFromR2(req, res) {
           ...session,
           sessionId: match.sessionId || assignment?.sessionId || '',
           ...(assignment || {}),
+          email: assignment?.email || session.email || '',
         });
         saved.push(record);
         send({ session: { code: record.code, sessionId: record.sessionId } });
@@ -1062,6 +1116,7 @@ async function assignSessions(req, res) {
         eventId,
         eventName,
         boothMode,
+        email: normalizeEmail(item?.email) || normalizeEmail(source.data?.email),
         updatedAt: FieldValue.serverTimestamp(),
       }, { merge: true });
       await removeSessionCopies(copies, target.path);

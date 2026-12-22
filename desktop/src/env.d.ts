@@ -261,6 +261,7 @@ interface ElectronAPI {
       eventId?: string;
       eventName?: string;
       boothMode?: string;
+      email?: string;
     }>
   >;
   listSessionFiles?: (

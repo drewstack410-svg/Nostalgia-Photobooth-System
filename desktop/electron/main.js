@@ -1897,6 +1897,7 @@ ipcMain.handle("list-local-sessions", async () => {
               eventId: String(parsed.eventId || "").trim(),
               eventName: String(parsed.eventName || "").trim(),
               boothMode: String(parsed.boothMode || "").trim(),
+              email: String(parsed.email || "").trim().toLowerCase(),
             });
           }
         } catch (error) {

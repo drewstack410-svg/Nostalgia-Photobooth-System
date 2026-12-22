@@ -34,6 +34,8 @@ const STORAGE_KEY = "nostalgia-pending-uploads";
 const PING_TIMEOUT_MS = 4_000;
 const FILE_UPLOAD_TIMEOUT_MS = 90_000;
 const AUTO_RESUME_MS = 20_000;
+/** Sessions saved after guest email became required. Older folders may omit it. */
+const EMAIL_REQUIRED_AFTER = Date.parse("2026-12-21T00:00:00+08:00");
 
 export type GalleryAssetKind =
   | "photo"
@@ -421,10 +423,19 @@ export async function processSessionUpload(sessionId: string): Promise<boolean> 
 
   try {
     if (job.pendingPublication) {
-      await publishBoothSession(job.pendingPublication);
+      const email = await resolveJobEmail(job);
+      const publication = {
+        ...job.pendingPublication,
+        email: email || job.pendingPublication.email || "",
+      };
+      if (!publication.printUrl) throw new Error("Print output is required");
+      if (!normalizeSessionEmail(publication.email) && job.sessionTs >= EMAIL_REQUIRED_AFTER) {
+        throw new Error("Guest email is required");
+      }
+      await publishBoothSession(publication);
       confirmed.add(sessionId);
       stampStrips(sessionId, "done", job.shareableUrl);
-      patchJob(sessionId, { status: "done", pendingPublication: undefined });
+      patchJob(sessionId, { status: "done", pendingPublication: undefined, email: publication.email || job.email });
       return true;
     }
     const photoIds: string[] = [];
@@ -522,17 +533,23 @@ export async function processSessionUpload(sessionId: string): Promise<boolean> 
       throw new Error("Gallery manifest upload failed");
     }
 
+    const email = await resolveJobEmail(job);
+    if (!printId) throw new Error("Print output is required");
+    if (!email && (job.sessionTs || 0) >= EMAIL_REQUIRED_AFTER) {
+      throw new Error("Guest email is required");
+    }
     const pendingPublication = gallerySessionPayload({
       code: job.shortCode, sessionId,
       createdAt: new Date(job.sessionTs || Date.now()).toISOString(),
       photoIds: photoIds.length ? photoIds : fullStillIds,
       videoIds: stripIds, fullVids, printId, gifId, galleryUrl: shareableUrl,
-      email: job.email,
+      email,
       eventId: job.eventId,
       eventName: job.eventName,
       boothMode: job.boothMode,
     });
-    patchJob(sessionId, { pendingPublication, shareableUrl });
+    if (!pendingPublication.printUrl) throw new Error("Print output is required");
+    patchJob(sessionId, { pendingPublication, shareableUrl, email: email || undefined });
     await publishBoothSession(pendingPublication);
     confirmed.add(sessionId);
     const store = usePhotoboothStore();
@@ -705,6 +722,22 @@ function matchLocalEvent(
   })) || null;
 }
 
+function normalizeSessionEmail(value: unknown) {
+  const email = String(value || "").trim().toLowerCase();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : "";
+}
+
+async function resolveJobEmail(job: GalleryUploadJob) {
+  const direct = normalizeSessionEmail(job.email);
+  if (direct) return direct;
+  if (job.sessionFolder) {
+    const meta = await readLocalSessionMeta(job.sessionFolder);
+    const fromDisk = normalizeSessionEmail(meta.email);
+    if (fromDisk) return fromDisk;
+  }
+  return normalizeSessionEmail(usePaymentStore().guestEmail);
+}
+
 async function readLocalSessionMeta(folder: string) {
   try {
     const meta = await window.electronAPI?.readSessionFile?.(`${folder}/session.json`);
@@ -764,12 +797,14 @@ async function buildLocalEventAssignments(
     const boothMode = [meta.boothMode, item?.boothMode, job?.boothMode, event.mode]
       .map((value) => String(value || ""))
       .find((value) => isBoothMode(value)) || "";
+    const email = normalizeSessionEmail(meta.email || item?.email || job?.email);
     assignments.push({
       code: session.code,
       sessionId: sessionId || item?.sessionId || "",
       eventId: event.id,
       eventName: event.name,
       boothMode,
+      ...(email ? { email } : {}),
     });
   }
   return assignments;

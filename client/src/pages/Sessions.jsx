@@ -344,6 +344,9 @@ function Sessions() {
                       <Typography variant="body2" color="text.secondary" sx={cardMetaSx} noWrap>
                         {[formatShortDate(session.createdAt), mediaSummary(session)].filter(Boolean).join(' · ')}
                       </Typography>
+                      <Typography variant="body2" color="text.secondary" sx={cardMetaSx} noWrap>
+                        {session.email || 'N/A'}
+                      </Typography>
                     </CardContent>
                   </CardActionArea>
                   <SessionQr key={session.code} session={session} size={qrSize} queued />

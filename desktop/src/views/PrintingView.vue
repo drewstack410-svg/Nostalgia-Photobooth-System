@@ -1195,6 +1195,7 @@ async function saveComposite() {
   // still running, and that screen must be able to tell "this guest's photos
   // aren't ready yet" apart from "here are the last guest's photos".
   const sessionTs = Date.now();
+  const guestEmail = String(usePaymentStore().guestEmail || "").trim().toLowerCase();
   store.beginQrSession(`session_${sessionTs}`);
 
   try {
@@ -1547,7 +1548,7 @@ async function saveComposite() {
               templateId: templateId || null,
               boothMode: boothMode || null,
               createdAt: sessionTs,
-              email: usePaymentStore().guestEmail || null,
+              email: guestEmail || null,
               eventId: useGalleryEventsStore().activeEvent?.id || null,
               eventName: useGalleryEventsStore().activeEvent?.name || null,
             }),
@@ -1686,6 +1687,12 @@ async function saveComposite() {
         console.warn("[Save] Couldn't add composite preview strip:", e);
       }
 
+      if (!guestEmail) {
+        console.warn("[Save] Guest email missing — Firebase publish will wait until the email is on the session");
+      }
+      if (!assets.some((asset) => asset.kind === "print")) {
+        console.warn("[Save] Print output missing — session will not be published without the strip");
+      }
       const uploadedOk = assets.length
         ? await submitGalleryUpload({
             sessionId,
@@ -1693,7 +1700,7 @@ async function saveComposite() {
             sessionFolder,
             shortCode: galleryShortCode,
             templateId,
-            email: usePaymentStore().guestEmail,
+            email: guestEmail || undefined,
             eventId: useGalleryEventsStore().activeEvent?.id,
             eventName: useGalleryEventsStore().activeEvent?.name,
             boothMode: useGalleryEventsStore().activeEvent?.mode || useGalleryEventsStore().captureBoothMode || undefined,

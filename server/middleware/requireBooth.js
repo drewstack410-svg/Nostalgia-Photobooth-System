@@ -48,6 +48,7 @@ async function requireBooth(req, res, next) {
 
     req.boothRef = ref;
     req.boothId = boothId;
+    req.booth = snap.data() || {};
     return next();
   } catch (error) {
     return res.status(500).json({

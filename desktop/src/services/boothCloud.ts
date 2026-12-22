@@ -62,6 +62,7 @@ export type BoothSessionAssignment = {
   eventId: string;
   eventName: string;
   boothMode?: string;
+  email?: string;
 };
 
 export type BoothGalleryEvent = {
@@ -445,7 +446,7 @@ export async function publishBoothSession(
   const res = await boothRequest("/sessions", {
     method: "PUT",
     body: JSON.stringify(session),
-    signal: AbortSignal.timeout(30000),
+    signal: AbortSignal.timeout(45000),
   });
   const saved = await parseResponse(res);
   if (saved?.code !== session.code || saved.sessionId !== session.sessionId) {
