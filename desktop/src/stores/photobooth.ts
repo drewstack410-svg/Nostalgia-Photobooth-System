@@ -52,19 +52,22 @@ import {
   type WelcomeTextStyle,
 } from "@/utils/welcomeLayout";
 import {
-  defaultKioskButtonStyle,
+  defaultKioskButtonStyleFor,
   defaultKioskLayout,
   isKioskActionButton,
   kioskItemDef,
   KIOSK_SCREEN_IDS,
   lockKioskActionButtonSize,
   isKioskShootStartButton,
+  isKioskCarouselScreen,
   lockKioskShootStartButtonSize,
   normalizeKioskLayout,
   parseKioskButtonStyle,
+  parseKioskCarouselAnimation,
   parseKioskLayout,
   type KioskBackgroundFill,
   type KioskButtonStyle,
+  type KioskCarouselAnimation,
   type KioskLayout,
   type KioskScreenId,
 } from "@/utils/kioskLayout";
@@ -565,9 +568,12 @@ const STORAGE_KEY_LOGO_SCALE = "nostalgia-logo-scale";
 const STORAGE_KEY_QR_SCALE = "nostalgia-qr-scale";
 const STORAGE_KEY_START_BTN_SCALE = "nostalgia-start-btn-scale";
 const STORAGE_KEY_WELCOME_LAYOUT = "nostalgia-welcome-layout";
+const STORAGE_KEY_POLAROID_WELCOME_LAYOUT = "nostalgia-welcome-layout-polaroid";
 const STORAGE_KEY_KIOSK_LAYOUT = "nostalgia-kiosk-layout-";
 const STORAGE_KEY_WELCOME_BG_COLOR = "nostalgia-welcome-bg-color";
 const STORAGE_KEY_WELCOME_BG_FILL = "nostalgia-welcome-bg-fill";
+const STORAGE_KEY_POLAROID_WELCOME_BG_COLOR = "nostalgia-welcome-bg-color-polaroid";
+const STORAGE_KEY_POLAROID_WELCOME_BG_FILL = "nostalgia-welcome-bg-fill-polaroid";
 const STORAGE_KEY_BG_TYPE = "nostalgia-title-bg-type";
 const STORAGE_KEY_BG_URL = "nostalgia-title-bg-url";
 const STORAGE_KEY_FILTERS = "nostalgia-camera-filters";
@@ -1358,12 +1364,23 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     if (welcomeLayout.value) {
       scaleWelcomeItem("start", startButtonScale.value, WELCOME_START_NATIVE_W);
     }
+    if (polaroidWelcomeLayout.value) {
+      scaleWelcomeItem(
+        "start",
+        startButtonScale.value,
+        WELCOME_START_NATIVE_W,
+        "polaroid",
+      );
+    }
   }
   function setTitleLogoScale(n: number) {
     titleLogoScale.value = clampScale(n);
     localStorage.setItem(STORAGE_KEY_LOGO_SCALE, String(titleLogoScale.value));
     if (welcomeLayout.value) {
       scaleWelcomeItem("logo", titleLogoScale.value, WELCOME_LOGO_NATIVE_W);
+    }
+    if (polaroidWelcomeLayout.value) {
+      scaleWelcomeItem("logo", titleLogoScale.value, WELCOME_LOGO_NATIVE_W, "polaroid");
     }
   }
   function setPaymentQrScale(n: number) {
@@ -1376,6 +1393,19 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   }
   const welcomeLayout = ref<WelcomeLayout | null>(null);
   const lastPersistedWelcomeLayout = ref("");
+  const polaroidWelcomeLayout = ref<WelcomeLayout | null>(null);
+  const lastPersistedPolaroidWelcomeLayout = ref("");
+  type WelcomeScope = "booth" | "polaroid";
+
+  function welcomeLayoutRef(scope: WelcomeScope = "booth") {
+    return scope === "polaroid" ? polaroidWelcomeLayout : welcomeLayout;
+  }
+
+  function welcomePersistRef(scope: WelcomeScope = "booth") {
+    return scope === "polaroid"
+      ? lastPersistedPolaroidWelcomeLayout
+      : lastPersistedWelcomeLayout;
+  }
 
   function layoutSnapshot(layout: WelcomeLayout | null): string {
     return layout ? JSON.stringify(layout) : "";
@@ -1391,82 +1421,99 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     return screenOrientation.value === "portrait" ? "-portrait" : "";
   }
 
-  function welcomeLayoutStorageKey(): string {
-    return STORAGE_KEY_WELCOME_LAYOUT + layoutKeySuffix();
+  function welcomeLayoutStorageKey(scope: WelcomeScope = "booth"): string {
+    const base =
+      scope === "polaroid"
+        ? STORAGE_KEY_POLAROID_WELCOME_LAYOUT
+        : STORAGE_KEY_WELCOME_LAYOUT;
+    return base + layoutKeySuffix();
   }
 
   function kioskLayoutStorageKey(id: KioskScreenId): string {
     return STORAGE_KEY_KIOSK_LAYOUT + id + layoutKeySuffix();
   }
 
-  function persistWelcomeLayout() {
+  function persistWelcomeLayout(scope: WelcomeScope = "booth") {
     try {
-      const key = welcomeLayoutStorageKey();
-      if (!welcomeLayout.value) {
+      const layout = welcomeLayoutRef(scope);
+      const persisted = welcomePersistRef(scope);
+      const key = welcomeLayoutStorageKey(scope);
+      if (!layout.value) {
         localStorage.removeItem(key);
-        lastPersistedWelcomeLayout.value = "";
+        persisted.value = "";
         return;
       }
-      const raw = JSON.stringify(welcomeLayout.value);
+      const raw = JSON.stringify(layout.value);
       localStorage.setItem(key, raw);
-      lastPersistedWelcomeLayout.value = raw;
+      persisted.value = raw;
     } catch (e) {
       console.error("Failed to save welcome layout:", e);
     }
   }
 
-  function schedulePersistWelcomeLayout() {
+  let pendingWelcomeScope: WelcomeScope = "booth";
+  function schedulePersistWelcomeLayout(scope: WelcomeScope = "booth") {
+    pendingWelcomeScope = scope;
     if (welcomePersistTimer) clearTimeout(welcomePersistTimer);
     welcomePersistTimer = setTimeout(() => {
       welcomePersistTimer = null;
-      persistWelcomeLayout();
+      persistWelcomeLayout(pendingWelcomeScope);
     }, LAYOUT_PERSIST_MS);
   }
 
-  function commitWelcomeLayout(next: WelcomeLayout) {
-    welcomeLayout.value = next;
-    schedulePersistWelcomeLayout();
+  function commitWelcomeLayout(next: WelcomeLayout, scope: WelcomeScope = "booth") {
+    welcomeLayoutRef(scope).value = next;
+    schedulePersistWelcomeLayout(scope);
   }
 
   const welcomeLayoutDirty = computed(
     () => layoutSnapshot(welcomeLayout.value) !== lastPersistedWelcomeLayout.value,
   );
+  const polaroidWelcomeLayoutDirty = computed(
+    () =>
+      layoutSnapshot(polaroidWelcomeLayout.value) !==
+      lastPersistedPolaroidWelcomeLayout.value,
+  );
 
   function loadWelcomeLayout() {
-    try {
-      const raw = localStorage.getItem(welcomeLayoutStorageKey());
-      if (!raw) {
-        welcomeLayout.value = null;
-        lastPersistedWelcomeLayout.value = "";
-        return;
+    for (const scope of ["booth", "polaroid"] as const) {
+      const layout = welcomeLayoutRef(scope);
+      const persisted = welcomePersistRef(scope);
+      try {
+        const raw = localStorage.getItem(welcomeLayoutStorageKey(scope));
+        if (!raw) {
+          layout.value = null;
+          persisted.value = "";
+          continue;
+        }
+        layout.value = parseWelcomeLayout(JSON.parse(raw));
+        persisted.value = layoutSnapshot(layout.value);
+      } catch {
+        layout.value = null;
+        persisted.value = "";
       }
-      welcomeLayout.value = parseWelcomeLayout(JSON.parse(raw));
-      lastPersistedWelcomeLayout.value = layoutSnapshot(welcomeLayout.value);
-    } catch {
-      welcomeLayout.value = null;
-      lastPersistedWelcomeLayout.value = "";
     }
   }
 
-  function saveWelcomeLayout() {
+  function saveWelcomeLayout(scope: WelcomeScope = "booth") {
     if (welcomePersistTimer) {
       clearTimeout(welcomePersistTimer);
       welcomePersistTimer = null;
     }
-    persistWelcomeLayout();
+    persistWelcomeLayout(scope);
   }
 
-  function revertWelcomeLayout() {
-    if (!lastPersistedWelcomeLayout.value) {
-      welcomeLayout.value = null;
+  function revertWelcomeLayout(scope: WelcomeScope = "booth") {
+    const layout = welcomeLayoutRef(scope);
+    const persisted = welcomePersistRef(scope);
+    if (!persisted.value) {
+      layout.value = null;
       return;
     }
     try {
-      welcomeLayout.value = parseWelcomeLayout(
-        JSON.parse(lastPersistedWelcomeLayout.value),
-      );
+      layout.value = parseWelcomeLayout(JSON.parse(persisted.value));
     } catch {
-      welcomeLayout.value = null;
+      layout.value = null;
     }
   }
 
@@ -1474,8 +1521,9 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     id: "logo" | "start",
     scale: number,
     nativeW: number,
+    scope: WelcomeScope = "booth",
   ) {
-    const layout = welcomeLayout.value;
+    const layout = welcomeLayoutRef(scope).value;
     if (!layout) return;
     const cur = layout[id];
     const aspect = cur.h / cur.w || 1;
@@ -1488,26 +1536,32 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
         ...layout,
         [id]: clampBox({ x: cx - w / 2, y: cy - h / 2, w, h }),
       }),
+      scope,
     );
   }
 
-  function ensureWelcomeLayout(): WelcomeLayout {
-    if (!welcomeLayout.value) {
-      welcomeLayout.value = defaultWelcomeLayout(
+  function ensureWelcomeLayout(scope: WelcomeScope = "booth"): WelcomeLayout {
+    const layout = welcomeLayoutRef(scope);
+    if (!layout.value) {
+      layout.value = defaultWelcomeLayout(
         titleLogoScale.value,
         startButtonScale.value,
       );
     } else {
-      welcomeLayout.value = normalizeWelcomeLayout(welcomeLayout.value);
+      layout.value = normalizeWelcomeLayout(layout.value);
     }
-    return welcomeLayout.value;
+    return layout.value;
   }
 
-  function setWelcomeItem(id: WelcomeItemId, box: WelcomeBox) {
-    const layout = ensureWelcomeLayout();
+  function setWelcomeItem(
+    id: WelcomeItemId,
+    box: WelcomeBox,
+    scope: WelcomeScope = "booth",
+  ) {
+    const layout = ensureWelcomeLayout(scope);
     const next = clampBox(box);
     if (id === "logo" || id === "start") {
-      commitWelcomeLayout(normalizeWelcomeLayout({ ...layout, [id]: next }));
+      commitWelcomeLayout(normalizeWelcomeLayout({ ...layout, [id]: next }), scope);
       if (id === "logo") {
         titleLogoScale.value = clampScale(
           (next.w * activeCanvas().w) / WELCOME_LOGO_NATIVE_W,
@@ -1531,7 +1585,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
       assets: layout.assets.map((a) =>
         a.id === key ? { ...a, ...next } : a,
       ),
-    }));
+    }), scope);
   }
 
   function addWelcomeAsset(
@@ -1540,8 +1594,9 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     box?: WelcomeBox,
     kind: WelcomeAssetKind = "image",
     text?: WelcomeTextStyle,
+    scope: WelcomeScope = "booth",
   ): string {
-    const layout = ensureWelcomeLayout();
+    const layout = ensureWelcomeLayout(scope);
     const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const placed = clampBox(box ?? { x: 0.34, y: 0.3, w: 0.28, h: 0.22 });
     const itemId = assetItemId(id);
@@ -1562,27 +1617,28 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
         },
       ],
       order: [...layout.order, itemId],
-    }));
+    }), scope);
     return itemId;
   }
 
-  function removeWelcomeAsset(id: WelcomeItemId) {
+  function removeWelcomeAsset(id: WelcomeItemId, scope: WelcomeScope = "booth") {
     if (!isAssetId(id)) return;
-    const layout = ensureWelcomeLayout();
+    const layout = ensureWelcomeLayout(scope);
     const key = assetKey(id);
     commitWelcomeLayout(normalizeWelcomeLayout({
       ...layout,
       assets: layout.assets.filter((a) => a.id !== key),
-    }));
+    }), scope);
   }
 
   function replaceWelcomeAssetSrc(
     id: WelcomeItemId,
     src: string,
     kind?: "image" | "video",
+    scope: WelcomeScope = "booth",
   ) {
     if (!isAssetId(id)) return;
-    const layout = ensureWelcomeLayout();
+    const layout = ensureWelcomeLayout(scope);
     const key = assetKey(id);
     commitWelcomeLayout(normalizeWelcomeLayout({
       ...layout,
@@ -1591,15 +1647,16 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
           ? { ...a, src, kind: kind ?? a.kind ?? "image", text: undefined }
           : a,
       ),
-    }));
+    }), scope);
   }
 
   function updateWelcomeAssetText(
     id: WelcomeItemId,
     patch: Partial<WelcomeTextStyle>,
+    scope: WelcomeScope = "booth",
   ) {
     if (!isAssetId(id)) return;
-    const layout = ensureWelcomeLayout();
+    const layout = ensureWelcomeLayout(scope);
     const key = assetKey(id);
     commitWelcomeLayout(normalizeWelcomeLayout({
       ...layout,
@@ -1609,34 +1666,36 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
         const line = text.content.split("\n")[0].trim();
         return { ...a, text, name: line.slice(0, 32) || "Text" };
       }),
-    }));
+    }), scope);
   }
 
   function sendWelcomeLayer(
     id: WelcomeItemId,
     dir: "back" | "front" | "backward" | "forward",
+    scope: WelcomeScope = "booth",
   ) {
-    const layout = ensureWelcomeLayout();
+    const layout = ensureWelcomeLayout(scope);
     commitWelcomeLayout(normalizeWelcomeLayout({
       ...layout,
       order: moveLayerOrder(layout.order, id, dir),
-    }));
+    }), scope);
   }
 
-  function setWelcomeLayerOrder(order: string[]) {
-    const layout = ensureWelcomeLayout();
-    commitWelcomeLayout(normalizeWelcomeLayout({ ...layout, order }));
+  function setWelcomeLayerOrder(order: string[], scope: WelcomeScope = "booth") {
+    const layout = ensureWelcomeLayout(scope);
+    commitWelcomeLayout(normalizeWelcomeLayout({ ...layout, order }), scope);
   }
 
-  function resetWelcomeLayout() {
+  function resetWelcomeLayout(scope: WelcomeScope = "booth") {
     commitWelcomeLayout(
       defaultWelcomeLayout(titleLogoScale.value, startButtonScale.value),
+      scope,
     );
   }
 
-  function applyWelcomeLayout(layout: WelcomeLayout) {
+  function applyWelcomeLayout(layout: WelcomeLayout, scope: WelcomeScope = "booth") {
     const next = normalizeWelcomeLayout(layout);
-    commitWelcomeLayout(next);
+    commitWelcomeLayout(next, scope);
     titleLogoScale.value = clampScale(
       (next.logo.w * activeCanvas().w) / WELCOME_LOGO_NATIVE_W,
     );
@@ -1645,22 +1704,16 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     );
   }
 
-  const emptyKioskLayouts = (): Record<KioskScreenId, KioskLayout | null> => ({
-    templates: null,
-    payment: null,
-    camera: null,
-    polaroid: null,
-    printing: null,
-    qr: null,
-  });
-  const emptyKioskSnaps = (): Record<KioskScreenId, string> => ({
-    templates: "",
-    payment: "",
-    camera: "",
-    polaroid: "",
-    printing: "",
-    qr: "",
-  });
+  const emptyKioskLayouts = (): Record<KioskScreenId, KioskLayout | null> =>
+    Object.fromEntries(KIOSK_SCREEN_IDS.map((id) => [id, null])) as Record<
+      KioskScreenId,
+      KioskLayout | null
+    >;
+  const emptyKioskSnaps = (): Record<KioskScreenId, string> =>
+    Object.fromEntries(KIOSK_SCREEN_IDS.map((id) => [id, ""])) as Record<
+      KioskScreenId,
+      string
+    >;
 
   const kioskLayouts = ref<Record<KioskScreenId, KioskLayout | null>>(
     emptyKioskLayouts(),
@@ -1710,7 +1763,11 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     if (welcomePersistTimer) {
       clearTimeout(welcomePersistTimer);
       welcomePersistTimer = null;
-      persistWelcomeLayout();
+      persistWelcomeLayout("booth");
+      persistWelcomeLayout("polaroid");
+    } else {
+      persistWelcomeLayout("booth");
+      persistWelcomeLayout("polaroid");
     }
     for (const id of [...KIOSK_SCREEN_IDS]) {
       const t = kioskPersistTimers[id];
@@ -1970,6 +2027,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
           { ...current, ...patch },
           fallback,
           variant,
+          defaultKioskButtonStyleFor(screenId, itemId, fallback, variant),
         ),
       },
     });
@@ -1998,6 +2056,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
           { ...current, scale: s },
           fallback,
           variant,
+          defaultKioskButtonStyleFor(screenId, itemId, fallback, variant),
         ),
       },
     });
@@ -2009,7 +2068,12 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     const box = layout.items[itemId];
     if (!current || !box) return;
     const { variant, fallback } = kioskButtonMeta(screenId, itemId);
-    const next = defaultKioskButtonStyle(current.label || fallback, variant);
+    const next = defaultKioskButtonStyleFor(
+      screenId,
+      itemId,
+      current.label || fallback,
+      variant,
+    );
     setKioskLayout(screenId, {
       ...layout,
       items: {
@@ -2038,6 +2102,20 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   function setKioskLayerOrder(screenId: KioskScreenId, order: string[]) {
     const layout = ensureKioskLayout(screenId);
     setKioskLayout(screenId, { ...layout, order });
+  }
+
+  function setKioskCarouselAnimation(
+    screenId: KioskScreenId,
+    animation: KioskCarouselAnimation,
+  ) {
+    if (!isKioskCarouselScreen(screenId)) return;
+    const next = parseKioskCarouselAnimation(animation);
+    if (!next) return;
+    const layout = ensureKioskLayout(screenId);
+    setKioskLayout(screenId, {
+      ...layout,
+      carousel: { animation: next },
+    });
   }
 
   function setKioskBackgroundFill(
@@ -2094,6 +2172,107 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   function setWelcomeBackgroundFill(fill: WelcomeBackgroundFill) {
     welcomeBackgroundFill.value = fill;
     localStorage.setItem(STORAGE_KEY_WELCOME_BG_FILL, fill);
+  }
+
+  const polaroidWelcomeBackgroundColor = ref(DEFAULT_WELCOME_BG_COLOR);
+  const polaroidWelcomeBackgroundFill = ref<WelcomeBackgroundFill>("theme");
+  const polaroidTitleBackgroundType = ref<TitleBackgroundType>(null);
+  const polaroidTitleBackgroundUrl = ref<string | null>(null);
+  let polaroidTitleBgObjectUrl: string | null = null;
+
+  function loadPolaroidWelcomeBackgroundFill() {
+    const color = normalizeHexColor(
+      localStorage.getItem(STORAGE_KEY_POLAROID_WELCOME_BG_COLOR) || "",
+    );
+    if (color) polaroidWelcomeBackgroundColor.value = color;
+    const fill = localStorage.getItem(STORAGE_KEY_POLAROID_WELCOME_BG_FILL);
+    if (fill === "color" || fill === "theme" || fill === "media") {
+      polaroidWelcomeBackgroundFill.value = fill;
+    }
+  }
+
+  function setPolaroidWelcomeBackgroundColor(raw: string) {
+    const color = normalizeHexColor(raw);
+    if (!color) return;
+    polaroidWelcomeBackgroundColor.value = color;
+    localStorage.setItem(STORAGE_KEY_POLAROID_WELCOME_BG_COLOR, color);
+  }
+
+  function setPolaroidWelcomeBackgroundFill(fill: WelcomeBackgroundFill) {
+    polaroidWelcomeBackgroundFill.value = fill;
+    localStorage.setItem(STORAGE_KEY_POLAROID_WELCOME_BG_FILL, fill);
+  }
+
+  function setPolaroidTitleBackgroundBlob(type: TitleBackgroundType, blob: Blob) {
+    if (polaroidTitleBgObjectUrl) URL.revokeObjectURL(polaroidTitleBgObjectUrl);
+    polaroidTitleBgObjectUrl = URL.createObjectURL(blob);
+    polaroidTitleBackgroundType.value = type;
+    polaroidTitleBackgroundUrl.value = polaroidTitleBgObjectUrl;
+  }
+
+  const effectivePolaroidTitleBackgroundUrl = computed(
+    () =>
+      polaroidTitleBackgroundUrl.value ||
+      effectiveTitleBackgroundUrl.value,
+  );
+  const effectivePolaroidTitleBackgroundType = computed<TitleBackgroundType>(
+    () =>
+      polaroidTitleBackgroundUrl.value
+        ? polaroidTitleBackgroundType.value
+        : effectiveTitleBackgroundType.value,
+  );
+  const hasLoadedPolaroidTitleBackground = computed(
+    () => !!polaroidTitleBackgroundUrl.value,
+  );
+
+  async function setPolaroidTitleBackgroundFile(
+    type: TitleBackgroundType,
+    file: File,
+  ) {
+    setPolaroidWelcomeBackgroundFill("media");
+    const buf = new Uint8Array(await file.arrayBuffer());
+    const mime = file.type || (type === "video" ? "video/mp4" : "image/jpeg");
+    setPolaroidTitleBackgroundBlob(type, new Blob([buf], { type: mime }));
+    if (window.electronAPI?.saveTitleBackgroundBytes) {
+      const res = await window.electronAPI.saveTitleBackgroundBytes({
+        bytes: buf,
+        mime,
+        slot: "polaroid-title",
+      });
+      if (!res.success) {
+        console.error("[Store] Failed to save polaroid title background:", res.error);
+      }
+      return res.success;
+    }
+    return true;
+  }
+
+  function clearPolaroidTitleBackground() {
+    if (polaroidTitleBgObjectUrl) URL.revokeObjectURL(polaroidTitleBgObjectUrl);
+    polaroidTitleBgObjectUrl = null;
+    polaroidTitleBackgroundType.value = null;
+    polaroidTitleBackgroundUrl.value = null;
+    setPolaroidWelcomeBackgroundFill("theme");
+    void window.electronAPI?.clearTitleBackground?.("polaroid-title");
+  }
+
+  async function loadPolaroidTitleBackgroundFromDisk() {
+    if (!window.electronAPI) return;
+    try {
+      const result = await window.electronAPI.getTitleBackground("polaroid-title");
+      if (result.success && result.bytes && result.mediaType) {
+        setPolaroidTitleBackgroundBlob(
+          result.mediaType,
+          blobFromIpcBytes(
+            result.bytes,
+            result.mime ||
+              (result.mediaType === "video" ? "video/mp4" : "image/jpeg"),
+          ),
+        );
+      }
+    } catch (e) {
+      console.error("Failed to load polaroid title background from disk:", e);
+    }
   }
   const titleBackgroundType = ref<TitleBackgroundType>(null);
   const titleBackgroundUrl = ref<string | null>(null);
@@ -2494,19 +2673,21 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   }
 
   type KioskBgSlot = { type: TitleBackgroundType; url: string | null };
-  const kioskBgSlots = ref<
-    Record<"templates" | "camera" | "polaroid" | "printing" | "qr", KioskBgSlot>
-  >({
-    templates: { type: null, url: null },
-    camera: { type: null, url: null },
-    polaroid: { type: null, url: null },
-    printing: { type: null, url: null },
-    qr: { type: null, url: null },
-  });
+  type KioskBgScreenId = Exclude<KioskScreenId, "payment">;
+  const KIOSK_BG_SCREEN_IDS = KIOSK_SCREEN_IDS.filter(
+    (id): id is KioskBgScreenId => id !== "payment",
+  );
+  const emptyKioskBgSlots = (): Record<KioskBgScreenId, KioskBgSlot> =>
+    Object.fromEntries(
+      KIOSK_BG_SCREEN_IDS.map((id) => [id, { type: null, url: null }]),
+    ) as Record<KioskBgScreenId, KioskBgSlot>;
+  const kioskBgSlots = ref<Record<KioskBgScreenId, KioskBgSlot>>(
+    emptyKioskBgSlots(),
+  );
   const kioskBgObjectUrls: Partial<Record<KioskScreenId, string | null>> = {};
 
   function setKioskBackgroundBlob(
-    id: Exclude<KioskScreenId, "payment">,
+    id: KioskBgScreenId,
     type: TitleBackgroundType,
     blob: Blob,
   ) {
@@ -2563,7 +2744,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
 
   async function loadKioskBackgroundsFromDisk() {
     if (!window.electronAPI) return;
-    for (const id of ["templates", "camera", "polaroid", "printing", "qr"] as const) {
+    for (const id of KIOSK_BG_SCREEN_IDS) {
       try {
         const result = await window.electronAPI.getTitleBackground(id);
         if (result.success && result.bytes && result.mediaType) {
@@ -2585,30 +2766,45 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
 
   function kioskBackgroundUrl(id: KioskScreenId): string | null {
     if (id === "payment") return effectivePaymentBackgroundUrl.value;
-    return kioskBgSlots.value[id]?.url || effectiveTitleBackgroundUrl.value;
+    if (id === "polaroidPayment") {
+      return (
+        kioskBgSlots.value.polaroidPayment?.url ||
+        effectivePaymentBackgroundUrl.value
+      );
+    }
+    return kioskBgSlots.value[id as KioskBgScreenId]?.url || effectiveTitleBackgroundUrl.value;
   }
 
   function kioskBackgroundType(id: KioskScreenId): TitleBackgroundType {
     if (id === "payment") return effectivePaymentBackgroundType.value;
-    return kioskBgSlots.value[id]?.url
-      ? kioskBgSlots.value[id]!.type
+    if (id === "polaroidPayment") {
+      return kioskBgSlots.value.polaroidPayment?.url
+        ? kioskBgSlots.value.polaroidPayment.type
+        : effectivePaymentBackgroundType.value;
+    }
+    return kioskBgSlots.value[id as KioskBgScreenId]?.url
+      ? kioskBgSlots.value[id as KioskBgScreenId]!.type
       : effectiveTitleBackgroundType.value;
   }
 
   /** Theme fill: booth default (Welcome/Payment video), ignoring this screen's upload. */
   function kioskThemeBackgroundUrl(id: KioskScreenId): string | null {
-    if (id === "payment") return effectivePaymentBackgroundUrl.value;
+    if (id === "payment" || id === "polaroidPayment") {
+      return effectivePaymentBackgroundUrl.value;
+    }
     return effectiveTitleBackgroundUrl.value;
   }
 
   function kioskThemeBackgroundType(id: KioskScreenId): TitleBackgroundType {
-    if (id === "payment") return effectivePaymentBackgroundType.value;
+    if (id === "payment" || id === "polaroidPayment") {
+      return effectivePaymentBackgroundType.value;
+    }
     return effectiveTitleBackgroundType.value;
   }
 
   function kioskHasCustomBackground(id: KioskScreenId): boolean {
     if (id === "payment") return !!paymentBackgroundUrl.value;
-    return !!kioskBgSlots.value[id]?.url;
+    return !!kioskBgSlots.value[id as KioskBgScreenId]?.url;
   }
 
   /**
@@ -4002,6 +4198,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   loadScales();
   loadWelcomeLayout();
   loadWelcomeBackgroundFill();
+  loadPolaroidWelcomeBackgroundFill();
   loadKioskLayouts();
 
   if (typeof window !== "undefined") {
@@ -4141,7 +4338,9 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     setPaymentQrScale,
     setStartButtonScale,
     welcomeLayout,
+    polaroidWelcomeLayout,
     welcomeLayoutDirty,
+    polaroidWelcomeLayoutDirty,
     ensureWelcomeLayout,
     setWelcomeItem,
     resetWelcomeLayout,
@@ -4175,6 +4374,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     setKioskLayerOrder,
     saveKioskLayout,
     revertKioskLayout,
+    setKioskCarouselAnimation,
     setKioskBackgroundFill,
     setKioskBackgroundColor,
     setKioskBackgroundFile,
@@ -4187,8 +4387,20 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     kioskHasCustomBackground,
     welcomeBackgroundColor,
     welcomeBackgroundFill,
+    polaroidWelcomeBackgroundColor,
+    polaroidWelcomeBackgroundFill,
+    polaroidTitleBackgroundType,
+    polaroidTitleBackgroundUrl,
+    effectivePolaroidTitleBackgroundUrl,
+    effectivePolaroidTitleBackgroundType,
+    hasLoadedPolaroidTitleBackground,
     setWelcomeBackgroundColor,
     setWelcomeBackgroundFill,
+    setPolaroidWelcomeBackgroundColor,
+    setPolaroidWelcomeBackgroundFill,
+    setPolaroidTitleBackgroundFile,
+    clearPolaroidTitleBackground,
+    loadPolaroidTitleBackgroundFromDisk,
     setTitleBackground,
     setTitleBackgroundFile,
     clearTitleBackground,

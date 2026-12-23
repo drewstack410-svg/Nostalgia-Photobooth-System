@@ -101,22 +101,25 @@ export function lockKioskStartButtonSize(
 }
 
 /**
- * Polaroid shooting Start matches the live page: 17rem landscape,
- * 10.5rem portrait.
+ * Polaroid shooting Start is the outlined START control on the live page.
+ * Landscape sits on the right of the portrait viewfinder; portrait sits
+ * under it.
  */
-function polaroidStartBtnPx(): number {
-  return screenOrientation.value === "portrait" ? 10.5 * 16 : 17 * 16;
+function polaroidStartBtnPx(): { w: number; h: number } {
+  return screenOrientation.value === "portrait"
+    ? { w: 10.5 * 16, h: 3.4 * 16 }
+    : { w: 10.75 * 16, h: 3.5 * 16 };
 }
 
 export function kioskPolaroidStartButtonBox(): WelcomeBox {
   const { w: cw, h: ch } = activeCanvas();
   const px = polaroidStartBtnPx();
-  const btnW = px / cw;
-  const btnH = px / ch;
+  const btnW = px.w / cw;
+  const btnH = px.h / ch;
   if (screenOrientation.value === "portrait") {
-    return { x: 0.821, y: 0.456, w: btnW, h: btnH };
+    return { x: (1 - btnW) / 2, y: 0.785, w: btnW, h: btnH };
   }
-  return { x: 0.826, y: 0.374, w: btnW, h: btnH };
+  return { x: 0.805, y: 0.468, w: btnW, h: btnH };
 }
 
 export function lockKioskPolaroidStartButtonSize(
@@ -126,14 +129,18 @@ export function lockKioskPolaroidStartButtonSize(
   const { w: cw, h: ch } = activeCanvas();
   const s = Math.min(1.5, Math.max(0.5, scale));
   const px = polaroidStartBtnPx();
-  return { ...box, w: (px / cw) * s, h: (px / ch) * s };
+  return { ...box, w: (px.w / cw) * s, h: (px.h / ch) * s };
 }
 
 export function isKioskShootStartButton(
   screenId: KioskScreenId,
   itemId: string,
 ): boolean {
-  return itemId === "startBtn" && (screenId === "camera" || screenId === "polaroid");
+  return (
+    itemId === "startBtn" &&
+    (kioskScreenFamily(screenId) === "camera" ||
+      kioskScreenFamily(screenId) === "polaroid")
+  );
 }
 
 export function lockKioskShootStartButtonSize(
@@ -141,7 +148,9 @@ export function lockKioskShootStartButtonSize(
   box: WelcomeBox,
   scale = 1,
 ): WelcomeBox {
-  if (screenId === "polaroid") return lockKioskPolaroidStartButtonSize(box, scale);
+  if (kioskScreenFamily(screenId) === "polaroid") {
+    return lockKioskPolaroidStartButtonSize(box, scale);
+  }
   return lockKioskStartButtonSize(box, scale);
 }
 
@@ -181,7 +190,7 @@ export function isKioskActionButton(
   itemId: string,
 ): boolean {
   if (itemId === "backBtn") return true;
-  return screenId === "templates" && itemId === "selectBtn";
+  return kioskScreenFamily(screenId) === "templates" && itemId === "selectBtn";
 }
 
 export type KioskScreenId =
@@ -190,7 +199,34 @@ export type KioskScreenId =
   | "camera"
   | "polaroid"
   | "printing"
+  | "qr"
+  | "polaroidTemplates"
+  | "polaroidPayment"
+  | "polaroidChoose"
+  | "polaroidPrinting"
+  | "polaroidQr";
+
+export type KioskScreenFamily =
+  | "templates"
+  | "payment"
+  | "camera"
+  | "polaroid"
+  | "choose"
+  | "printing"
   | "qr";
+
+export function kioskScreenFamily(id: KioskScreenId): KioskScreenFamily {
+  if (id === "polaroidTemplates") return "templates";
+  if (id === "polaroidPayment") return "payment";
+  if (id === "polaroidChoose") return "choose";
+  if (id === "polaroidPrinting") return "printing";
+  if (id === "polaroidQr") return "qr";
+  return id;
+}
+
+export function isPaymentKioskScreen(id: KioskScreenId): boolean {
+  return kioskScreenFamily(id) === "payment";
+}
 
 export type KioskItemKind = "text" | "button" | "logo" | "widget";
 export type KioskButtonVariant = "wood" | "ghost" | "start";
@@ -258,10 +294,43 @@ export function defaultKioskButtonStyle(
     labelColor: "#3d2417",
     faceColor: "#fdc668",
     bezelColor: "#6e4a28",
-    shadowColor: "#4e3218",
-    radius: 22,
+    shadowColor: "#3d2b1f",
+    radius: 8,
     scale: 1,
   };
+}
+
+/** Outlined START used by the Polaroid live shoot. */
+export function defaultPolaroidStartButtonStyle(
+  label = "START",
+): KioskButtonStyle {
+  return {
+    ...defaultKioskButtonStyle(label, "ghost"),
+    label,
+    fontSize: 28,
+    fontWeight: 700,
+    labelColor: "#ffffff",
+    faceColor: "#000000",
+    bezelColor: "#ffffff",
+    shadowColor: "#000000",
+    radius: 2,
+    scale: 1,
+  };
+}
+
+export function defaultKioskButtonStyleFor(
+  screenId: KioskScreenId,
+  itemId: string,
+  label: string,
+  variant: KioskButtonVariant = "wood",
+): KioskButtonStyle {
+  if (screenId === "polaroid" && itemId === "startBtn") {
+    return defaultPolaroidStartButtonStyle(label || "START");
+  }
+  if (screenId === "polaroidChoose" && itemId === "printBtn") {
+    return defaultPolaroidStartButtonStyle(label || "PRINT");
+  }
+  return defaultKioskButtonStyle(label, variant);
 }
 
 function clampScale(v: unknown, fallback = 1): number {
@@ -286,8 +355,9 @@ export function parseKioskButtonStyle(
   raw: unknown,
   label: string,
   variant: KioskButtonVariant = "wood",
+  defaults?: KioskButtonStyle,
 ): KioskButtonStyle {
-  const d = defaultKioskButtonStyle(label, variant);
+  const d = defaults ?? defaultKioskButtonStyle(label, variant);
   const parsed = parseStartButtonStyle({ ...d, ...(raw && typeof raw === "object" ? raw : {}) });
   const t = raw && typeof raw === "object" ? (raw as Partial<KioskButtonStyle>) : {};
   const imageSrc =
@@ -310,6 +380,21 @@ export function kioskButtonCssVars(
   return startButtonCssVars(style, style.scale);
 }
 
+export type KioskCarouselAnimation = "slide" | "fade" | "none";
+
+export type KioskCarouselStyle = {
+  animation: KioskCarouselAnimation;
+};
+
+export const KIOSK_CAROUSEL_ANIMATIONS: {
+  id: KioskCarouselAnimation;
+  label: string;
+}[] = [
+  { id: "slide", label: "Slide" },
+  { id: "fade", label: "Fade" },
+  { id: "none", label: "None" },
+];
+
 export type KioskLayout = {
   items: Record<string, WelcomeBox>;
   texts: Record<string, WelcomeTextStyle>;
@@ -318,7 +403,55 @@ export type KioskLayout = {
   order: string[];
   backgroundFill: KioskBackgroundFill;
   backgroundColor: string;
+  /** Saved template-carousel motion. Omitted layouts keep the current guest setup. */
+  carousel?: KioskCarouselStyle;
 };
+
+export function isKioskCarouselScreen(id: KioskScreenId): boolean {
+  return id === "templates" || id === "polaroidTemplates";
+}
+
+/** Motion the template carousel already uses on this booth screen. */
+export function defaultKioskCarouselAnimation(
+  screenId: KioskScreenId,
+): KioskCarouselAnimation {
+  if (
+    screenId === "polaroidTemplates" &&
+    screenOrientation.value === "portrait"
+  ) {
+    return "fade";
+  }
+  return "slide";
+}
+
+export function parseKioskCarouselAnimation(
+  raw: unknown,
+): KioskCarouselAnimation | null {
+  if (raw === "slide" || raw === "fade" || raw === "none") return raw;
+  return null;
+}
+
+export function parseKioskCarousel(
+  raw: unknown,
+): KioskCarouselStyle | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const animation = parseKioskCarouselAnimation(
+    (raw as { animation?: unknown }).animation,
+  );
+  return animation ? { animation } : undefined;
+}
+
+export function kioskCarouselAnimation(
+  screenId: KioskScreenId,
+  layout: KioskLayout | null | undefined,
+  fallback: KioskCarouselAnimation,
+): KioskCarouselAnimation {
+  return (
+    parseKioskCarouselAnimation(layout?.carousel?.animation) ??
+    fallback ??
+    defaultKioskCarouselAnimation(screenId)
+  );
+}
 
 export const KIOSK_SCREEN_IDS: KioskScreenId[] = [
   "templates",
@@ -327,17 +460,15 @@ export const KIOSK_SCREEN_IDS: KioskScreenId[] = [
   "polaroid",
   "printing",
   "qr",
+  "polaroidTemplates",
+  "polaroidPayment",
+  "polaroidChoose",
+  "polaroidPrinting",
+  "polaroidQr",
 ];
 
 export function isKioskScreenId(id: string | null | undefined): id is KioskScreenId {
-  return (
-    id === "templates" ||
-    id === "payment" ||
-    id === "camera" ||
-    id === "polaroid" ||
-    id === "printing" ||
-    id === "qr"
-  );
+  return !!id && (KIOSK_SCREEN_IDS as string[]).includes(id);
 }
 
 function heading(
@@ -503,21 +634,34 @@ export const KIOSK_SCREENS: KioskScreenDef[] = [
   {
     id: "polaroid",
     name: "Polaroid shooting",
-    description: "Polaroid live viewfinder and the Start button.",
+    description:
+      "Black Polaroid live shoot: logo, portrait viewfinder, START, and shot dots.",
     items: [
+      {
+        id: "logo",
+        label: "Logo",
+        kind: "logo",
+        box: { x: 0.052, y: 0.452, w: 0.188, h: 0.09 },
+      },
       {
         id: "viewfinder",
         label: "Viewfinder",
         kind: "widget",
-        box: { x: 0.026, y: 0.036, w: 0.78, h: 0.929 },
+        box: { x: 0.323, y: 0.038, w: 0.354, h: 0.84 },
       },
       {
         id: "startBtn",
         label: "Start button",
         kind: "button",
         box: kioskPolaroidStartButtonBox(),
-        buttonLabel: "Start",
+        buttonLabel: "START",
         buttonVariant: "start",
+      },
+      {
+        id: "shots",
+        label: "Shot dots",
+        kind: "widget",
+        box: { x: 0.42, y: 0.905, w: 0.16, h: 0.042 },
       },
     ],
   },
@@ -599,6 +743,94 @@ export const KIOSK_SCREENS: KioskScreenDef[] = [
     ],
   },
 ];
+
+function cloneKioskScreen(
+  from: KioskScreenId,
+  id: KioskScreenId,
+  name: string,
+  description: string,
+): KioskScreenDef {
+  const source = KIOSK_SCREENS.find((screen) => screen.id === from);
+  if (!source) {
+    throw new Error(`Missing kiosk screen ${from}`);
+  }
+  return {
+    id,
+    name,
+    description,
+    items: source.items.map((item) => ({
+      ...item,
+      box: { ...item.box },
+      text: item.text ? { ...item.text } : undefined,
+    })),
+  };
+}
+
+KIOSK_SCREENS.push(
+  cloneKioskScreen(
+    "templates",
+    "polaroidTemplates",
+    "Polaroid templates",
+    "Polaroid frame picker guests see before paying or shooting.",
+  ),
+  cloneKioskScreen(
+    "payment",
+    "polaroidPayment",
+    "Polaroid payment",
+    "Polaroid bill / QR payment before the shoot.",
+  ),
+  {
+    id: "polaroidChoose",
+    name: "Polaroid photo pick",
+    description:
+      "Black Polaroid pick: shot grid, live print preview, and PRINT.",
+    items: [
+      {
+        id: "grid",
+        label: "Photo grid",
+        kind: "widget",
+        box: { x: 0.045, y: 0.08, w: 0.39, h: 0.84 },
+      },
+      {
+        id: "title",
+        label: "Title",
+        kind: "text",
+        box: { x: 0.54, y: 0.07, w: 0.40, h: 0.08 },
+        text: heading("CHOOSE 2 PHOTO", 36, {
+          fontFamily: 'Arial, Helvetica, "Segoe UI", sans-serif',
+          color: "#ffffff",
+          letterSpacing: 1.4,
+        }),
+      },
+      {
+        id: "preview",
+        label: "Polaroid preview",
+        kind: "widget",
+        box: { x: 0.545, y: 0.17, w: 0.39, h: 0.56 },
+      },
+      {
+        id: "printBtn",
+        label: "Print button",
+        kind: "button",
+        box: { x: 0.675, y: 0.80, w: 0.13, h: 0.075 },
+        buttonLabel: "PRINT",
+        buttonVariant: "ghost",
+      },
+    ],
+  },
+  cloneKioskScreen(
+    "printing",
+    "polaroidPrinting",
+    "Polaroid printing",
+    "Polaroid printer slot, status, and delivery plaque.",
+  ),
+  cloneKioskScreen(
+    "qr",
+    "polaroidQr",
+    "Polaroid photo QR",
+    "QR code so Polaroid guests can download their digital copies.",
+  ),
+);
 
 export function kioskScreenDef(id: KioskScreenId): KioskScreenDef {
   return KIOSK_SCREENS.find((s) => s.id === id) ?? KIOSK_SCREENS[0]!;
@@ -697,12 +929,39 @@ function portraitKioskBox(
       counter: { x: 0.36, y: 0.88, w: 0.61, h: 0.05 },
     },
     polaroid: {
-      viewfinder: { x: 0.017, y: 0.011, w: 0.785, h: 0.978 },
+      logo: { x: 0.27, y: 0.032, w: 0.46, h: 0.068 },
+      viewfinder: { x: 0.086, y: 0.128, w: 0.828, h: 0.62 },
+      shots: { x: 0.34, y: 0.872, w: 0.32, h: 0.036 },
     },
     printing: {
       status: { x: 0.12, y: 0.5, w: 0.76, h: 0.05 },
     },
     qr: {
+      title: { x: 0.06, y: 0.1, w: 0.88, h: 0.12 },
+      qrFrame: { x: 0.2, y: 0.26, w: 0.6, h: 0.34 },
+      thankYou: { x: 0.08, y: 0.64, w: 0.84, h: 0.1 },
+    },
+    polaroidTemplates: {
+      title: { x: 0.08, y: 0.03, w: 0.84, h: 0.09 },
+      dots: { x: 0.15, y: 0.125, w: 0.7, h: 0.04 },
+      carousel: { x: 0.08, y: 0.18, w: 0.84, h: 0.66 },
+    },
+    polaroidPayment: {
+      logo: { x: 0.26, y: 0.04, w: 0.48, h: 0.08 },
+      instruction: { x: 0.08, y: 0.14, w: 0.84, h: 0.12 },
+      qrFrame: { x: 0.2, y: 0.28, w: 0.6, h: 0.32 },
+      progress: { x: 0.12, y: 0.64, w: 0.76, h: 0.06 },
+    },
+    polaroidChoose: {
+      title: { x: 0.08, y: 0.03, w: 0.84, h: 0.07 },
+      grid: { x: 0.08, y: 0.11, w: 0.84, h: 0.40 },
+      preview: { x: 0.16, y: 0.54, w: 0.68, h: 0.32 },
+      printBtn: { x: 0.34, y: 0.90, w: 0.32, h: 0.055 },
+    },
+    polaroidPrinting: {
+      status: { x: 0.12, y: 0.5, w: 0.76, h: 0.05 },
+    },
+    polaroidQr: {
       title: { x: 0.06, y: 0.1, w: 0.88, h: 0.12 },
       qrFrame: { x: 0.2, y: 0.26, w: 0.6, h: 0.34 },
       thankYou: { x: 0.08, y: 0.64, w: 0.84, h: 0.1 },
@@ -718,8 +977,10 @@ function freshKioskBox(screenId: KioskScreenId, item: KioskItemDef): WelcomeBox 
     if (isKioskActionButton(screenId, item.id)) {
       return kioskActionButtonBox(item.id === "selectBtn" ? "right" : "left");
     }
-    if (screenId === "camera" && item.id === "startBtn") return kioskStartButtonBox();
-    if (screenId === "polaroid" && item.id === "startBtn") {
+    if (kioskScreenFamily(screenId) === "camera" && item.id === "startBtn") {
+      return kioskStartButtonBox();
+    }
+    if (kioskScreenFamily(screenId) === "polaroid" && item.id === "startBtn") {
       return kioskPolaroidStartButtonBox();
     }
     if (item.id === "doneBtn") {
@@ -730,9 +991,20 @@ function freshKioskBox(screenId: KioskScreenId, item: KioskItemDef): WelcomeBox 
     }
     if (item.id === "slot") return kioskPrintSlotBox();
     if (item.id === "plaque") return kioskPrintPlaqueBox();
+  } else if (screenId === "polaroidPayment") {
+    const placed = POLAROID_PAYMENT_COLUMNS[item.id];
+    if (placed) return { ...placed };
   }
   return { ...item.box };
 }
+
+/** Landscape Polaroid payment: details on the left, payment on the right. */
+const POLAROID_PAYMENT_COLUMNS: Record<string, WelcomeBox> = {
+  logo: { x: 0.13, y: 0.1, w: 0.29, h: 0.14 },
+  instruction: { x: 0.07, y: 0.28, w: 0.41, h: 0.2 },
+  qrFrame: { x: 0.55, y: 0.08, w: 0.35, h: 0.67 },
+  progress: { x: 0.55, y: 0.79, w: 0.35, h: 0.07 },
+};
 
 export function defaultKioskLayout(screenId: KioskScreenId): KioskLayout {
   const def = kioskScreenDef(screenId);
@@ -744,21 +1016,25 @@ export function defaultKioskLayout(screenId: KioskScreenId): KioskLayout {
     items[item.id] = freshKioskBox(screenId, item);
     if (item.text) texts[item.id] = { ...item.text };
     if (item.kind === "button") {
-      buttons[item.id] = defaultKioskButtonStyle(
+      buttons[item.id] = defaultKioskButtonStyleFor(
+        screenId,
+        item.id,
         item.buttonLabel || item.label,
         item.buttonVariant || "wood",
       );
     }
     order.push(item.id);
   }
+  const polaroidBlack =
+    screenId === "polaroid" || screenId === "polaroidChoose";
   return {
     items,
     texts,
     buttons,
     assets: [],
     order,
-    backgroundFill: "theme",
-    backgroundColor: "#f4ead5",
+    backgroundFill: polaroidBlack ? "color" : "theme",
+    backgroundColor: polaroidBlack ? "#000000" : "#f4ead5",
   };
 }
 
@@ -779,16 +1055,20 @@ export function normalizeKioskLayout(
   const buttons: Record<string, KioskButtonStyle> = {};
   for (const item of def.items) {
     const box = layout.items?.[item.id];
-    items[item.id] = clampBox(box && isBox(box) ? box : item.box);
+    items[item.id] = clampBox(
+      box && isBox(box) ? box : freshKioskBox(screenId, item),
+    );
     if (item.text) {
       texts[item.id] = parseTextStyle(layout.texts?.[item.id] ?? item.text);
     }
     if (item.kind === "button") {
       const variant = item.buttonVariant || "wood";
+      const label = item.buttonLabel || item.label;
       buttons[item.id] = parseKioskButtonStyle(
         layout.buttons?.[item.id],
-        item.buttonLabel || item.label,
+        label,
         variant,
+        defaultKioskButtonStyleFor(screenId, item.id, label, variant),
       );
     }
   }
@@ -803,8 +1083,14 @@ export function normalizeKioskLayout(
       layout.backgroundColor || "",
     )
       ? layout.backgroundColor
-      : "#f4ead5",
+      : screenId === "polaroid" || screenId === "polaroidChoose"
+        ? "#000000"
+        : "#f4ead5",
   };
+  const carousel = isKioskCarouselScreen(screenId)
+    ? parseKioskCarousel(layout.carousel)
+    : undefined;
+  if (carousel) next.carousel = carousel;
   for (const id of Object.keys(items)) {
     const scale = buttons[id]?.scale ?? 1;
     if (isKioskActionButton(screenId, id) && items[id]) {
@@ -814,9 +1100,12 @@ export function normalizeKioskLayout(
       items[id] = lockKioskShootStartButtonSize(screenId, items[id]!, scale);
     }
   }
-  if (screenId === "camera" || screenId === "printing") {
+  if (
+    kioskScreenFamily(screenId) === "camera" ||
+    kioskScreenFamily(screenId) === "printing"
+  ) {
     const legacy: Record<string, WelcomeBox> =
-      screenId === "camera"
+      kioskScreenFamily(screenId) === "camera"
         ? {
             strip: { x: 0.03, y: 0.07, w: 0.22, h: 0.7 },
             viewfinder: { x: 0.27, y: 0.05, w: 0.46, h: 0.68 },
@@ -841,9 +1130,95 @@ export function normalizeKioskLayout(
       if (near) items[item.id] = { ...item.box };
     }
   }
+  if (screenId === "polaroidChoose") {
+    const oldGrids =
+      screenOrientation.value === "portrait"
+        ? [
+            { x: 0.06, y: 0.14, w: 0.88, h: 0.42 },
+            { x: 0.08, y: 0.11, w: 0.84, h: 0.4 },
+          ]
+        : [
+            { x: 0.05, y: 0.16, w: 0.52, h: 0.7 },
+            { x: 0.04, y: 0.07, w: 0.4, h: 0.86 },
+          ];
+    const cur = items.grid;
+    const onOldDefault =
+      !!cur &&
+      oldGrids.some(
+        (oldGrid) =>
+          Math.abs(cur.x - oldGrid.x) < 0.02 &&
+          Math.abs(cur.y - oldGrid.y) < 0.02 &&
+          Math.abs(cur.w - oldGrid.w) < 0.02 &&
+          Math.abs(cur.h - oldGrid.h) < 0.02,
+      );
+    if (onOldDefault) {
+      for (const item of def.items) {
+        items[item.id] = freshKioskBox(screenId, item);
+      }
+      if (next.backgroundFill === "theme") {
+        next.backgroundFill = "color";
+        next.backgroundColor = "#000000";
+      }
+      const title = texts.title;
+      if (title && /^CHOOSE\b/i.test(title.content.trim())) {
+        texts.title = {
+          ...title,
+          content: "CHOOSE 2 PHOTO",
+          color: "#ffffff",
+          fontFamily: 'Arial, Helvetica, "Segoe UI", sans-serif',
+        };
+      }
+      const print = buttons.printBtn;
+      if (
+        print &&
+        (print.faceColor.toLowerCase() === "#fdc668" ||
+          print.faceColor.toLowerCase() === "#fdc66c")
+      ) {
+        buttons.printBtn = {
+          ...defaultPolaroidStartButtonStyle("PRINT"),
+          imageSrc: print.imageSrc,
+          scale: print.scale,
+        };
+      }
+    }
+  }
+  if (screenId === "polaroid") {
+    const oldView =
+      screenOrientation.value === "portrait"
+        ? { x: 0.017, y: 0.011, w: 0.785, h: 0.978 }
+        : { x: 0.026, y: 0.036, w: 0.78, h: 0.929 };
+    const cur = items.viewfinder;
+    const onOldDefault =
+      !!cur &&
+      Math.abs(cur.x - oldView.x) < 0.02 &&
+      Math.abs(cur.y - oldView.y) < 0.02 &&
+      Math.abs(cur.w - oldView.w) < 0.02 &&
+      Math.abs(cur.h - oldView.h) < 0.02;
+    if (onOldDefault) {
+      for (const item of def.items) {
+        items[item.id] = freshKioskBox(screenId, item);
+      }
+      if (next.backgroundFill === "theme") {
+        next.backgroundFill = "color";
+        next.backgroundColor = "#000000";
+      }
+      const start = buttons.startBtn;
+      if (
+        start &&
+        start.faceColor.toLowerCase() === "#fdc66c" &&
+        start.labelColor.toLowerCase() === "#3d2b1f"
+      ) {
+        buttons.startBtn = {
+          ...defaultPolaroidStartButtonStyle(start.label === "Start" ? "START" : start.label),
+          imageSrc: start.imageSrc,
+          scale: start.scale,
+        };
+      }
+    }
+  }
   if (
     screenOrientation.value !== "portrait" &&
-    screenId === "printing" &&
+    kioskScreenFamily(screenId) === "printing" &&
     items.slot &&
     items.slot.w > 0.28
   ) {
@@ -882,7 +1257,12 @@ export function parseKioskLayout(
       : [],
     backgroundFill: parseFill(o.backgroundFill),
     backgroundColor:
-      typeof o.backgroundColor === "string" ? o.backgroundColor : "#f4ead5",
+      typeof o.backgroundColor === "string"
+        ? o.backgroundColor
+        : screenId === "polaroid" || screenId === "polaroidChoose"
+          ? "#000000"
+          : "#f4ead5",
+    carousel: parseKioskCarousel(o.carousel),
   });
 }
 

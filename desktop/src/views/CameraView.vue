@@ -71,11 +71,18 @@ const buttonLook = (itemId: string) => shootUi().buttonLook(itemId);
 const buttonArt = (itemId: string) => shootUi().buttonArt(itemId);
 const { cameraFrameStyle, cameraFrameColor, cameraFrameSvgUrl } =
   storeToRefs(store);
-const effectiveFrameStyle = computed(() =>
-  ["wooden", "blur", "color", "svg", "none"].includes(cameraFrameStyle.value)
+const effectiveFrameStyle = computed(() => {
+  if (polaroid.value) return "none";
+  return ["wooden", "blur", "color", "svg", "none"].includes(
+    cameraFrameStyle.value,
+  )
     ? cameraFrameStyle.value
-    : "wooden",
+    : "wooden";
+});
+const polaroidLogoSrc = computed(
+  () => store.customLogoUrl || `${import.meta.env.BASE_URL}Logo.svg`,
 );
+const polaroidShotCount = computed(() => Math.max(1, totalPhotos.value || 0));
 
 // ── Live-preview crop bars ─────────────────────────────────────────
 // The faded bars mark the cell shape. Zoom, across, and down then move
@@ -1643,6 +1650,14 @@ onUnmounted(() => {
     }"
   >
     <KioskDecor v-if="polaroid" screen-id="polaroid" />
+    <img
+      v-if="polaroid"
+      class="polaroid-shoot-logo"
+      :class="{ 'polaroid-shoot-logo--mark': !store.customLogoUrl }"
+      :src="polaroidLogoSrc"
+      alt="Nostalgia"
+      :style="laidOut ? boxStyle('logo') : undefined"
+    />
     <!-- The live preview's colour, built from the same definition the
          capture uses (see filterPreview.ts). Zero-sized and hidden: it only
          carries the filter definition the feed elements reference.
@@ -1993,6 +2008,7 @@ onUnmounted(() => {
         <div
           v-if="isCountingDown && countdownValue > 0"
           class="countdown-overlay"
+          :class="{ 'countdown-overlay--polaroid': polaroid }"
         >
           <div class="countdown-number">{{ countdownValue }}</div>
         </div>
@@ -2091,7 +2107,9 @@ onUnmounted(() => {
           alt=""
           class="kiosk-btn-art"
         />
-        <template v-else>{{ buttonLabel("startBtn", "Start") }}</template>
+        <template v-else>{{
+          buttonLabel("startBtn", polaroid ? "START" : "Start")
+        }}</template>
       </button>
 
       <div
@@ -2107,6 +2125,20 @@ onUnmounted(() => {
             : `Photo ${currentPhotoNumber} of ${totalPhotos}`
         }}
       </div>
+    </div>
+
+    <div
+      v-if="polaroid"
+      class="polaroid-shoot-dots"
+      :style="laidOut ? boxStyle('shots') : undefined"
+      aria-hidden="true"
+    >
+      <span
+        v-for="n in polaroidShotCount"
+        :key="n"
+        class="polaroid-shoot-dot"
+        :class="{ 'is-on': n <= currentPhotoNumber }"
+      />
     </div>
 
     <!-- Inactivity Warning Modal -->
@@ -2229,17 +2261,39 @@ onUnmounted(() => {
 
 .camera-screen.camera-screen--polaroid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 18.5rem;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 34vw) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
-  align-items: stretch;
+  align-items: center;
   justify-items: stretch;
-  padding: 2.4rem 3.1rem;
-  gap: 1.5rem 1.75rem;
+  padding: 1.4rem 2.4rem 3.4rem;
+  gap: 0 1.25rem;
   overflow: hidden;
+  background: #000;
+}
+
+.camera-screen.camera-screen--polaroid .polaroid-shoot-logo,
+.camera-screen.camera-screen--polaroid .camera-container,
+.camera-screen.camera-screen--polaroid .action-area,
+.camera-screen.camera-screen--polaroid .polaroid-shoot-dots {
+  position: relative;
+  z-index: 2;
+}
+
+.camera-screen.camera-screen--polaroid .polaroid-shoot-logo {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: start;
+  width: min(18.5rem, 100%);
+  height: auto;
+  object-fit: contain;
+}
+
+.camera-screen.camera-screen--polaroid .polaroid-shoot-logo--mark {
+  filter: brightness(0) invert(1);
 }
 
 .camera-screen.camera-screen--polaroid .camera-container {
-  grid-column: 1;
+  grid-column: 2;
   grid-row: 1;
   width: 100%;
   max-width: 100%;
@@ -2259,25 +2313,70 @@ onUnmounted(() => {
 }
 
 .camera-screen.camera-screen--polaroid .camera-frame {
-  width: min(100cqw, calc(100cqh * 3 / 2));
-  height: min(100cqh, calc(100cqw * 2 / 3));
+  width: min(100cqw, calc(100cqh * 3 / 4));
+  height: min(100cqh, calc(100cqw * 4 / 3));
   max-width: 100%;
   max-height: 100%;
+  padding: 0;
+  border-radius: 0;
+  box-shadow: none;
+  background: #111;
 }
 
 .camera-screen.camera-screen--polaroid .action-area {
-  grid-column: 2;
+  grid-column: 3;
   grid-row: 1;
-  width: 18.5rem;
+  width: auto;
   align-self: center;
   justify-content: center;
 }
 
 .camera-screen.camera-screen--polaroid .start-btn {
-  width: 17rem;
-  height: 17rem;
-  font-size: 2.6rem;
-  border-width: 10px;
+  width: auto;
+  height: auto;
+  min-width: 10.4rem;
+  min-height: 3.35rem;
+  padding: 0.7rem 1.45rem;
+  border-radius: var(--btn-radius, 2px);
+  font-size: var(--btn-font-size, 1.7rem);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  background: var(--btn-face-from, #000);
+  color: var(--btn-label-color, #fff);
+  border: 2px solid var(--btn-bezel-from, #fff);
+  box-shadow: none;
+}
+
+.camera-screen.camera-screen--polaroid .start-btn:active:not(:disabled) {
+  box-shadow: none;
+  transform: none;
+  background: #fff;
+  color: #000;
+}
+
+.camera-screen.camera-screen--polaroid .polaroid-shoot-dots {
+  position: absolute;
+  left: 50%;
+  bottom: 1.35rem;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.7rem;
+  pointer-events: none;
+}
+
+.camera-screen.camera-screen--polaroid .polaroid-shoot-dot {
+  width: 0.72rem;
+  height: 0.72rem;
+  border-radius: 50%;
+  border: 1.5px solid #fff;
+  background: transparent;
+  box-sizing: border-box;
+}
+
+.camera-screen.camera-screen--polaroid .polaroid-shoot-dot.is-on {
+  background: #fff;
 }
 
 .camera-screen.camera-screen--polaroid.kiosk-laid-out {
@@ -2291,10 +2390,31 @@ onUnmounted(() => {
   display: contents;
 }
 
+.camera-screen.camera-screen--polaroid.kiosk-laid-out .polaroid-shoot-logo,
 .camera-screen.camera-screen--polaroid.kiosk-laid-out .camera-stage,
-.camera-screen.camera-screen--polaroid.kiosk-laid-out .start-btn {
+.camera-screen.camera-screen--polaroid.kiosk-laid-out .start-btn,
+.camera-screen.camera-screen--polaroid.kiosk-laid-out .polaroid-shoot-dots {
   position: absolute;
   margin: 0;
+}
+
+.camera-screen.camera-screen--polaroid.kiosk-laid-out .polaroid-shoot-logo {
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+
+.camera-screen.camera-screen--polaroid.kiosk-laid-out .start-btn {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+}
+
+.camera-screen.camera-screen--polaroid.kiosk-laid-out .polaroid-shoot-dots {
+  left: auto;
+  bottom: auto;
+  transform: none;
 }
 
 .camera-screen.camera-screen--polaroid.kiosk-laid-out .camera-frame {
@@ -2791,6 +2911,19 @@ onUnmounted(() => {
   color: white;
   text-shadow: 0 0 60px rgba(201, 162, 39, 0.8);
   animation: countPulse 1s ease-in-out infinite;
+}
+
+.countdown-overlay--polaroid {
+  align-items: flex-end;
+  justify-content: center;
+  padding-bottom: 16%;
+  background: transparent;
+}
+
+.countdown-overlay--polaroid .countdown-number {
+  font-size: 7.5rem;
+  font-weight: 600;
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.45);
 }
 
 @keyframes countPulse {
@@ -3328,34 +3461,40 @@ html[data-orientation="portrait"]
 }
 
 html[data-orientation="portrait"] .camera-screen.camera-screen--polaroid {
-  grid-template-columns: minmax(0, 1fr) 11.4rem;
-  grid-template-rows: minmax(0, 1fr);
-  padding: 1.35rem 1.15rem;
-  gap: 0.75rem 0.8rem;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  padding: 1.2rem 1.1rem 1.4rem;
+  gap: 0.7rem;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--polaroid
+  .polaroid-shoot-logo {
+  grid-column: 1;
+  grid-row: 1;
+  justify-self: center;
+  width: min(16rem, 62%);
 }
 
 html[data-orientation="portrait"]
   .camera-screen.camera-screen--polaroid
   .action-area {
-  width: 11.4rem;
+  width: auto;
 }
 
 html[data-orientation="portrait"]
   .camera-screen.camera-screen--polaroid
   .start-btn {
-  width: 10.5rem;
-  height: 10.5rem;
-  font-size: 1.7rem;
-  border-width: 8px;
+  min-width: 9.2rem;
+  min-height: 3.1rem;
+  font-size: 1.45rem;
 }
 
-/* Portrait enclose rules park the viewfinder in column 2. Polaroid
-   keeps the live picture on the left and Start on the right. */
 html[data-orientation="portrait"]
   .camera-screen.camera-screen--polaroid:not(.kiosk-laid-out)
   .camera-container {
   grid-column: 1;
-  grid-row: 1;
+  grid-row: 2;
   height: 100%;
 }
 
@@ -3370,17 +3509,28 @@ html[data-orientation="portrait"]
 html[data-orientation="portrait"]
   .camera-screen.camera-screen--polaroid:not(.kiosk-laid-out)
   .camera-frame {
-  width: min(100cqw, calc(100cqh * 3 / 2));
-  height: min(100cqh, calc(100cqw * 2 / 3));
+  width: min(100cqw, calc(100cqh * 3 / 4));
+  height: min(100cqh, calc(100cqw * 4 / 3));
 }
 
 html[data-orientation="portrait"]
   .camera-screen.camera-screen--polaroid:not(.kiosk-laid-out)
   .action-area {
-  grid-column: 2;
-  grid-row: 1;
+  grid-column: 1;
+  grid-row: 3;
   flex-direction: column;
   align-self: center;
+}
+
+html[data-orientation="portrait"]
+  .camera-screen.camera-screen--polaroid:not(.kiosk-laid-out)
+  .polaroid-shoot-dots {
+  position: relative;
+  left: auto;
+  bottom: auto;
+  transform: none;
+  grid-column: 1;
+  grid-row: 4;
 }
 
 html[data-orientation="portrait"]
@@ -3402,8 +3552,8 @@ html[data-orientation="portrait"]
 html[data-orientation="portrait"]
   .camera-screen.camera-screen--polaroid.kiosk-laid-out
   .start-btn {
-  width: auto;
-  height: auto;
+  width: 100%;
+  height: 100%;
 }
 
 html[data-orientation="portrait"]

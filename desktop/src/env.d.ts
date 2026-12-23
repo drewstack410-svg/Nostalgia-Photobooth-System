@@ -305,7 +305,20 @@ interface ElectronAPI {
     bytes: Uint8Array;
     mime: string;
     /** Which screen's background: title, payment, or another kiosk screen. */
-    slot?: "title" | "payment" | "templates" | "camera" | "polaroid" | "printing" | "qr";
+    slot?:
+      | "title"
+      | "payment"
+      | "templates"
+      | "camera"
+      | "polaroid"
+      | "printing"
+      | "qr"
+      | "polaroid-title"
+      | "polaroidTemplates"
+      | "polaroidPayment"
+      | "polaroidChoose"
+      | "polaroidPrinting"
+      | "polaroidQr";
   }) => Promise<SaveResult>;
   /**
    * Returns the raw bytes so the renderer can wrap them in a Blob and
@@ -313,7 +326,20 @@ interface ElectronAPI {
    * media-src allows only 'self' and blob:, and Chromium will not play
    * video from a large data URL anyway.
    */
-  getTitleBackground: (slot?: "title" | "payment" | "templates" | "camera" | "polaroid" | "printing" | "qr") => Promise<{
+  getTitleBackground: (slot?:
+      | "title"
+      | "payment"
+      | "templates"
+      | "camera"
+      | "polaroid"
+      | "printing"
+      | "qr"
+      | "polaroid-title"
+      | "polaroidTemplates"
+      | "polaroidPayment"
+      | "polaroidChoose"
+      | "polaroidPrinting"
+      | "polaroidQr") => Promise<{
     success: boolean;
     bytes: Uint8Array | null;
     mime: string | null;
@@ -328,7 +354,20 @@ interface ElectronAPI {
     error?: string;
   }>;
   clearTitleBackground: (
-    slot?: "title" | "payment" | "templates" | "camera" | "polaroid" | "printing" | "qr",
+    slot?:
+      | "title"
+      | "payment"
+      | "templates"
+      | "camera"
+      | "polaroid"
+      | "printing"
+      | "qr"
+      | "polaroid-title"
+      | "polaroidTemplates"
+      | "polaroidPayment"
+      | "polaroidChoose"
+      | "polaroidPrinting"
+      | "polaroidQr",
   ) => Promise<{ success: boolean; error?: string }>;
   /**
    * PNG/JPEG/MOV layer for a camera filter, stored on disk in userData

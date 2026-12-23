@@ -8,13 +8,20 @@ import KioskDecor from "@/components/KioskDecor.vue";
 import { useKioskScreen } from "@/composables/useKioskScreen";
 import { isOperatorRoute } from "@/utils/operatorRoute";
 
-const props = defineProps<{ inline?: boolean }>();
+const props = withDefaults(
+  defineProps<{
+    inline?: boolean;
+    screenId?: "qr" | "polaroidQr";
+  }>(),
+  { screenId: "qr" },
+);
 const emit = defineEmits<{ finished: [] }>();
 
 const router = useRouter();
 const store = usePhotoboothStore();
 const paymentStore = usePaymentStore();
-const { laidOut, boxStyle, textOf, textStyle, buttonLabel, buttonLook, buttonArt } = useKioskScreen("qr");
+const { laidOut, boxStyle, textOf, textStyle, buttonLabel, buttonLook, buttonArt } =
+  useKioskScreen(props.screenId);
 const qrDataUrl = ref("");
 const isGenerating = ref(true);
 const qrTargetUrl = ref("");
@@ -208,7 +215,7 @@ onUnmounted(() => {
 
 <template>
   <div class="qr-scan-screen" :class="{ 'kiosk-laid-out': laidOut }">
-    <KioskDecor screen-id="qr" />
+    <KioskDecor :screen-id="screenId" />
     <button
       type="button"
       class="wood-btn done-btn"

@@ -5,17 +5,20 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { usePhotoboothStore } from "@/stores/photobooth";
-import type { CameraFilter } from "@/stores/photobooth";
+import type { CameraFilter, Template } from "@/stores/photobooth";
 import TemplatePreview from "@/components/TemplatePreview.vue";
 import TemplateLivePreview from "@/components/TemplateLivePreview.vue";
 import { cropBarPercentForTemplate } from "@/utils/viewfinderCrop";
 import {
   allKioskItemBoxes,
+  defaultKioskCarouselAnimation,
   defaultKioskLayout,
   getKioskItemBox,
   isKioskActionButton,
+  isKioskCarouselScreen,
   isKioskFixedId,
   kioskBoxStyle,
+  kioskCarouselAnimation,
   kioskButtonCssVars,
   kioskItemDef,
   kioskScreenDef,
@@ -44,12 +47,18 @@ const props = withDefaults(
     selected?: string | null;
     canvas?: boolean;
     showGuides?: boolean;
+    /** Bumped by Screen Editor to preview the carousel animation. */
+    carouselPlay?: number;
+    /** 1 steps forward, -1 steps back. */
+    carouselDir?: 1 | -1;
   }>(),
   {
     interactive: false,
     selected: null,
     canvas: false,
     showGuides: false,
+    carouselPlay: 0,
+    carouselDir: 1,
   },
 );
 
@@ -70,10 +79,208 @@ const def = computed(() => kioskScreenDef(props.screenId));
 const logoSrc = computed(
   () => store.customLogoUrl || `${import.meta.env.BASE_URL}Logo.svg`,
 );
-const templates = computed(() => store.activeTemplates.slice(0, 3));
-const shootTemplate = computed(
-  () => store.selectedTemplate || store.activeTemplates[0] || null,
+const DUMMY_PREVIEW_TEMPLATES: Template[] = [
+  { id: "preview-dummy-1", name: "Template 1", photoCount: 3, layout: "vertical" },
+  { id: "preview-dummy-2", name: "Template 2", photoCount: 4, layout: "vertical" },
+  { id: "preview-dummy-3", name: "Template 3", photoCount: 2, layout: "horizontal" },
+  { id: "preview-dummy-4", name: "Template 4", photoCount: 4, layout: "vertical" },
+  { id: "preview-dummy-5", name: "Template 5", photoCount: 3, layout: "horizontal" },
+];
+
+const carouselPool = computed(() => {
+  const polaroidScreen =
+    props.screenId === "polaroidTemplates" || props.screenId === "polaroid";
+  const list = polaroidScreen
+    ? store.activeTemplates.filter((template) =>
+        (template.boothModes ?? []).includes("polaroid"),
+      )
+    : store.activeTemplates;
+  if (list.length >= 5) return list;
+  const padded = [...list];
+  for (const dummy of DUMMY_PREVIEW_TEMPLATES) {
+    if (padded.length >= 5) break;
+    padded.push(dummy);
+  }
+  return padded;
+});
+const PREVIEW_START_INDEX = 1;
+const carouselIndex = ref(PREVIEW_START_INDEX);
+const carouselOpacity = ref(1);
+const carouselMoving = ref(false);
+const carouselEase = ref(false);
+const carouselClip = ref<HTMLElement | null>(null);
+const carouselClipW = ref(0);
+let carouselTimer = 0;
+let carouselClipObserver: ResizeObserver | null = null;
+
+const currentPreviewIndex = computed(() => {
+  const n = carouselPool.value.length;
+  if (!n) return 0;
+  return ((carouselIndex.value % n) + n) % n;
+});
+
+const templates = computed(() => carouselPool.value);
+
+function resetCarouselPreview() {
+  const n = carouselPool.value.length;
+  const start = n > 1 ? Math.min(PREVIEW_START_INDEX, n - 1) : 0;
+  carouselIndex.value = start;
+  carouselEase.value = false;
+  carouselMoving.value = false;
+  carouselOpacity.value = 1;
+}
+
+function coverOffset(index: number) {
+  const n = carouselPool.value.length;
+  if (!n) return 0;
+  let delta = index - currentPreviewIndex.value;
+  if (delta > n / 2) delta -= n;
+  if (delta < -n / 2) delta += n;
+  return delta;
+}
+
+function coverCardStyle(index: number) {
+  const delta = coverOffset(index);
+  const distance = Math.abs(delta);
+  const width = carouselClipW.value || 0;
+  const shift = delta * width * 0.36;
+  const scale = distance === 0 ? 1 : distance === 1 ? 0.78 : 0.7;
+  const opacity =
+    carouselAnimation.value === "fade"
+      ? distance <= 1
+        ? carouselOpacity.value
+        : 0
+      : distance === 0
+        ? 1
+        : distance === 1
+          ? 0.72
+          : 0;
+  return {
+    transform: `translate(-50%, -50%) translateX(${shift}px) scale(${scale})`,
+    opacity,
+    zIndex: 20 - distance,
+  };
+}
+
+watch(
+  () => carouselPool.value.map((template) => template.id).join("|"),
+  () => resetCarouselPreview(),
 );
+
+function carouselClipEl(): HTMLElement | null {
+  const raw = carouselClip.value as unknown;
+  const el = Array.isArray(raw) ? raw.find((node) => node instanceof HTMLElement) : raw;
+  return el instanceof HTMLElement ? el : null;
+}
+
+function measureCarouselClip() {
+  carouselClipW.value = carouselClipEl()?.clientWidth ?? 0;
+}
+
+watch(carouselClip, () => {
+  carouselClipObserver?.disconnect();
+  carouselClipObserver = null;
+  const el = carouselClipEl();
+  if (!el) {
+    carouselClipW.value = 0;
+    return;
+  }
+  measureCarouselClip();
+  if (typeof ResizeObserver === "undefined") return;
+  carouselClipObserver = new ResizeObserver(() => measureCarouselClip());
+  carouselClipObserver.observe(el);
+});
+
+const carouselAnimation = computed(() =>
+  kioskCarouselAnimation(
+    props.screenId,
+    layout.value,
+    defaultKioskCarouselAnimation(props.screenId),
+  ),
+);
+
+function clearCarouselTimer() {
+  if (!carouselTimer) return;
+  window.clearTimeout(carouselTimer);
+  carouselTimer = 0;
+}
+
+function advanceCarouselPreview(dir: 1 | -1) {
+  const n = carouselPool.value.length;
+  if (n < 2) return;
+  carouselIndex.value = (currentPreviewIndex.value + dir + n) % n;
+}
+
+function playCarouselPreview(dir: 1 | -1 = props.carouselDir === -1 ? -1 : 1) {
+  if (!isKioskCarouselScreen(props.screenId) || carouselPool.value.length < 2) {
+    return;
+  }
+  if (carouselMoving.value) return;
+  clearCarouselTimer();
+  measureCarouselClip();
+  const mode = carouselAnimation.value;
+  if (mode === "none") {
+    carouselEase.value = false;
+    carouselOpacity.value = 1;
+    advanceCarouselPreview(dir);
+    return;
+  }
+  carouselMoving.value = true;
+  if (mode === "fade") {
+    carouselEase.value = false;
+    carouselOpacity.value = 0;
+    carouselTimer = window.setTimeout(() => {
+      advanceCarouselPreview(dir);
+      carouselOpacity.value = 1;
+      carouselTimer = window.setTimeout(() => {
+        carouselMoving.value = false;
+        carouselTimer = 0;
+      }, 280);
+    }, 280);
+    return;
+  }
+  carouselOpacity.value = 1;
+  carouselEase.value = true;
+  void nextTick(() => {
+    requestAnimationFrame(() => {
+      advanceCarouselPreview(dir);
+      carouselTimer = window.setTimeout(() => {
+        carouselEase.value = false;
+        carouselMoving.value = false;
+        carouselTimer = 0;
+      }, 420);
+    });
+  });
+}
+
+watch(
+  () => props.carouselPlay,
+  (play, prev) => {
+    if (!play || play === prev) return;
+    playCarouselPreview();
+  },
+);
+const shootTemplate = computed(() => {
+  if (props.screenId === "polaroidChoose" || props.screenId === "polaroid") {
+    const polaroids = store.activeTemplates.filter((template) =>
+      (template.boothModes ?? []).includes("polaroid"),
+    );
+    const selected = store.selectedTemplate;
+    if (
+      selected &&
+      (selected.boothModes ?? []).includes("polaroid")
+    ) {
+      return selected;
+    }
+    return polaroids[0] || selected || store.activeTemplates[0] || null;
+  }
+  return store.selectedTemplate || store.activeTemplates[0] || null;
+});
+const polaroidShotDots = computed(() => {
+  const t = shootTemplate.value;
+  const max = t?.maxShots ?? t?.photoCount ?? 4;
+  return Math.max(1, Math.min(8, Math.floor(max) || 4));
+});
 const cropBarW = computed(() =>
   cropBarPercentForTemplate(shootTemplate.value),
 );
@@ -96,8 +303,9 @@ const mediaUrl = computed(() => {
   if (store.kioskHasCustomBackground(props.screenId)) {
     return store.kioskBackgroundUrl(props.screenId);
   }
-  if (props.screenId === "payment") {
-    return store.hasLoadedPaymentBackground
+  if (props.screenId === "payment" || props.screenId === "polaroidPayment") {
+    return store.hasLoadedPaymentBackground ||
+      store.kioskHasCustomBackground(props.screenId)
       ? store.kioskBackgroundUrl(props.screenId)
       : null;
   }
@@ -335,8 +543,16 @@ function buttonClass(itemId: string) {
   const action = isKioskActionButton(props.screenId, itemId)
     ? " kiosk-action-btn"
     : "";
-  if (variant === "ghost") return `ghost-btn${action}`;
-  if (variant === "start") return "kiosk-start-btn";
+  if (variant === "ghost") {
+    return props.screenId === "polaroidChoose" && itemId === "printBtn"
+      ? "kiosk-start-btn kiosk-start-btn--polaroid"
+      : `ghost-btn${action}`;
+  }
+  if (variant === "start") {
+    return props.screenId === "polaroid"
+      ? "kiosk-start-btn kiosk-start-btn--polaroid"
+      : "kiosk-start-btn";
+  }
   return `wood-btn${action}`;
 }
 
@@ -358,8 +574,19 @@ function buttonArt(itemId: string) {
 }
 
 function dotsCount() {
-  return Math.max(1, store.activeTemplates.length || 3);
+  return Math.max(5, carouselPool.value.length);
 }
+
+function dotsOn() {
+  const n = carouselPool.value.length || 1;
+  return currentPreviewIndex.value + 1;
+}
+
+onBeforeUnmount(() => {
+  clearCarouselTimer();
+  carouselClipObserver?.disconnect();
+  carouselClipObserver = null;
+});
 </script>
 
 <template>
@@ -481,24 +708,47 @@ function dotsCount() {
       </template>
 
       <template v-else-if="item.kind === 'logo'">
-        <img :src="logoSrc" alt="Logo" class="kiosk-logo-img" />
+        <img
+          :src="logoSrc"
+          alt="Logo"
+          class="kiosk-logo-img"
+          :class="{
+            'kiosk-logo-img--on-dark':
+              screenId === 'polaroid' && !store.customLogoUrl,
+          }"
+        />
       </template>
 
       <template v-else-if="item.id === 'carousel'">
-        <div class="mock-carousel">
+        <div ref="carouselClip" class="mock-carousel-clip">
           <div
-            v-for="(t, i) in templates.length ? templates : [null, null, null]"
-            :key="t?.id || i"
-            class="mock-card"
-            :class="{ 'mock-card--center': i === 1 || templates.length === 1 }"
+            class="mock-carousel mock-carousel--cover"
+            :class="{
+              'mock-carousel--slide': carouselEase,
+              'mock-carousel--fade': carouselMoving && carouselAnimation === 'fade',
+            }"
           >
-            <TemplatePreview
-              v-if="t"
-              :template="t"
-              size="full"
-              :active="i === Math.min(1, templates.length - 1)"
-            />
-            <div v-else class="mock-card-empty" />
+            <div
+              v-for="(t, i) in templates"
+              :key="t.id"
+              class="mock-card"
+              :class="{
+                'mock-card--center': i === currentPreviewIndex,
+                'mock-card--near': Math.abs(coverOffset(i)) === 1,
+              }"
+              :style="coverCardStyle(i)"
+              :data-tone="(i % 5) + 1"
+            >
+              <TemplatePreview
+                :template="t"
+                size="full"
+                :active="i === currentPreviewIndex"
+              />
+              <span
+                v-if="Math.abs(coverOffset(i)) <= 1"
+                class="mock-card-name"
+              >{{ t.name }}</span>
+            </div>
           </div>
         </div>
       </template>
@@ -509,7 +759,18 @@ function dotsCount() {
             v-for="n in dotsCount()"
             :key="n"
             class="mock-dot"
-            :class="{ 'mock-dot--on': n === 1 }"
+            :class="{ 'mock-dot--on': n === dotsOn() }"
+          />
+        </div>
+      </template>
+
+      <template v-else-if="item.id === 'shots'">
+        <div class="polaroid-shot-dots">
+          <span
+            v-for="n in polaroidShotDots"
+            :key="n"
+            class="polaroid-shot-dot"
+            :class="{ 'polaroid-shot-dot--on': n === 1 }"
           />
         </div>
       </template>
@@ -518,7 +779,7 @@ function dotsCount() {
         <div class="mock-qr-frame">
           <div class="mock-qr-inner">
             <img
-              v-if="screenId === 'payment' && store.paymentQrUrl"
+              v-if="(screenId === 'payment' || screenId === 'polaroidPayment') && store.paymentQrUrl"
               :src="store.paymentQrUrl"
               alt="Payment QR"
             />
@@ -552,15 +813,25 @@ function dotsCount() {
       </template>
 
       <template v-else-if="item.id === 'viewfinder'">
-        <div class="shoot-viewfinder">
-          <div class="shoot-frame">
+        <div
+          class="shoot-viewfinder"
+          :class="{ 'shoot-viewfinder--polaroid': screenId === 'polaroid' }"
+        >
+          <div
+            class="shoot-frame"
+            :class="{ 'shoot-frame--polaroid': screenId === 'polaroid' }"
+          >
             <div class="shoot-feed">
               <div
+                v-if="screenId !== 'polaroid'"
                 class="shoot-crop-bars"
                 :style="{ '--crop-bar-w': cropBarW + '%' }"
               >
                 <div class="shoot-crop-bar shoot-crop-bar--left" />
                 <div class="shoot-crop-bar shoot-crop-bar--right" />
+              </div>
+              <div v-if="screenId === 'polaroid'" class="shoot-polaroid-count">
+                4
               </div>
             </div>
           </div>
@@ -640,6 +911,29 @@ function dotsCount() {
               </div>
             </div>
           </div>
+        </div>
+      </template>
+
+      <template v-else-if="item.id === 'grid'">
+        <div class="choose-grid-mock">
+          <span
+            v-for="n in 4"
+            :key="n"
+            class="choose-grid-mock__shot"
+          />
+        </div>
+      </template>
+
+      <template v-else-if="item.id === 'preview'">
+        <div class="choose-preview-mock">
+          <TemplateLivePreview
+            v-if="shootTemplate"
+            :template="shootTemplate"
+            :photos="[]"
+            :active-index="-1"
+            fluid
+          />
+          <span v-else>Polaroid preview</span>
         </div>
       </template>
 
@@ -891,6 +1185,10 @@ function dotsCount() {
   display: block;
 }
 
+.kiosk-logo-img--on-dark {
+  filter: brightness(0) invert(1);
+}
+
 .kiosk-item:has(.kiosk-start-btn) {
   container-type: size;
 }
@@ -918,45 +1216,109 @@ function dotsCount() {
     inset 0 2px 15px rgba(255, 255, 255, 0.45);
 }
 
-.mock-carousel {
+.kiosk-start-btn--polaroid.kiosk-btn {
+  border-radius: var(--btn-radius, 2px);
+  border-width: 2px;
+  background: var(--btn-face-from, #000);
+  color: var(--btn-label-color, #fff);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  box-shadow: none;
+}
+
+.mock-carousel-clip {
   width: 100%;
   height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 1.5%;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.mock-carousel {
+  position: relative;
+  width: 100%;
+  height: 100%;
   pointer-events: none;
   min-height: 0;
 }
 
+.mock-carousel--fade {
+  transition: opacity 0.28s ease;
+}
+
 .mock-card {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 28%;
   height: 70%;
-  flex: 1 1 22%;
   min-width: 0;
   min-height: 0;
-  opacity: 0.7;
   display: flex;
+  flex-direction: column;
   align-items: stretch;
   justify-content: center;
+  transform-origin: center center;
+}
+
+.mock-carousel--slide .mock-card {
+  transition:
+    transform 0.42s cubic-bezier(0.22, 0.82, 0.24, 1),
+    opacity 0.42s ease;
+}
+
+.mock-card--near {
+  width: 24%;
+  height: 74%;
 }
 
 .mock-card--center {
-  height: 100%;
-  flex: 1 1 42%;
-  opacity: 1;
+  width: 34%;
+  height: 86%;
+}
+
+.mock-card[data-tone="1"] :deep(.preview-strip) {
+  background: #f3e2c4;
+}
+.mock-card[data-tone="2"] :deep(.preview-strip) {
+  background: #e7d3b0;
+}
+.mock-card[data-tone="3"] :deep(.preview-strip) {
+  background: #f6ead2;
+}
+.mock-card[data-tone="4"] :deep(.preview-strip) {
+  background: #ead7b8;
+}
+.mock-card[data-tone="5"] :deep(.preview-strip) {
+  background: #f0dfc0;
 }
 
 .mock-card :deep(.template-preview-root) {
   width: 100%;
-  height: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 100%;
 }
 
-.mock-card-empty {
-  width: 100%;
-  height: 100%;
-  background: rgba(61, 43, 31, 0.08);
-  border: 2px dashed var(--color-brown-light);
-  border-radius: 8px;
+.mock-card :deep(.preview-strip--full),
+.mock-card :deep(.preview-thumbnail--full),
+.mock-card :deep(.preview-frame-overlay--full) {
+  max-height: 100%;
+}
+
+.mock-card-name {
+  flex-shrink: 0;
+  margin-top: 0.35rem;
+  font-family: var(--font-display);
+  font-size: 0.85rem;
+  font-style: italic;
+  color: var(--color-brown-light);
+  text-align: center;
+}
+
+.mock-card--center .mock-card-name {
+  font-style: normal;
+  font-weight: 700;
+  color: var(--color-brown-dark);
 }
 
 .mock-dots {
@@ -1107,6 +1469,48 @@ function dotsCount() {
   background: url("/wood.svg") repeat;
   background-color: var(--color-wood);
   box-shadow: var(--shadow-hard);
+}
+
+.shoot-frame--polaroid {
+  padding: 0;
+  border-radius: 0;
+  background: #111;
+  box-shadow: none;
+}
+
+.shoot-polaroid-count {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 14%;
+  text-align: center;
+  color: #fff;
+  font-family: var(--font-display);
+  font-size: clamp(2.4rem, 18cqh, 5.5rem);
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.polaroid-shot-dots {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.7rem;
+  pointer-events: none;
+}
+
+.polaroid-shot-dot {
+  width: 0.72rem;
+  height: 0.72rem;
+  border-radius: 50%;
+  border: 1.5px solid #fff;
+  box-sizing: border-box;
+}
+
+.polaroid-shot-dot--on {
+  background: #fff;
 }
 
 .shoot-feed {
@@ -1520,5 +1924,50 @@ function dotsCount() {
 .guide--live {
   border-color: #e14ec8;
   border-style: solid;
+}
+
+.kiosk-item:has(.choose-grid-mock),
+.kiosk-item:has(.choose-preview-mock) {
+  overflow: hidden;
+}
+
+.choose-grid-mock {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.choose-grid-mock__shot {
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  background:
+    linear-gradient(180deg, #d7c2a4 0%, #8d6a4e 100%);
+}
+
+.choose-preview-mock {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  container-type: size;
+  background: transparent;
+  color: #fff;
+  font-family: Arial, Helvetica, sans-serif;
+}
+
+.choose-preview-mock :deep(.tlp--fluid) {
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  max-height: 100%;
 }
 </style>

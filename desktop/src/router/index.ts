@@ -1,5 +1,5 @@
 import { createRouter, createWebHashHistory } from "vue-router";
-import TitleScreen from "@/views/TitleScreen.vue";
+import BoothFlowPages from "@/views/BoothFlowPages.vue";
 import AdminPanel from "@/views/AdminPanel/index.vue";
 import { useAuthStore } from "@/stores/auth";
 import { usePhotoboothStore } from "@/stores/photobooth";
@@ -11,22 +11,26 @@ const router = createRouter({
     {
       path: "/",
       name: "title",
-      component: TitleScreen,
+      component: BoothFlowPages,
+      props: { page: "title" },
     },
     {
       path: "/templates",
       name: "templates",
-      component: () => import("@/views/TemplateSelect.vue"),
+      component: BoothFlowPages,
+      props: { page: "templates" },
     },
     {
       path: "/bill-acceptor",
       name: "bill-acceptor",
-      component: () => import("@/views/BillAcceptorView.vue"),
+      component: BoothFlowPages,
+      props: { page: "payment" },
     },
     {
       path: "/camera",
       name: "camera",
-      component: () => import("@/views/CameraView.vue"),
+      component: BoothFlowPages,
+      props: { page: "camera" },
       meta: { requiresPayment: true },
     },
     {
@@ -37,12 +41,14 @@ const router = createRouter({
     {
       path: "/printing",
       name: "printing",
-      component: () => import("@/views/PrintingView.vue"),
+      component: BoothFlowPages,
+      props: { page: "printing" },
     },
     {
       path: "/qr",
       name: "qr",
-      component: () => import("@/views/QRScanView.vue"),
+      component: BoothFlowPages,
+      props: { page: "qr" },
     },
     {
       path: "/reprint",

@@ -22,8 +22,26 @@ const newspaper = computed(() => eventsStore.captureBoothMode === "newspaper");
 const polaroid = computed(() => eventsStore.captureBoothMode === "polaroid");
 const receipt = computed(() => eventsStore.captureBoothMode === "receipt");
 const portrait = computed(() => screenOrientation.value === "portrait");
-const { laidOut, boxStyle, textOf, textStyle, buttonLabel, buttonLook, buttonArt } =
-  useKioskScreen("templates");
+const props = withDefaults(
+  defineProps<{
+    screenId?: "templates" | "polaroidTemplates";
+  }>(),
+  { screenId: undefined },
+);
+const kioskScreenId = computed(() =>
+  props.screenId ?? (polaroid.value ? "polaroidTemplates" : "templates"),
+);
+const {
+  laidOut,
+  boxStyle,
+  textOf,
+  textStyle,
+  buttonLabel,
+  buttonLook,
+  buttonArt,
+  carouselAnimation,
+} = useKioskScreen(kioskScreenId.value);
+const carouselMotion = computed(() => carouselAnimation("slide"));
 
 const currentIndex = ref(0);
 const paperLive = ref(false);
@@ -121,15 +139,55 @@ function cancelInactivityWarning() {
   resetInactivityTimer();
 }
 
-function goToPrev() {
-  resetInactivityTimer();
+const carouselOpacity = ref(1);
+const carouselFading = ref(false);
+let carouselFadeTimer = 0;
+
+function stepPrev() {
   currentIndex.value =
     (currentIndex.value - 1 + templates.value.length) % templates.value.length;
 }
 
+function stepNext() {
+  currentIndex.value = (currentIndex.value + 1) % templates.value.length;
+}
+
+function clearCarouselFade() {
+  if (!carouselFadeTimer) return;
+  window.clearTimeout(carouselFadeTimer);
+  carouselFadeTimer = 0;
+}
+
+function fadeTo(step: () => void) {
+  clearCarouselFade();
+  carouselFading.value = true;
+  carouselOpacity.value = 0;
+  carouselFadeTimer = window.setTimeout(() => {
+    step();
+    carouselOpacity.value = 1;
+    carouselFadeTimer = window.setTimeout(() => {
+      carouselFading.value = false;
+      carouselFadeTimer = 0;
+    }, 280);
+  }, 280);
+}
+
+function goToPrev() {
+  resetInactivityTimer();
+  if (carouselMotion.value === "fade") {
+    fadeTo(stepPrev);
+    return;
+  }
+  stepPrev();
+}
+
 function goToNext() {
   resetInactivityTimer();
-  currentIndex.value = (currentIndex.value + 1) % templates.value.length;
+  if (carouselMotion.value === "fade") {
+    fadeTo(stepNext);
+    return;
+  }
+  stepNext();
 }
 
 const carouselEl = ref<HTMLElement | null>(null);
@@ -149,6 +207,9 @@ const SWIPE_COMMIT_PX = 48;
 const SWIPE_MS = 340;
 
 const carouselDragStyle = computed(() => {
+  if (carouselMotion.value === "fade" || carouselFading.value) {
+    return { opacity: carouselOpacity.value };
+  }
   if (!dragX.value && !settling.value && !dragging.value) return undefined;
   return { transform: `translate3d(${dragX.value}px, 0, 0)` };
 });
@@ -173,11 +234,24 @@ function finishSettle(token: number) {
   clearSettleTimer();
   settling.value = false;
   dragX.value = 0;
-  if (dir < 0) goToNext();
-  else if (dir > 0) goToPrev();
+  if (dir < 0) stepNext();
+  else if (dir > 0) stepPrev();
 }
 
 function beginSettle(dir: -1 | 0 | 1, fromX: number) {
+  if (carouselMotion.value !== "slide") {
+    dragging.value = false;
+    dragX.value = 0;
+    settling.value = false;
+    if (dir < 0) {
+      if (carouselMotion.value === "fade") fadeTo(stepNext);
+      else stepNext();
+    } else if (dir > 0) {
+      if (carouselMotion.value === "fade") fadeTo(stepPrev);
+      else stepPrev();
+    }
+    return;
+  }
   const width = carouselEl.value?.clientWidth ?? 0;
   const distance = Math.max(180, Math.round(width * 0.36));
   const token = ++settleToken;
@@ -354,6 +428,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   isUnmounted = true;
+  clearCarouselFade();
   window.removeEventListener("keydown", onTemplateEscape, true);
   window.removeEventListener("keypress", onTemplateEscape, true);
   unsubscribeEscapeHotkey?.();
@@ -396,7 +471,7 @@ onUnmounted(() => {
       'kiosk-laid-out': laidOut,
     }"
   >
-    <KioskDecor screen-id="templates" />
+    <KioskDecor :screen-id="kioskScreenId" />
     <PortraitTemplateSelect
       v-if="newspaper && portrait"
       v-model="currentIndex"
@@ -457,6 +532,7 @@ onUnmounted(() => {
           'single-template': !hasMultipleTemplates,
           'template-carousel--dragging': dragging,
           'template-carousel--settle': settling,
+          'template-carousel--fade': carouselFading,
         }"
         :style="carouselDragStyle"
         @pointerdown="onCarouselPointerDown"
@@ -547,7 +623,7 @@ onUnmounted(() => {
       <template v-else>{{ buttonLabel("backBtn", "Back") }}</template>
     </button>
     <GuestEmailField
-      v-if="!store.paymentEnabled && !portrait && !polaroid && !receipt"
+      v-if="!store.paymentEnabled && !portrait && !receipt"
       class="tpl-email"
     />
     <button
@@ -766,6 +842,10 @@ onUnmounted(() => {
 
 .template-carousel--settle {
   transition: transform 0.34s cubic-bezier(0.22, 0.82, 0.24, 1);
+}
+
+.template-carousel--fade {
+  transition: opacity 0.28s ease;
 }
 
 .template-carousel--dragging {

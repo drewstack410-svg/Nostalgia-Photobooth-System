@@ -5,11 +5,15 @@ import { usePhotoboothStore } from "@/stores/photobooth";
 import { useGalleryEventsStore } from "@/stores/galleryEvents";
 import type { Template } from "@/stores/photobooth";
 import TemplateLivePreview from "@/components/TemplateLivePreview.vue";
+import KioskDecor from "@/components/KioskDecor.vue";
+import { useKioskScreen } from "@/composables/useKioskScreen";
 import { screenOrientation } from "@/lib/boothConfig";
 
 const router = useRouter();
 const store = usePhotoboothStore();
 const events = useGalleryEventsStore();
+const { laidOut, boxStyle, textOf, textStyle, buttonLabel, buttonLook, buttonArt } =
+  useKioskScreen("polaroidChoose");
 
 const selected = ref<number[]>([]);
 
@@ -33,21 +37,13 @@ const need = computed(() =>
   Math.min(photos.value.length, templateCellCount(template.value)),
 );
 
-const chooseWord = computed(() => {
-  const words = [
-    "",
-    "ONE",
-    "TWO",
-    "THREE",
-    "FOUR",
-    "FIVE",
-    "SIX",
-    "SEVEN",
-    "EIGHT",
-    "NINE",
-    "TEN",
-  ];
-  return words[need.value] ?? String(need.value);
+const chooseTitle = computed(() => `CHOOSE ${need.value} PHOTO`);
+
+const titleLabel = computed(() => {
+  if (!laidOut.value) return chooseTitle.value;
+  const saved = textOf("title").content.trim();
+  if (!saved || /^CHOOSE\b/i.test(saved)) return chooseTitle.value;
+  return saved;
 });
 
 const previewPhotos = computed(() =>
@@ -64,11 +60,6 @@ const gridCols = computed(() => {
   if (n <= 4) return 2;
   return 3;
 });
-
-function slotLabel(index: number) {
-  const n = String(index + 1).padStart(2, "0");
-  return selected.value[index] != null ? `${n}: PHOTO LINKED` : `${n}: CHOOSE PHOTO`;
-}
 
 function toggle(index: number) {
   const at = selected.value.indexOf(index);
@@ -107,100 +98,136 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="choose" :class="{ 'choose--portrait': portrait }">
-    <h1 class="choose__title">CHOOSE {{ chooseWord }}</h1>
-
-    <div class="choose__body">
-      <div
-        class="choose__grid"
-        :style="{ gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))` }"
+  <div
+    class="choose"
+    :class="{ 'choose--portrait': portrait, 'kiosk-laid-out': laidOut }"
+  >
+    <KioskDecor screen-id="polaroidChoose" />
+    <div
+      class="choose__grid"
+      :style="{
+        gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))`,
+        ...(laidOut ? boxStyle('grid') : {}),
+      }"
+    >
+      <button
+        v-for="(photo, index) in photos"
+        :key="photo.id"
+        type="button"
+        class="choose__shot"
+        :class="{
+          'is-on': selectionNumber(index) > 0,
+          'is-dim': selected.length > 0 && selectionNumber(index) === 0,
+        }"
+        @click="toggle(index)"
       >
-        <button
-          v-for="(photo, index) in photos"
-          :key="photo.id"
-          type="button"
-          class="choose__shot"
-          :class="{ 'is-on': selectionNumber(index) > 0 }"
-          @click="toggle(index)"
-        >
-          <img :src="photo.dataUrl" alt="" />
-          <span v-if="selectionNumber(index)" class="choose__badge">{{
-            selectionNumber(index)
-          }}</span>
-        </button>
-      </div>
+        <img :src="photo.dataUrl" alt="" />
+      </button>
+    </div>
 
-      <div class="choose__stage">
-        <div class="choose__preview">
-          <TemplateLivePreview
-            v-if="template"
-            :template="template"
-            :photos="previewPhotos"
-            fluid
-          />
-        </div>
-        <div class="choose__links">
-          <p v-for="slot in need" :key="slot">{{ slotLabel(slot - 1) }}</p>
-        </div>
-        <button
-          type="button"
-          class="choose__print"
-          :disabled="!ready"
-          @click="printChosen"
-        >
-          PRINT
-        </button>
+    <h1
+      class="choose__title"
+      :style="laidOut ? { ...boxStyle('title'), ...textStyle('title') } : undefined"
+    >
+      {{ titleLabel }}
+    </h1>
+
+    <div class="choose__stage" :style="laidOut ? boxStyle('preview') : undefined">
+      <div class="choose__preview">
+        <TemplateLivePreview
+          v-if="template"
+          :template="template"
+          :photos="previewPhotos"
+          fluid
+        />
       </div>
     </div>
+
+    <button
+      type="button"
+      class="choose__print"
+      :disabled="!ready"
+      :style="laidOut ? buttonLook('printBtn') : undefined"
+      @click="printChosen"
+    >
+      <img
+        v-if="laidOut && buttonArt('printBtn')"
+        :src="buttonArt('printBtn')"
+        alt=""
+        class="kiosk-btn-art"
+      />
+      <template v-else>{{ laidOut ? buttonLabel("printBtn", "PRINT") : "PRINT" }}</template>
+    </button>
   </div>
 </template>
 
 <style scoped>
 .choose {
+  position: relative;
   height: 100%;
   width: 100%;
   box-sizing: border-box;
-  padding: 1.6rem 2.2rem 1.8rem;
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-  color: #3d2b1f;
+  padding: 1.5rem 2rem 1.6rem;
+  display: grid;
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "grid title"
+    "grid preview"
+    "grid print";
+  column-gap: 1.4rem;
+  row-gap: 0.7rem;
+  align-items: center;
+  background: #000;
+  color: #fff;
+}
+
+.choose.kiosk-laid-out {
+  display: block;
+  padding: 0;
+}
+
+.choose.kiosk-laid-out .choose__title,
+.choose.kiosk-laid-out .choose__grid,
+.choose.kiosk-laid-out .choose__stage,
+.choose.kiosk-laid-out .choose__print {
+  position: absolute;
 }
 
 .choose__title {
+  grid-area: title;
   margin: 0;
   text-align: center;
-  font-family: var(--font-display);
-  font-size: clamp(1.4rem, 2.4vw, 2rem);
+  font-family: Arial, Helvetica, "Segoe UI", sans-serif;
+  font-size: clamp(1.35rem, 2.2vw, 2rem);
   font-weight: 700;
-  letter-spacing: 0.16em;
-}
-
-.choose__body {
-  flex: 1 1 auto;
-  min-height: 0;
-  display: grid;
-  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
-  gap: 1.6rem;
-  align-items: stretch;
+  letter-spacing: 0.08em;
+  color: #fff;
+  z-index: 2;
 }
 
 .choose__grid {
+  grid-area: grid;
   min-height: 0;
+  height: 100%;
   display: grid;
-  gap: 0.7rem;
-  align-content: center;
+  gap: 0.55rem;
+  grid-auto-rows: minmax(0, 1fr);
+  align-content: stretch;
+  z-index: 2;
 }
 
 .choose__shot {
   position: relative;
   padding: 0;
-  border: 3px solid transparent;
-  border-radius: 4px;
-  background: #1c140e;
+  border: 0;
+  border-radius: 0;
+  background: #111;
   overflow: hidden;
   cursor: pointer;
-  aspect-ratio: 3 / 2;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
 }
 
 .choose__shot img {
@@ -208,91 +235,82 @@ onMounted(() => {
   height: 100%;
   object-fit: cover;
   display: block;
+  transition: filter 0.18s ease;
 }
 
-.choose__shot.is-on {
-  border-color: #c4a46a;
-  box-shadow: 0 0 0 2px #f4ead5;
-}
-
-.choose__badge {
-  position: absolute;
-  top: 0.35rem;
-  left: 0.35rem;
-  min-width: 1.5rem;
-  height: 1.5rem;
-  padding: 0 0.3rem;
-  border-radius: 999px;
-  background: #c4a46a;
-  color: #1c140e;
-  font-family: var(--font-display);
-  font-weight: 700;
-  line-height: 1.5rem;
+.choose__shot.is-dim img {
+  filter: brightness(0.34);
 }
 
 .choose__stage {
+  grid-area: preview;
   min-width: 0;
   min-height: 0;
+  height: 100%;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 0.7rem;
-  padding: 1rem 1.1rem 1.1rem;
-  border-radius: 8px;
-  background: #f7f1e4;
-  box-shadow: inset 0 0 0 1px rgba(90, 62, 40, 0.12);
+  justify-content: center;
+  overflow: hidden;
+  z-index: 2;
 }
 
 .choose__preview {
-  flex: 1 1 auto;
   width: 100%;
+  height: 100%;
+  min-width: 0;
   min-height: 0;
   container-type: size;
   display: flex;
   align-items: center;
   justify-content: center;
+  overflow: hidden;
 }
 
-.choose__links {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 0.35rem 1.1rem;
-}
-
-.choose__links p {
-  margin: 0;
-  font-family: var(--font-display);
-  font-size: 0.78rem;
-  letter-spacing: 0.08em;
-  color: #6a5344;
+.choose__preview :deep(.tlp--fluid) {
+  min-width: 0;
+  min-height: 0;
+  max-width: 100%;
+  max-height: 100%;
 }
 
 .choose__print {
-  width: min(16rem, 70%);
-  height: 3.1rem;
-  border: none;
-  border-radius: 6px;
-  background: #5c5c5c;
-  color: #f7f1e4;
-  font-family: var(--font-display);
-  font-size: 1.15rem;
+  grid-area: print;
+  justify-self: center;
+  min-width: 7.4rem;
+  min-height: 2.7rem;
+  padding: 0.45rem 1.15rem;
+  border: 2px solid var(--btn-bezel-from, #fff);
+  border-radius: var(--btn-radius, 2px);
+  background: var(--btn-face-from, #000);
+  color: var(--btn-label-color, #fff);
+  font-family: Arial, Helvetica, "Segoe UI", sans-serif;
+  font-size: var(--btn-font-size, 1.25rem);
   font-weight: 700;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.08em;
   cursor: pointer;
+  z-index: 2;
+}
+
+.choose.kiosk-laid-out .choose__print {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
 }
 
 .choose__print:disabled {
-  opacity: 0.4;
+  opacity: 0.45;
   cursor: default;
 }
 
-.choose--portrait .choose__body {
+.choose--portrait {
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: minmax(0, 0.9fr) minmax(0, 1.1fr);
-}
-
-.choose--portrait .choose__shot {
-  aspect-ratio: 3 / 2;
+  grid-template-rows: auto minmax(0, 0.9fr) minmax(0, 1fr) auto;
+  grid-template-areas:
+    "title"
+    "grid"
+    "preview"
+    "print";
+  padding: 1.1rem 1rem 1.2rem;
 }
 </style>

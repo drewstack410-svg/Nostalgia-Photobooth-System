@@ -25,16 +25,21 @@ import {
 } from "@/utils/welcomeLayout";
 import {
   KIOSK_SCREENS,
-  defaultKioskButtonStyle,
+  defaultKioskButtonStyleFor,
+  defaultKioskCarouselAnimation,
+  isKioskCarouselScreen,
   isKioskLockedLayer,
   isKioskMovableLayer,
   isKioskScreenId,
+  KIOSK_CAROUSEL_ANIMATIONS,
+  kioskCarouselAnimation,
   getKioskItemBox,
   kioskButtonRadiusMax,
   kioskItemDef,
   kioskLayerLabel,
   kioskScreenDef,
   type KioskButtonStyle,
+  type KioskCarouselAnimation,
   type KioskScreenId,
 } from "@/utils/kioskLayout";
 import FontFamilyPicker from "@/components/FontFamilyPicker.vue";
@@ -71,36 +76,98 @@ const TEXT_WEIGHTS = [
 const canvasW = computed(() => activeCanvas().w);
 const canvasH = computed(() => activeCanvas().h);
 
-type EditorScreenId = "welcome" | KioskScreenId;
+type EditorScreenId = "welcome" | "polaroidWelcome" | KioskScreenId;
+type WelcomeScope = "booth" | "polaroid";
 
-const SCREENS: {
-  id: EditorScreenId;
+const BOOTH_SCREEN_IDS: KioskScreenId[] = [
+  "templates",
+  "payment",
+  "camera",
+  "printing",
+  "qr",
+];
+const POLAROID_SCREEN_IDS: KioskScreenId[] = [
+  "polaroidTemplates",
+  "polaroidPayment",
+  "polaroid",
+  "polaroidChoose",
+  "polaroidPrinting",
+  "polaroidQr",
+];
+
+function kioskPickerCard(id: KioskScreenId) {
+  const screen = KIOSK_SCREENS.find((item) => item.id === id);
+  return {
+    id,
+    name: screen?.name ?? id,
+    description: screen?.description ?? "",
+  };
+}
+
+const SCREEN_GROUPS: {
+  id: string;
   name: string;
-  description: string;
+  hint: string;
+  screens: {
+    id: EditorScreenId;
+    name: string;
+    description: string;
+  }[];
 }[] = [
   {
-    id: "welcome",
-    name: "Welcome screen",
-    description: "Home screen guests see first — logo, start button, and background.",
+    id: "enclose",
+    name: "Enclose",
+    hint: "Default Enclosed booth layouts for each guest process.",
+    screens: [
+      {
+        id: "welcome",
+        name: "Welcome screen",
+        description:
+          "Home screen guests see first — logo, start button, and background.",
+      },
+      ...BOOTH_SCREEN_IDS.map(kioskPickerCard),
+    ],
   },
-  ...KIOSK_SCREENS.map((s) => ({
-    id: s.id,
-    name: s.name,
-    description: s.description,
-  })),
+  {
+    id: "polaroid",
+    name: "Polaroid",
+    hint: "Each Polaroid process has its own page and underlying layout.",
+    screens: [
+      {
+        id: "polaroidWelcome",
+        name: "Polaroid welcome",
+        description:
+          "Polaroid home screen — logo, start button, and background.",
+      },
+      ...POLAROID_SCREEN_IDS.map(kioskPickerCard),
+    ],
+  },
 ];
 
 const store = usePhotoboothStore();
 const selectedScreen = ref<EditorScreenId | null>(null);
 const selectedLayer = ref<string>("background");
-const isWelcome = computed(() => selectedScreen.value === "welcome");
+const isWelcome = computed(
+  () =>
+    selectedScreen.value === "welcome" ||
+    selectedScreen.value === "polaroidWelcome",
+);
+const welcomeScope = computed<WelcomeScope>(() =>
+  selectedScreen.value === "polaroidWelcome" ? "polaroid" : "booth",
+);
 const kioskId = computed<KioskScreenId | null>(() =>
   isKioskScreenId(selectedScreen.value) ? selectedScreen.value : null,
 );
 
+function activeWelcomeLayout() {
+  return welcomeScope.value === "polaroid"
+    ? store.polaroidWelcomeLayout
+    : store.welcomeLayout;
+}
+
 function activeAssets() {
   if (kioskId.value) return store.kioskLayoutOf(kioskId.value)?.assets ?? [];
-  return store.welcomeLayout?.assets ?? [];
+  return activeWelcomeLayout()?.assets ?? [];
 }
 
 function addAssetToScreen(
@@ -113,7 +180,7 @@ function addAssetToScreen(
   if (kioskId.value) {
     return store.addKioskAsset(kioskId.value, src, name, box, kind, text);
   }
-  return store.addWelcomeAsset(src, name, box, kind, text);
+  return store.addWelcomeAsset(src, name, box, kind, text, welcomeScope.value);
 }
 
 function replaceAssetSrc(
@@ -125,7 +192,7 @@ function replaceAssetSrc(
     store.replaceKioskAssetSrc(kioskId.value, id, src, kind);
     return;
   }
-  store.replaceWelcomeAssetSrc(id, src, kind);
+  store.replaceWelcomeAssetSrc(id, src, kind, welcomeScope.value);
 }
 
 function removeAsset(id: string) {
@@ -133,7 +200,7 @@ function removeAsset(id: string) {
     store.removeKioskAsset(kioskId.value, id);
     return;
   }
-  store.removeWelcomeAsset(id);
+  store.removeWelcomeAsset(id, welcomeScope.value);
 }
 
 function updateAssetText(id: string, patch: Partial<WelcomeTextStyle>) {
@@ -141,12 +208,14 @@ function updateAssetText(id: string, patch: Partial<WelcomeTextStyle>) {
     store.updateKioskAssetText(kioskId.value, id, patch);
     return;
   }
-  store.updateWelcomeAssetText(id, patch);
+  store.updateWelcomeAssetText(id, patch, welcomeScope.value);
 }
 
 function layoutDirty() {
   if (kioskId.value) return store.kioskLayoutDirty(kioskId.value);
-  return store.welcomeLayoutDirty;
+  return welcomeScope.value === "polaroid"
+    ? store.polaroidWelcomeLayoutDirty
+    : store.welcomeLayoutDirty;
 }
 
 function selectedKioskItem() {
@@ -155,13 +224,38 @@ function selectedKioskItem() {
   return kioskItemDef(id, selectedLayer.value);
 }
 
+const carouselPlay = ref(0);
+const carouselDir = ref<1 | -1>(1);
+const selectedCarouselAnimation = computed<KioskCarouselAnimation>(() => {
+  const id = kioskId.value;
+  if (!id || !isKioskCarouselScreen(id)) return "slide";
+  return kioskCarouselAnimation(
+    id,
+    store.kioskLayoutOf(id),
+    defaultKioskCarouselAnimation(id),
+  );
+});
+
+function patchCarouselAnimation(animation: KioskCarouselAnimation) {
+  if (!kioskId.value || !isKioskCarouselScreen(kioskId.value)) return;
+  checkpoint();
+  store.setKioskCarouselAnimation(kioskId.value, animation);
+}
+
+function playCarouselPreview(dir: 1 | -1 = 1) {
+  carouselDir.value = dir;
+  carouselPlay.value += 1;
+}
+
 const selectedKioskButton = computed(() => {
   const id = kioskId.value;
   const item = selectedKioskItem();
   if (!id || item?.kind !== "button") return null;
   const saved = store.kioskLayoutOf(id)?.buttons[selectedLayer.value];
   if (saved) return saved;
-  return defaultKioskButtonStyle(
+  return defaultKioskButtonStyleFor(
+    id,
+    selectedLayer.value,
     item.buttonLabel || item.label,
     item.buttonVariant || "wood",
   );
@@ -220,7 +314,8 @@ async function clearTitleBackground() {
     store.setKioskBackgroundFill(kioskId.value, "theme");
     kioskBgTab.value = "theme";
   } else {
-  store.clearTitleBackground();
+    if (welcomeScope.value === "polaroid") store.clearPolaroidTitleBackground();
+    else store.clearTitleBackground();
     titleBgMediaChoice.value = "theme";
   }
 }
@@ -256,7 +351,9 @@ async function onDropFiles(payload: { files: File[]; layer: string }) {
     try {
       const ok = kioskId.value
         ? await store.setKioskBackgroundFile(kioskId.value, "video", file)
-        : await store.setTitleBackgroundFile("video", file);
+        : welcomeScope.value === "polaroid"
+          ? await store.setPolaroidTitleBackgroundFile("video", file)
+          : await store.setTitleBackgroundFile("video", file);
       if (!ok) titleBgError.value = "Couldn't save the background.";
     } catch (e) {
       titleBgError.value = e instanceof Error ? e.message : "Upload failed.";
@@ -312,7 +409,7 @@ async function resetLayout() {
   if (!ok) return;
   checkpoint();
   if (kioskId.value) store.resetKioskLayout(kioskId.value);
-  else store.resetWelcomeLayout();
+  else store.resetWelcomeLayout(welcomeScope.value);
   selectedLayer.value = "background";
 }
 
@@ -506,7 +603,7 @@ function sendSelected(dir: "back" | "front" | "backward" | "forward") {
   if (!id) return;
   checkpoint();
   if (kioskId.value) store.sendKioskLayer(kioskId.value, id, dir);
-  else store.sendWelcomeLayer(id, dir);
+  else store.sendWelcomeLayer(id, dir, welcomeScope.value);
 }
 
 const dragLayerId = ref<string | null>(null);
@@ -546,11 +643,11 @@ function onLayerDrop(id: string, e: DragEvent) {
     store.setKioskLayerOrder(kioskId.value, next);
     return;
   }
-  const layout = store.ensureWelcomeLayout();
+  const layout = store.ensureWelcomeLayout(welcomeScope.value);
   const next = reorderVisualLayers(layout.order, from, id);
   if (next.join() === layout.order.join()) return;
   checkpoint();
-  store.setWelcomeLayerOrder(next);
+  store.setWelcomeLayerOrder(next, welcomeScope.value);
 }
 
 function onLayerDragEnd() {
@@ -567,7 +664,7 @@ let saveFlashTimer: ReturnType<typeof setTimeout> | null = null;
 
 function saveScreen() {
   if (kioskId.value) store.saveKioskLayout(kioskId.value);
-  else store.saveWelcomeLayout();
+  else store.saveWelcomeLayout(welcomeScope.value);
   saveFlash.value = true;
   if (saveFlashTimer) clearTimeout(saveFlashTimer);
   saveFlashTimer = setTimeout(() => {
@@ -637,7 +734,7 @@ function editorIsActive(): boolean {
 
 function currentSnap(): string {
   return JSON.stringify({
-    welcomeLayout: isWelcome.value ? store.welcomeLayout : undefined,
+    welcomeLayout: isWelcome.value ? activeWelcomeLayout() : undefined,
     kioskLayout: kioskId.value ? store.kioskLayoutOf(kioskId.value) : undefined,
     logo: store.customLogoUrl,
     startBtn: store.customStartButtonUrl,
@@ -648,7 +745,7 @@ function currentSnap(): string {
 function checkpoint() {
   if (!selectedScreen.value) return;
   if (kioskId.value) store.ensureKioskLayout(kioskId.value);
-  else store.ensureWelcomeLayout();
+  else store.ensureWelcomeLayout(welcomeScope.value);
   const snap = currentSnap();
   if (snap === undoStack.value[undoStack.value.length - 1]) return;
   undoStack.value.push(snap);
@@ -663,7 +760,7 @@ function applySnap(raw: string) {
   } catch {
     return;
   }
-  if (data.welcomeLayout) store.applyWelcomeLayout(data.welcomeLayout);
+  if (data.welcomeLayout) store.applyWelcomeLayout(data.welcomeLayout, welcomeScope.value);
   if (kioskId.value && data.kioskLayout) {
     store.setKioskLayout(kioskId.value, data.kioskLayout);
   }
@@ -734,7 +831,7 @@ function copySelected() {
     };
     return;
   }
-  const layout = store.ensureWelcomeLayout();
+  const layout = store.ensureWelcomeLayout(welcomeScope.value);
   const box = getItemBox(layout, id);
   if (!box) return;
   const asset = isAssetId(id)
@@ -776,10 +873,10 @@ function pasteClipboard() {
     return;
   }
   if (kioskId.value) return;
-  const layout = store.ensureWelcomeLayout();
+  const layout = store.ensureWelcomeLayout(welcomeScope.value);
   const current = getItemBox(layout, clip.id);
   if (!current) return;
-  store.setWelcomeItem(clip.id, offsetBox(current));
+  store.setWelcomeItem(clip.id, offsetBox(current), welcomeScope.value);
   if (clip.id === "logo" && clip.logoUrl) store.setCustomLogo(clip.logoUrl);
   if (clip.id === "start" && clip.startBtnUrl)
     store.setCustomStartButton(clip.startBtnUrl);
@@ -907,7 +1004,7 @@ function onEditorKey(e: KeyboardEvent) {
     const layout = store.ensureKioskLayout(kioskId.value);
     current = getKioskItemBox(layout, id);
   } else {
-  const layout = store.ensureWelcomeLayout();
+  const layout = store.ensureWelcomeLayout(welcomeScope.value);
     current = getItemBox(layout, id);
   }
   if (!current) return;
@@ -922,7 +1019,7 @@ function onEditorKey(e: KeyboardEvent) {
   e.preventDefault();
   checkpoint();
   if (kioskId.value) store.setKioskItem(kioskId.value, id, box);
-  else store.setWelcomeItem(id, box);
+  else store.setWelcomeItem(id, box, welcomeScope.value);
 }
 
 function onEditorPaste(e: ClipboardEvent) {
@@ -991,12 +1088,19 @@ onBeforeUnmount(() => {
 watch(selectedScreen, async (id) => {
   store.flushScreenLayouts();
   selectedLayer.value = "background";
-  if (id === "welcome") {
-    store.ensureWelcomeLayout();
-    const fill = store.welcomeBackgroundFill;
+  if (id === "welcome" || id === "polaroidWelcome") {
+    store.ensureWelcomeLayout(welcomeScope.value);
+    const fill =
+      welcomeScope.value === "polaroid"
+        ? store.polaroidWelcomeBackgroundFill
+        : store.welcomeBackgroundFill;
+    const bgType =
+      welcomeScope.value === "polaroid"
+        ? store.polaroidTitleBackgroundType
+        : store.titleBackgroundType;
     titleBgMediaChoice.value =
       fill === "color" ? "color" : fill === "media" ? (
-        store.titleBackgroundType === "image" ? "image" : "video"
+        bgType === "image" ? "image" : "video"
       ) : "theme";
     clearHistory();
   } else if (isKioskScreenId(id)) {
@@ -1039,7 +1143,9 @@ const activeBgColor = computed(() => {
   if (kioskId.value) {
     return store.kioskLayoutOf(kioskId.value)?.backgroundColor || "#f4ead5";
   }
-  return store.welcomeBackgroundColor;
+  return welcomeScope.value === "polaroid"
+    ? store.polaroidWelcomeBackgroundColor
+    : store.welcomeBackgroundColor;
 });
 
 watch(activeBgColor, (c) => {
@@ -1056,9 +1162,9 @@ function chooseBgMode(mode: "image" | "video" | "color" | "theme") {
     return;
   }
   titleBgMediaChoice.value = mode;
-  store.setWelcomeBackgroundFill(
-    mode === "color" ? "color" : mode === "theme" ? "theme" : "media",
-  );
+  const fill = mode === "color" ? "color" : mode === "theme" ? "theme" : "media";
+  if (welcomeScope.value === "polaroid") store.setPolaroidWelcomeBackgroundFill(fill);
+  else store.setWelcomeBackgroundFill(fill);
 }
 
 const kioskBgTab = ref<"theme" | "image" | "video" | "color">("theme");
@@ -1072,11 +1178,15 @@ const inspectorBgUrl = computed(() => {
       ? store.kioskBackgroundUrl(kioskId.value)
       : null;
   }
-  return store.titleBackgroundUrl;
+  return welcomeScope.value === "polaroid"
+    ? store.polaroidTitleBackgroundUrl
+    : store.titleBackgroundUrl;
 });
 const inspectorBgType = computed(() => {
   if (kioskId.value) return store.kioskBackgroundType(kioskId.value);
-  return store.titleBackgroundType;
+  return welcomeScope.value === "polaroid"
+    ? store.polaroidTitleBackgroundType
+    : store.titleBackgroundType;
 });
 const inspectorHasImage = computed(
   () => inspectorBgType.value === "image" && !!inspectorBgUrl.value,
@@ -1086,21 +1196,45 @@ const inspectorHasVideo = computed(
 );
 const inspectorCanClear = computed(() => {
   if (kioskId.value) return kioskBgIsCustom.value;
-  return !!store.titleBackgroundUrl;
+  return welcomeScope.value === "polaroid"
+    ? !!store.polaroidTitleBackgroundUrl
+    : !!store.titleBackgroundUrl;
 });
 
-function applyHexColor() {
+function setEditorBackgroundColor(color: string) {
   if (kioskId.value) {
-    store.setKioskBackgroundColor(kioskId.value, hexDraft.value);
+    store.setKioskBackgroundColor(kioskId.value, color);
+    return;
+  }
+  if (welcomeScope.value === "polaroid") {
+    store.setPolaroidWelcomeBackgroundColor(color);
+    return;
+  }
+  store.setWelcomeBackgroundColor(color);
+}
+
+function applyHexColor() {
+  setEditorBackgroundColor(hexDraft.value);
+  if (kioskId.value) {
     hexDraft.value = store.ensureKioskLayout(kioskId.value).backgroundColor;
     return;
   }
-  store.setWelcomeBackgroundColor(hexDraft.value);
-  hexDraft.value = store.welcomeBackgroundColor;
+  hexDraft.value =
+    welcomeScope.value === "polaroid"
+      ? store.polaroidWelcomeBackgroundColor
+      : store.welcomeBackgroundColor;
 }
 
 watch(
-  () => [store.welcomeBackgroundFill, store.titleBackgroundType] as const,
+  () =>
+    [
+      welcomeScope.value === "polaroid"
+        ? store.polaroidWelcomeBackgroundFill
+        : store.welcomeBackgroundFill,
+      welcomeScope.value === "polaroid"
+        ? store.polaroidTitleBackgroundType
+        : store.titleBackgroundType,
+    ] as const,
   ([fill, type]) => {
     if (kioskId.value) return;
     if (fill === "color") {
@@ -1278,7 +1412,9 @@ async function handleTitleBgFile(kind: "image" | "video", event: Event) {
   try {
     const ok = kioskId.value
       ? await store.setKioskBackgroundFile(kioskId.value, kind, file)
-      : await store.setTitleBackgroundFile(kind, file);
+      : welcomeScope.value === "polaroid"
+        ? await store.setPolaroidTitleBackgroundFile(kind, file)
+        : await store.setTitleBackgroundFile(kind, file);
     if (!ok) {
       titleBgError.value = "Couldn't save the background. Check the app log for details.";
     }
@@ -1297,12 +1433,24 @@ const inspectorTitle = computed(() => {
       store.kioskLayoutOf(kioskId.value),
     );
   }
-  return layerLabel(selectedLayer.value, store.welcomeLayout);
+  return layerLabel(selectedLayer.value, activeWelcomeLayout());
 });
 
 const workspaceTitle = computed(() => {
   if (kioskId.value) return kioskScreenDef(kioskId.value).name;
-  return "Welcome screen";
+  return welcomeScope.value === "polaroid" ? "Polaroid welcome" : "Welcome screen";
+});
+
+const workspaceBoothLabel = computed(() => {
+  if (!selectedScreen.value) return "";
+  if (
+    selectedScreen.value === "polaroidWelcome" ||
+    (kioskId.value && POLAROID_SCREEN_IDS.includes(kioskId.value)) ||
+    kioskId.value === "polaroid"
+  ) {
+    return "Polaroid";
+  }
+  return "Enclose";
 });
 
 const layerRows = computed(() => {
@@ -1320,7 +1468,7 @@ const layerRows = computed(() => {
       { id: "background" as const, label: "Background", locked: true },
     ];
   }
-  const layout = store.welcomeLayout;
+  const layout = activeWelcomeLayout();
   const movable = layout ? [...layout.order].reverse() : ["start", "logo"];
   return [
     ...movable.map((id) => ({
@@ -1370,40 +1518,57 @@ const screenDirty = computed(() => layoutDirty());
           This screen is portrait, so these layouts are separate from landscape.
         </template>
       </p>
-      <div class="screen-grid">
-        <div
-          v-for="screen in SCREENS"
-          :key="screen.id"
-          class="screen-card"
-          role="button"
-          tabindex="0"
-          :aria-label="`Edit ${screen.name}`"
-          @click="selectedScreen = screen.id"
-          @keydown.enter.prevent="selectedScreen = screen.id"
-          @keydown.space.prevent="selectedScreen = screen.id"
-        >
-          <div :ref="screen.id === 'welcome' ? 'thumbRef' : undefined" class="screen-card__thumb">
-            <div
-              class="preview-stage"
-              :style="{
-                width: `${canvasW}px`,
-                height: `${canvasH}px`,
-                transform: `scale(${thumbScale})`,
-              }"
-            >
-              <WelcomeStage v-if="screen.id === 'welcome'" :key="`thumb-${screen.id}`" instant canvas />
-              <KioskStage
-                v-else-if="isKioskScreenId(screen.id)"
-                :key="`thumb-${screen.id}`"
-                :screen-id="screen.id"
-                canvas
-              />
+      <section
+        v-for="group in SCREEN_GROUPS"
+        :key="group.id"
+        class="screen-group"
+      >
+        <header class="screen-group__head">
+          <h3 class="screen-group__name">{{ group.name }}</h3>
+          <p class="screen-group__hint">{{ group.hint }}</p>
+        </header>
+        <div class="screen-grid">
+          <div
+            v-for="screen in group.screens"
+            :key="screen.id"
+            class="screen-card"
+            role="button"
+            tabindex="0"
+            :aria-label="`Edit ${screen.name}`"
+            @click="selectedScreen = screen.id"
+            @keydown.enter.prevent="selectedScreen = screen.id"
+            @keydown.space.prevent="selectedScreen = screen.id"
+          >
+            <div :ref="screen.id === 'welcome' ? 'thumbRef' : undefined" class="screen-card__thumb">
+              <div
+                class="preview-stage"
+                :style="{
+                  width: `${canvasW}px`,
+                  height: `${canvasH}px`,
+                  transform: `scale(${thumbScale})`,
+                }"
+              >
+                <WelcomeStage
+                  v-if="screen.id === 'welcome' || screen.id === 'polaroidWelcome'"
+                  :key="`thumb-${screen.id}`"
+                  :scope="screen.id === 'polaroidWelcome' ? 'polaroid' : 'booth'"
+                  instant
+                  canvas
+                />
+                <KioskStage
+                  v-else-if="isKioskScreenId(screen.id)"
+                  :key="`thumb-${screen.id}`"
+                  :screen-id="screen.id"
+                  canvas
+                />
+              </div>
             </div>
+            <span class="screen-card__type">{{ group.name }}</span>
+            <span class="screen-card__name">{{ screen.name }}</span>
+            <span class="screen-card__desc">{{ screen.description }}</span>
           </div>
-          <span class="screen-card__name">{{ screen.name }}</span>
-          <span class="screen-card__desc">{{ screen.description }}</span>
         </div>
-      </div>
+      </section>
     </div>
 
     <div v-else class="screen-workspace">
@@ -1413,6 +1578,9 @@ const screenDirty = computed(() => layoutDirty());
         </button>
         <h2 class="screen-toolbar__title">
           {{ workspaceTitle }}
+          <span v-if="workspaceBoothLabel" class="screen-orient-badge">
+            {{ workspaceBoothLabel }}
+          </span>
           <span v-if="screenOrientation === 'portrait'" class="screen-orient-badge">
             Portrait
           </span>
@@ -1572,7 +1740,6 @@ const screenDirty = computed(() => layoutDirty());
             class="upload-card-input"
             @change="onAssetInput"
           />
-          <!-- Custom font import — hidden for now
           <input
             ref="fontInputRef"
             type="file"
@@ -1580,7 +1747,6 @@ const screenDirty = computed(() => layoutDirty());
             class="upload-card-input"
             @change="onFontInput"
           />
-          -->
           <button
             type="button"
             class="screen-icon-btn"
@@ -1650,7 +1816,6 @@ const screenDirty = computed(() => layoutDirty());
               />
             </svg>
           </button>
-          <!-- Custom font import — hidden for now
           <button
             type="button"
             class="screen-icon-btn"
@@ -1674,7 +1839,6 @@ const screenDirty = computed(() => layoutDirty());
               />
             </svg>
           </button>
-          -->
         </div>
         <button
           type="button"
@@ -1792,7 +1956,8 @@ const screenDirty = computed(() => layoutDirty());
             >
               <WelcomeStage
                 v-if="isWelcome"
-                key="welcome-editor"
+                :key="`welcome-editor-${welcomeScope}`"
+                :scope="welcomeScope"
                 interactive
                 instant
                 canvas
@@ -1810,6 +1975,8 @@ const screenDirty = computed(() => layoutDirty());
                 canvas
                 :show-guides="showGuides"
                 :selected="selectedLayer"
+                :carousel-play="carouselPlay"
+                :carousel-dir="carouselDir"
                 @select="selectedLayer = $event"
                 @drop-files="onDropFiles"
                 @history-checkpoint="checkpoint"
@@ -1907,12 +2074,7 @@ const screenDirty = computed(() => layoutDirty());
                   :value="activeBgColor"
                   aria-label="Background color"
                   @input="
-                    kioskId
-                      ? store.setKioskBackgroundColor(
-                          kioskId,
-                          ($event.target as HTMLInputElement).value,
-                        )
-                      : store.setWelcomeBackgroundColor(
+                    setEditorBackgroundColor(
                       ($event.target as HTMLInputElement).value,
                     )
                   "
@@ -1937,11 +2099,7 @@ const screenDirty = computed(() => layoutDirty());
                   :class="{ 'color-swatch--active': activeBgColor === swatch }"
                   :style="{ background: swatch }"
                   :aria-label="swatch"
-                  @click="
-                    kioskId
-                      ? store.setKioskBackgroundColor(kioskId, swatch)
-                      : store.setWelcomeBackgroundColor(swatch)
-                  "
+                  @click="setEditorBackgroundColor(swatch)"
                 />
               </div>
             </div>
@@ -2638,6 +2796,55 @@ const screenDirty = computed(() => layoutDirty());
             </p>
           </template>
 
+          <template v-else-if="selectedLayer === 'carousel'">
+            <label class="form-label">Animation</label>
+            <select
+              class="text-select"
+              :value="selectedCarouselAnimation"
+              aria-label="Template carousel animation"
+              @change="
+                patchCarouselAnimation(
+                  ($event.target as HTMLSelectElement).value as KioskCarouselAnimation,
+                )
+              "
+            >
+              <option
+                v-for="option in KIOSK_CAROUSEL_ANIMATIONS"
+                :key="option.id"
+                :value="option.id"
+              >
+                {{ option.label }}
+              </option>
+            </select>
+            <div class="carousel-steps">
+              <button
+                type="button"
+                class="carousel-step"
+                @click="playCarouselPreview(-1)"
+              >
+                Back
+              </button>
+              <button
+                type="button"
+                class="carousel-step"
+                @click="playCarouselPreview(1)"
+              >
+                Next
+              </button>
+            </div>
+            <p class="inspector__hint">
+              {{
+                defaultKioskCarouselAnimation(kioskId || "templates") === "fade"
+                  ? "Fade is the current setup for this carousel."
+                  : "Slide is the current setup for this carousel."
+              }}
+              Back and Next run the selected animation on the preview.
+            </p>
+            <p class="inspector__hint">
+              Drag a corner to resize — the preview inside grows with the box.
+            </p>
+          </template>
+
           <template v-else-if="selectedKioskItem()?.kind === 'widget'">
             <p class="inspector__hint">
               This is a working part of the screen (carousel, camera, QR frame,
@@ -3015,6 +3222,28 @@ const screenDirty = computed(() => layoutDirty());
   margin: 0 0 1.25rem;
 }
 
+.screen-group {
+  margin: 0 0 1.75rem;
+}
+
+.screen-group__head {
+  margin: 0 0 0.85rem;
+}
+
+.screen-group__name {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  color: var(--color-brown-dark);
+}
+
+.screen-group__hint {
+  margin: 0.2rem 0 0;
+  font-family: var(--font-body);
+  font-size: 0.88rem;
+  color: var(--color-brown);
+}
+
 .screen-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
@@ -3060,6 +3289,19 @@ const screenDirty = computed(() => layoutDirty());
   top: 0;
   left: 0;
   transform-origin: top left;
+}
+
+.screen-card__type {
+  align-self: flex-start;
+  padding: 0.12rem 0.5rem;
+  border-radius: 999px;
+  background: rgba(110, 74, 40, 0.12);
+  color: var(--color-brown-dark);
+  font-family: var(--font-display);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .screen-card__name {
@@ -3871,6 +4113,29 @@ html[data-orientation="portrait"] .screen-card__desc {
   font-size: 1.1rem;
   line-height: 1;
   cursor: pointer;
+}
+
+.carousel-steps {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.45rem;
+  margin-top: 0.65rem;
+}
+
+.carousel-step {
+  padding: 0.45rem 0.6rem;
+  border: 2px solid var(--color-brown-dark);
+  border-radius: 8px;
+  background: var(--color-cream);
+  color: var(--color-brown-dark);
+  font-family: var(--font-display);
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.carousel-step:hover {
+  background: var(--color-cream-dark, #efe2c8);
 }
 
 .btn-clear {

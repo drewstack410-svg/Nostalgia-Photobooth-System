@@ -1152,6 +1152,12 @@ function backgroundDir(slot) {
     "polaroid",
     "printing",
     "qr",
+    "polaroid-title",
+    "polaroidTemplates",
+    "polaroidPayment",
+    "polaroidChoose",
+    "polaroidPrinting",
+    "polaroidQr",
   ]);
   const safe = allowed.has(slot) ? slot : "title";
   return path.join(app.getPath("userData"), `${safe}-background`);

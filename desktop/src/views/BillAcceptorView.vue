@@ -42,8 +42,14 @@ const paymentStore = usePaymentStore();
 const photoboothStore = usePhotoboothStore();
 const dashboardStore = useDashboardStore();
 const voucherStore = useVoucherStore();
+const props = withDefaults(
+  defineProps<{
+    screenId?: "payment" | "polaroidPayment";
+  }>(),
+  { screenId: "payment" },
+);
 const { laidOut, boxStyle, textOf, textStyle, buttonLabel, buttonLook, buttonArt } =
-  useKioskScreen("payment");
+  useKioskScreen(props.screenId);
 const { status, amountReceived, amountRequired, remaining, isPaid, currency, lastError } =
   storeToRefs(paymentStore);
 
@@ -451,8 +457,14 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="bill-acceptor-screen" :class="{ 'kiosk-laid-out': laidOut }">
-    <KioskDecor screen-id="payment" />
+  <div
+    class="bill-acceptor-screen"
+    :class="{
+      'kiosk-laid-out': laidOut,
+      'bill-acceptor-screen--columns': screenId === 'polaroidPayment',
+    }"
+  >
+    <KioskDecor :screen-id="screenId" />
     <!-- Operator-uploaded background (Settings → Payment screen
          background). When a Screen Editor layout is saved, KioskDecor
          owns the background instead. -->
@@ -494,6 +506,7 @@ onUnmounted(() => {
 
     <!-- Main Content -->
     <div class="bill-acceptor-content">
+      <div class="pay-col pay-col--details">
       <img
         :src="logoSrc"
         alt="Nostalgia Photobooth"
@@ -517,37 +530,42 @@ onUnmounted(() => {
         </template>
       </h1>
 
-      <GuestEmailField />
+      <div class="pay-fields">
+        <GuestEmailField />
 
-      <form
-        v-if="!isPaid && status !== 'error'"
-        class="voucher-entry"
-        @submit.prevent="applyVoucherCode"
-      >
-        <template v-if="paymentStore.appliedVoucher">
-          <p class="voucher-applied">
-            <strong>{{ paymentStore.appliedVoucher.code }}</strong>
-            · {{ paymentStore.appliedVoucher.label }}
-            <template v-if="voucherSavings > 0"> · You save {{ money(voucherSavings) }}</template>
-          </p>
-          <button type="button" class="voucher-apply" @click="clearVoucher">
-            Remove
-          </button>
-        </template>
-        <template v-else>
-          <input
-            v-model="voucherCode"
-            class="voucher-input"
-            type="text"
-            autocomplete="off"
-            spellcheck="false"
-            placeholder="Voucher code"
-            aria-label="Voucher code"
-          />
-          <button type="submit" class="voucher-apply">Apply</button>
-        </template>
-        <p v-if="voucherMessage" class="voucher-message">{{ voucherMessage }}</p>
-      </form>
+        <form
+          v-if="!isPaid && status !== 'error'"
+          class="voucher-entry"
+          @submit.prevent="applyVoucherCode"
+        >
+          <template v-if="paymentStore.appliedVoucher">
+            <p class="voucher-applied">
+              <strong>{{ paymentStore.appliedVoucher.code }}</strong>
+              · {{ paymentStore.appliedVoucher.label }}
+              <template v-if="voucherSavings > 0"> · You save {{ money(voucherSavings) }}</template>
+            </p>
+            <button type="button" class="voucher-apply" @click="clearVoucher">
+              Remove
+            </button>
+          </template>
+          <template v-else>
+            <input
+              v-model="voucherCode"
+              class="voucher-input"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="Voucher code"
+              aria-label="Voucher code"
+            />
+            <button type="submit" class="voucher-apply">Apply</button>
+          </template>
+          <p v-if="voucherMessage" class="voucher-message">{{ voucherMessage }}</p>
+        </form>
+      </div>
+      </div>
+
+      <div class="pay-col pay-col--pay">
 
       <div
         class="pay-frame"
@@ -636,6 +654,7 @@ onUnmounted(() => {
             + {{ currency }} 100
           </button>
         </div>
+      </div>
       </div>
     </div>
 
@@ -726,6 +745,10 @@ onUnmounted(() => {
   display: contents;
 }
 
+.kiosk-laid-out .pay-fields {
+  display: contents;
+}
+
 .kiosk-laid-out .pay-wordmark,
 .kiosk-laid-out .pay-instruction,
 .kiosk-laid-out .pay-frame,
@@ -738,17 +761,19 @@ onUnmounted(() => {
 }
 
 .kiosk-laid-out .voucher-entry {
-  left: 50%;
-  top: 22%;
-  transform: translateX(-50%);
+  left: 6%;
+  top: 58%;
+  width: 26%;
+  transform: none;
   z-index: 40;
 }
 
 .kiosk-laid-out :deep(.guest-email) {
   position: absolute;
-  left: 50%;
-  top: 16%;
-  transform: translateX(-50%);
+  left: 6%;
+  top: 40%;
+  width: 26%;
+  transform: none;
   z-index: 40;
 }
 
@@ -791,20 +816,72 @@ onUnmounted(() => {
 
 .bill-acceptor-content {
   flex: 1;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 2.5rem 2rem;
-  gap: 1.75rem;
+  padding: 1.35rem 2rem 5.4rem;
+  gap: 0.7rem;
   /* Sit above the decorative film strips (z-index 6 in VintageTheme). */
   position: relative;
   z-index: 20;
 }
 
+/* The column wrappers only take effect on the two-column screen. */
+.pay-col {
+  display: contents;
+}
+
+.bill-acceptor-screen--columns:not(.kiosk-laid-out) .bill-acceptor-content {
+  flex-direction: row;
+  gap: 4vw;
+  padding: 2rem 6vw 6.5rem;
+}
+
+.bill-acceptor-screen--columns:not(.kiosk-laid-out) .pay-col {
+  flex: 1 1 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+}
+
+.bill-acceptor-screen--columns:not(.kiosk-laid-out) .pay-frame,
+.bill-acceptor-screen--columns:not(.kiosk-laid-out) .payment-progress {
+  width: min(60vh, 100%, 640px);
+}
+
+/* Less cream margin around the code, so the QR itself fills the frame. */
+.bill-acceptor-screen--columns .pay-frame-inner {
+  padding: 0.75rem;
+}
+
+.bill-acceptor-screen--columns .pay-frame-amount {
+  font-size: clamp(2.8rem, 8vh, 5.5rem);
+}
+
+.bill-acceptor-screen--columns .pay-frame-sub {
+  font-size: clamp(1rem, 2.2vh, 1.4rem);
+}
+
+.bill-acceptor-screen--columns.kiosk-laid-out :deep(.guest-email) {
+  left: 10%;
+  top: 52%;
+  width: 35%;
+}
+
+.bill-acceptor-screen--columns.kiosk-laid-out .voucher-entry {
+  left: 10%;
+  top: 66%;
+  width: 35%;
+}
+
 /* Nostalgia wordmark, top-centered (v2). */
 .pay-wordmark {
-  width: min(28vw, 320px);
+  width: min(22vw, 250px);
   height: auto;
   object-fit: contain;
 }
@@ -813,10 +890,22 @@ onUnmounted(() => {
   text-align: center;
   font-family: var(--font-display);
   font-weight: 700;
-  font-size: 2.4rem;
-  line-height: 1.35;
+  font-size: clamp(1.45rem, 2.15vw, 2.05rem);
+  line-height: 1.25;
   color: var(--color-brown-dark);
   margin: 0;
+}
+
+.pay-fields {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.55rem;
+  width: min(100%, 360px);
+}
+
+.pay-fields :deep(.guest-email) {
+  width: 100%;
 }
 
 .voucher-entry {
@@ -825,6 +914,7 @@ onUnmounted(() => {
   justify-content: center;
   align-items: center;
   gap: 0.5rem;
+  width: 100%;
   margin: 0;
   z-index: 40;
 }
@@ -839,7 +929,9 @@ onUnmounted(() => {
 }
 
 .voucher-input {
-  width: 180px;
+  flex: 1 1 8rem;
+  width: auto;
+  min-width: 0;
   padding: 0 0.75rem;
   background: white;
   color: var(--color-brown-dark);
@@ -871,7 +963,7 @@ onUnmounted(() => {
 /* Wooden picture-frame (matches the thick, rounded QR frame in the
    design): wood-grain border, rounded, cream interior. */
 .pay-frame {
-  width: min(38vh, 360px);
+  width: min(28vh, 280px);
   aspect-ratio: 1 / 1;
   border-radius: 22px;
   padding: 16px;
@@ -912,7 +1004,7 @@ onUnmounted(() => {
 
 .pay-frame-amount {
   font-family: var(--font-display);
-  font-size: 3.25rem;
+  font-size: clamp(2.1rem, 4.2vh, 2.8rem);
   font-weight: 800;
   color: var(--color-brown-dark);
   line-height: 1;
@@ -951,7 +1043,7 @@ onUnmounted(() => {
    belongs to the QR, and the instruction above already states the
    amount). Width tracks the frame so their edges line up. */
 .payment-progress {
-  width: min(38vh, 360px);
+  width: min(28vh, 280px);
   max-width: 100%;
   margin-top: 0;
 }
@@ -1042,6 +1134,15 @@ onUnmounted(() => {
   max-width: 400px;
   display: flex;
   justify-content: center;
+}
+
+.dev-controls {
+  gap: 0.35rem;
+}
+
+.dev-controls .proceed-btn.dev {
+  padding: 0.4rem 0.8rem;
+  font-size: 0.85rem;
 }
 
 .proceed-btn {
@@ -1282,10 +1383,43 @@ html[data-orientation="portrait"]
 }
 
 html[data-orientation="portrait"] .bill-acceptor-screen:not(.kiosk-laid-out) .pay-frame {
-  width: min(62vw, 440px);
+  width: min(52vw, 340px);
 }
 
 html[data-orientation="portrait"] .bill-acceptor-screen:not(.kiosk-laid-out) .pay-wordmark {
   width: min(52vw, 360px);
+}
+
+html[data-orientation="portrait"] .bill-acceptor-screen:not(.kiosk-laid-out) .bill-acceptor-content {
+  padding: 1.2rem 1.1rem 4.6rem;
+  gap: 0.65rem;
+}
+
+html[data-orientation="portrait"] .bill-acceptor-screen:not(.kiosk-laid-out) .payment-progress {
+  width: min(52vw, 340px);
+}
+
+/* An upright booth is too narrow for two columns, so they stack again. */
+html[data-orientation="portrait"]
+  .bill-acceptor-screen--columns:not(.kiosk-laid-out)
+  .bill-acceptor-content {
+  flex-direction: column;
+  gap: 0.65rem;
+  padding: 1.2rem 1.1rem 4.6rem;
+}
+
+html[data-orientation="portrait"]
+  .bill-acceptor-screen--columns:not(.kiosk-laid-out)
+  .pay-col {
+  display: contents;
+}
+
+html[data-orientation="portrait"]
+  .bill-acceptor-screen--columns:not(.kiosk-laid-out)
+  .pay-frame,
+html[data-orientation="portrait"]
+  .bill-acceptor-screen--columns:not(.kiosk-laid-out)
+  .payment-progress {
+  width: min(72vw, 40vh, 640px);
 }
 </style>

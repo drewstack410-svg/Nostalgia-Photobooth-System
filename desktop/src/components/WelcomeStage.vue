@@ -40,6 +40,7 @@ const props = withDefaults(
     instant?: boolean;
     canvas?: boolean;
     showGuides?: boolean;
+    scope?: "booth" | "polaroid";
   }>(),
   {
     interactive: false,
@@ -47,8 +48,12 @@ const props = withDefaults(
     instant: false,
     canvas: false,
     showGuides: false,
+    scope: "booth",
   },
 );
+
+const welcomeScope = computed(() => props.scope ?? "booth");
+const polaroidWelcome = computed(() => welcomeScope.value === "polaroid");
 
 const emit = defineEmits<{
   start: [];
@@ -64,15 +69,41 @@ const logoSrc = computed(
   () => store.customLogoUrl || `${import.meta.env.BASE_URL}Logo.svg`,
 );
 const startBtnLabel = `${import.meta.env.BASE_URL}start-button-text.svg`;
-const hasCustomTitleBg = computed(() => !!store.titleBackgroundUrl);
+const hasCustomTitleBg = computed(() =>
+  polaroidWelcome.value
+    ? !!store.polaroidTitleBackgroundUrl
+    : !!store.titleBackgroundUrl,
+);
+const welcomeFill = computed(() =>
+  polaroidWelcome.value
+    ? store.polaroidWelcomeBackgroundFill
+    : store.welcomeBackgroundFill,
+);
+const welcomeColor = computed(() =>
+  polaroidWelcome.value
+    ? store.polaroidWelcomeBackgroundColor
+    : store.welcomeBackgroundColor,
+);
+const titleBgUrl = computed(() =>
+  polaroidWelcome.value
+    ? store.effectivePolaroidTitleBackgroundUrl
+    : store.effectiveTitleBackgroundUrl,
+);
+const titleBgType = computed(() =>
+  polaroidWelcome.value
+    ? store.effectivePolaroidTitleBackgroundType
+    : store.effectiveTitleBackgroundType,
+);
 const showMediaBg = computed(
-  () => store.welcomeBackgroundFill === "media" && hasCustomTitleBg.value,
+  () => welcomeFill.value === "media" && (hasCustomTitleBg.value || polaroidWelcome.value),
 );
 const showBoothChrome = computed(
-  () => !!props.canvas && store.welcomeBackgroundFill === "theme",
+  () => !!props.canvas && welcomeFill.value === "theme",
 );
 
-const layout = computed(() => store.welcomeLayout);
+const layout = computed(() =>
+  polaroidWelcome.value ? store.polaroidWelcomeLayout : store.welcomeLayout,
+);
 const useAbs = computed(() => !!layout.value);
 const bgVideoRef = ref<HTMLVideoElement | null>(null);
 
@@ -102,7 +133,7 @@ function playBgVideo() {
 onMounted(() => {
   playBgVideo();
   if (props.instant) {
-    if (props.interactive) store.ensureWelcomeLayout();
+    if (props.interactive) store.ensureWelcomeLayout(welcomeScope.value);
     return;
   }
   setTimeout(() => {
@@ -170,7 +201,7 @@ function beginDrag(
   e.stopPropagation();
   emit("select", id);
   emit("history-checkpoint");
-  const laid = store.ensureWelcomeLayout();
+  const laid = store.ensureWelcomeLayout(welcomeScope.value);
   const startBox = getItemBox(laid, id);
   if (!startBox) return;
   drag = {
@@ -186,7 +217,7 @@ function beginDrag(
 }
 
 function applyDragBox(raw: WelcomeBox, skipSnap: boolean) {
-  const laid = store.welcomeLayout;
+  const laid = layout.value;
   const others = laid
     ? allItemBoxes(laid)
         .filter((item) => item.id !== drag?.id)
@@ -195,11 +226,11 @@ function applyDragBox(raw: WelcomeBox, skipSnap: boolean) {
   if (props.showGuides && !skipSnap) {
     const snapped = snapBoxToGuides(raw, others);
     activeGuides.value = snapped.lines;
-    store.setWelcomeItem(drag!.id, snapped.box);
+    store.setWelcomeItem(drag!.id, snapped.box, welcomeScope.value);
     return;
   }
   activeGuides.value = [];
-  store.setWelcomeItem(drag!.id, raw);
+  store.setWelcomeItem(drag!.id, raw, welcomeScope.value);
 }
 
 function onDragMove(e: PointerEvent) {
@@ -290,7 +321,7 @@ function finishTextEdit(e: FocusEvent, asset: WelcomeAsset) {
   const el = e.target as HTMLElement;
   const content = el.innerText ?? "";
   editingTextId.value = null;
-  store.updateWelcomeAssetText(assetItemId(asset.id), { content });
+  store.updateWelcomeAssetText(assetItemId(asset.id), { content }, welcomeScope.value);
 }
 
 watch(
@@ -301,7 +332,7 @@ watch(
 );
 
 watch(
-  () => store.effectiveTitleBackgroundUrl,
+  () => titleBgUrl.value,
   () => nextTick(playBgVideo),
 );
 
@@ -366,19 +397,19 @@ const HANDLES: Handle[] = ["nw", "ne", "sw", "se"];
   >
     <div
       class="welcome-bg welcome-bg--color"
-      :style="{ backgroundColor: store.welcomeBackgroundColor }"
+      :style="{ backgroundColor: welcomeColor }"
     />
     <div v-if="showMediaBg" class="welcome-bg">
       <img
-        v-if="store.effectiveTitleBackgroundType === 'image'"
-        :src="store.effectiveTitleBackgroundUrl"
+        v-if="titleBgType === 'image'"
+        :src="titleBgUrl"
         alt=""
         class="welcome-bg-media"
       />
       <video
         v-else
         ref="bgVideoRef"
-        :src="store.effectiveTitleBackgroundUrl"
+        :src="titleBgUrl"
         class="welcome-bg-media"
         autoplay
         muted

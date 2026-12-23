@@ -28,8 +28,10 @@ const knownValues = computed(() => {
 <template>
   <div class="font-picker">
     <select
-      class="text-select"
+      class="font-picker__select"
       :value="modelValue"
+      :style="{ fontFamily: modelValue }"
+      aria-label="Font"
       @pointerdown="emit('checkpoint')"
       @change="
         emit(
@@ -56,7 +58,6 @@ const knownValues = computed(() => {
         </option>
       </optgroup>
     </select>
-    <!-- Custom font import — hidden for now
     <button
       type="button"
       class="font-picker__import"
@@ -82,7 +83,6 @@ const knownValues = computed(() => {
         </button>
       </li>
     </ul>
-    -->
   </div>
 </template>
 
@@ -90,37 +90,51 @@ const knownValues = computed(() => {
 .font-picker {
   display: flex;
   flex-direction: column;
-  gap: 0.4rem;
+  gap: 0.45rem;
 }
 
-.font-picker .text-select {
+.font-picker__select {
   width: 100%;
+  padding: 0.5rem 0.7rem;
+  font-size: 0.98rem;
+  color: var(--color-brown-dark);
+  background: var(--color-cream, #f4ead5);
+  border: 2px solid var(--color-brown-light);
+  border-radius: 10px;
+  cursor: pointer;
+}
+
+.font-picker__select:focus {
+  outline: none;
+  border-color: var(--color-brown-dark);
 }
 
 .font-picker__import {
-  align-self: flex-start;
-  padding: 0.3rem 0.65rem;
+  align-self: stretch;
+  padding: 0.42rem 0.7rem;
   font-family: var(--font-display);
-  font-size: 0.8rem;
-  font-weight: 600;
+  font-size: 0.88rem;
+  font-weight: 700;
   color: var(--color-brown-dark);
-  background: var(--color-cream);
-  border: 2px solid var(--color-brown-light);
+  background: var(--color-cream, #f4ead5);
+  border: 2px solid var(--color-brown-dark);
   border-radius: 8px;
   cursor: pointer;
 }
 
 .font-picker__import:hover {
-  border-color: var(--color-brown);
+  background: var(--color-cream-dark, #efe2c8);
 }
 
 .font-picker__list {
   list-style: none;
   margin: 0;
-  padding: 0;
+  padding: 0.35rem 0.45rem;
   display: flex;
   flex-direction: column;
   gap: 0.25rem;
+  background: rgba(110, 74, 40, 0.06);
+  border-radius: 8px;
 }
 
 .font-picker__item {

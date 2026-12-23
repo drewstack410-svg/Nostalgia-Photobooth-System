@@ -4,7 +4,9 @@ import {
   kioskBoxStyle,
   kioskButtonCssVars,
   kioskItemDef,
+  kioskCarouselAnimation,
   kioskTextCss,
+  type KioskCarouselAnimation,
   type KioskScreenId,
 } from "@/utils/kioskLayout";
 import { parseTextStyle } from "@/utils/welcomeLayout";
@@ -60,6 +62,12 @@ export function useKioskScreen(screenId: KioskScreenId) {
       : null,
   );
 
+  function carouselAnimation(
+    fallback: KioskCarouselAnimation,
+  ): KioskCarouselAnimation {
+    return kioskCarouselAnimation(screenId, layout.value, fallback);
+  }
+
   const mediaBg = computed(() => {
     if (
       !layout.value ||
@@ -70,7 +78,7 @@ export function useKioskScreen(screenId: KioskScreenId) {
     }
     const hasFile =
       store.kioskHasCustomBackground(screenId) ||
-      (screenId === "payment"
+      (screenId === "payment" || screenId === "polaroidPayment"
         ? store.hasLoadedPaymentBackground
         : store.hasLoadedTitleBackground);
     if (!hasFile) return null;
@@ -93,5 +101,6 @@ export function useKioskScreen(screenId: KioskScreenId) {
     buttonArt,
     colorBg,
     mediaBg,
+    carouselAnimation,
   };
 }

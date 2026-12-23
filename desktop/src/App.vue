@@ -48,31 +48,51 @@ const { showPinModal, openAdminPinDialog } = useAdminAccess();
  */
 const screenHasOwnBackground = computed(() => {
   const name = String(route.name || "");
+  const polaroid = galleryEvents.captureBoothMode === "polaroid";
   const kioskMap: Record<
     string,
-    "templates" | "payment" | "camera" | "polaroid" | "printing" | "qr"
+    | "templates"
+    | "payment"
+    | "camera"
+    | "polaroid"
+    | "printing"
+    | "qr"
+    | "polaroidTemplates"
+    | "polaroidPayment"
+    | "polaroidChoose"
+    | "polaroidPrinting"
+    | "polaroidQr"
   > = {
-    templates: "templates",
-    "bill-acceptor": "payment",
-    camera: galleryEvents.captureBoothMode === "polaroid" ? "polaroid" : "camera",
-    printing: "printing",
-    qr: "qr",
+    templates: polaroid ? "polaroidTemplates" : "templates",
+    "bill-acceptor": polaroid ? "polaroidPayment" : "payment",
+    camera: polaroid ? "polaroid" : "camera",
+    "polaroid-choose": "polaroidChoose",
+    printing: polaroid ? "polaroidPrinting" : "printing",
+    qr: polaroid ? "polaroidQr" : "qr",
   };
   const kiosk = kioskMap[name];
   if (kiosk) {
     const layout = store.kioskLayoutOf(kiosk);
-    if (!layout || layout.backgroundFill === "theme") return false;
+    if (!layout) return kiosk === "polaroid" || kiosk === "polaroidChoose";
+    if (layout.backgroundFill === "theme") return false;
     if (layout.backgroundFill === "color") return true;
-    if (kiosk === "payment") return store.hasLoadedPaymentBackground;
+    if (kiosk === "payment" || kiosk === "polaroidPayment") {
+      return store.hasLoadedPaymentBackground || store.kioskHasCustomBackground(kiosk);
+    }
     return (
       store.kioskHasCustomBackground(kiosk) || store.hasLoadedTitleBackground
     );
   }
   return (
     (route.name === "title" &&
-      (store.welcomeBackgroundFill === "color" ||
-        (store.welcomeBackgroundFill === "media" &&
-          store.hasLoadedTitleBackground))) ||
+      (polaroid
+        ? store.polaroidWelcomeBackgroundFill === "color" ||
+          (store.polaroidWelcomeBackgroundFill === "media" &&
+            (store.hasLoadedPolaroidTitleBackground ||
+              store.hasLoadedTitleBackground))
+        : store.welcomeBackgroundFill === "color" ||
+          (store.welcomeBackgroundFill === "media" &&
+            store.hasLoadedTitleBackground))) ||
     (route.name === "bill-acceptor" && store.hasLoadedPaymentBackground)
   );
 });
@@ -92,9 +112,15 @@ const liveShowVintageBg = computed(() => !screenHasOwnBackground.value);
 // Decorative CSS film strips only return when a title background isn't available.
 const liveShowFilmRoll = computed(() => {
   if (route.name !== "title") return false;
-  if (store.welcomeBackgroundFill === "color") return false;
-  if (store.welcomeBackgroundFill === "theme") return true;
-  return !store.effectiveTitleBackgroundUrl;
+  const polaroid = galleryEvents.captureBoothMode === "polaroid";
+  const fill = polaroid
+    ? store.polaroidWelcomeBackgroundFill
+    : store.welcomeBackgroundFill;
+  if (fill === "color") return false;
+  if (fill === "theme") return true;
+  return polaroid
+    ? !store.effectivePolaroidTitleBackgroundUrl
+    : !store.effectiveTitleBackgroundUrl;
 });
 
 const liveFilmRollVariant = computed<"home" | "payment">(() =>
@@ -269,6 +295,9 @@ onMounted(async () => {
   await store.loadSavedPhotos();
   void syncCompletedBoothSessions();
   await store.loadTitleBackgroundFromDisk();
+  if (typeof store.loadPolaroidTitleBackgroundFromDisk === "function") {
+    await store.loadPolaroidTitleBackgroundFromDisk();
+  }
   await store.loadPaymentBackgroundFromDisk();
   if (typeof store.loadKioskBackgroundsFromDisk === "function") {
     await store.loadKioskBackgroundsFromDisk();

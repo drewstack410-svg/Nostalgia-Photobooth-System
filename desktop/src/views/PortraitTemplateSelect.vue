@@ -65,7 +65,10 @@ const {
   textStyle,
   buttonLabel,
   buttonLook,
+  carouselAnimation,
 } = useKioskScreen("templates");
+const carouselMotion = computed(() => carouselAnimation("fade"));
+const heroShift = ref(0);
 const paymentStore = usePaymentStore();
 const dashboardStore = useDashboardStore();
 const voucherStore = useVoucherStore();
@@ -328,6 +331,11 @@ function pick(index: number) {
 */
 
 const heroStyle = computed(() => {
+  if (carouselMotion.value === "slide") {
+    const x = heroDragging.value ? heroDrag.value : heroShift.value;
+    return { transform: `translate3d(${x}px, 0, 0)` };
+  }
+  if (carouselMotion.value === "none") return { opacity: 1 };
   if (heroDragging.value) {
     const fade = Math.min(1, Math.abs(heroDrag.value) / 140);
     return { opacity: 1 - fade * 0.85 };
@@ -365,11 +373,36 @@ function finishHero(token: number) {
 }
 
 function beginHero(dir: -1 | 0 | 1) {
+  if (carouselMotion.value === "none") {
+    if (dir < 0) step(1);
+    else if (dir > 0) step(-1);
+    heroDrag.value = 0;
+    heroShift.value = 0;
+    heroOpacity.value = 1;
+    heroSettling.value = false;
+    return;
+  }
   const token = ++heroToken;
   heroDir = dir;
   heroDragging.value = false;
   heroSettling.value = true;
   heroEntering = false;
+  if (carouselMotion.value === "slide") {
+    heroOpacity.value = 1;
+    heroShift.value = dir < 0 ? -140 : dir > 0 ? 140 : 0;
+    clearHeroTimer();
+    heroTimer = window.setTimeout(() => {
+      if (token !== heroToken || stopped) return;
+      if (dir < 0) step(1);
+      else if (dir > 0) step(-1);
+      heroDir = 0;
+      heroDrag.value = 0;
+      heroShift.value = 0;
+      heroSettling.value = false;
+    }, dir === 0 ? 180 : 280);
+    return;
+  }
+  heroShift.value = 0;
   heroOpacity.value = dir === 0 ? 1 : 0;
   clearHeroTimer();
   heroTimer = window.setTimeout(() => finishHero(token), 280);
@@ -1157,6 +1190,7 @@ onUnmounted(() => {
         :class="{
           'is-dragging': heroDragging,
           'is-settling': heroSettling,
+          'is-slide': carouselMotion === 'slide',
         }"
         :style="heroStyle"
         @pointerdown="onHeroPointerDown"
@@ -1544,6 +1578,10 @@ onUnmounted(() => {
 
 .paper-hero.is-settling {
   transition: opacity 0.28s ease;
+}
+
+.paper-hero.is-settling.is-slide {
+  transition: transform 0.28s cubic-bezier(0.22, 0.82, 0.24, 1);
 }
 
 .paper-hero.is-dragging {

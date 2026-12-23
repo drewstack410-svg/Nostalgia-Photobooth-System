@@ -37,11 +37,15 @@ import TemplateLivePreview from "@/components/TemplateLivePreview.vue";
 import KioskDecor from "@/components/KioskDecor.vue";
 import { useKioskScreen } from "@/composables/useKioskScreen";
 
-const props = defineProps<{
-  /** Run the print job with no screen of its own. Portrait uses this
-   *  while the template page plays the drop animation. */
-  embedded?: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    /** Run the print job with no screen of its own. Portrait uses this
+     *  while the template page plays the drop animation. */
+    embedded?: boolean;
+    screenId?: "printing" | "polaroidPrinting";
+  }>(),
+  { screenId: "printing" },
+);
 
 const emit = defineEmits<{
   settled: [];
@@ -53,7 +57,9 @@ const router = useRouter();
 const store = usePhotoboothStore();
 const dashboardStore = useDashboardStore();
 const paymentStore = usePaymentStore();
-const { laidOut, boxStyle, buttonLabel, buttonLook, buttonArt } = useKioskScreen("printing");
+const { laidOut, boxStyle, buttonLabel, buttonLook, buttonArt } = useKioskScreen(
+  props.screenId,
+);
 
 const printTemplate = computed(
   () => store.sessionTemplate ?? store.selectedTemplate,
@@ -1936,7 +1942,7 @@ onUnmounted(() => {
 <template>
   <div v-if="embedded" class="print-embed" aria-hidden="true"></div>
   <div v-else class="printing-screen" :class="{ 'kiosk-laid-out': laidOut }">
-    <KioskDecor screen-id="printing" />
+    <KioskDecor :screen-id="screenId" />
     <!-- Done Button — hidden while a print job is in flight so the guest
          can't leave the screen mid-print. -->
     <button
