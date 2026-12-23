@@ -22,6 +22,7 @@ import {
   type WelcomeItemId,
   type WelcomeStartButtonStyle,
   type WelcomeTextStyle,
+  polaroidStartButtonLook,
 } from "@/utils/welcomeLayout";
 import {
   KIOSK_SCREENS,
@@ -38,8 +39,10 @@ import {
   kioskItemDef,
   kioskLayerLabel,
   kioskScreenDef,
+  parseKioskDotStyle,
   type KioskButtonStyle,
   type KioskCarouselAnimation,
+  type KioskDotStyle,
   type KioskScreenId,
 } from "@/utils/kioskLayout";
 import FontFamilyPicker from "@/components/FontFamilyPicker.vue";
@@ -158,6 +161,12 @@ const welcomeScope = computed<WelcomeScope>(() =>
 const kioskId = computed<KioskScreenId | null>(() =>
   isKioskScreenId(selectedScreen.value) ? selectedScreen.value : null,
 );
+/** Start button colors as the selected welcome screen actually draws them. */
+const shownStartStyle = computed(() =>
+  welcomeScope.value === "polaroid"
+    ? polaroidStartButtonLook(store.startButtonStyle)
+    : store.startButtonStyle,
+);
 
 function activeWelcomeLayout() {
   return welcomeScope.value === "polaroid"
@@ -245,6 +254,14 @@ function patchCarouselAnimation(animation: KioskCarouselAnimation) {
 function playCarouselPreview(dir: 1 | -1 = 1) {
   carouselDir.value = dir;
   carouselPlay.value += 1;
+}
+
+const dotStyle = computed(() =>
+  parseKioskDotStyle(store.kioskLayoutOf("polaroid")?.dots),
+);
+
+function patchDots(patch: Partial<KioskDotStyle>) {
+  store.updateKioskDots(patch);
 }
 
 const selectedKioskButton = computed(() => {
@@ -2060,7 +2077,13 @@ const screenDirty = computed(() => layoutDirty());
               v-if="kioskId ? kioskBgTab === 'theme' : titleBgMediaChoice === 'theme'"
               class="inspector__hint"
             >
-              Default booth frame — wood border, corner ornaments, and paper.
+              <template v-if="workspaceBoothLabel === 'Polaroid'">
+                Default Polaroid look — black background, white text, and
+                outlined buttons.
+              </template>
+              <template v-else>
+                Default booth frame — wood border, corner ornaments, and paper.
+              </template>
               Switch to Image, Video, or Color to replace it.
             </p>
             <div
@@ -2358,7 +2381,7 @@ const screenDirty = computed(() => layoutDirty());
                 <input
                   class="color-editor__picker"
                   type="color"
-                  :value="store.startButtonStyle.labelColor"
+                  :value="shownStartStyle.labelColor"
                   aria-label="Button text color"
                   @pointerdown="checkpoint"
                   @input="
@@ -2372,7 +2395,7 @@ const screenDirty = computed(() => layoutDirty());
                   type="text"
                   spellcheck="false"
                   maxlength="7"
-                  :value="store.startButtonStyle.labelColor"
+                  :value="shownStartStyle.labelColor"
                   aria-label="Button text hex color"
                   @pointerdown="checkpoint"
                   @change="
@@ -2387,7 +2410,7 @@ const screenDirty = computed(() => layoutDirty());
                 <input
                   class="color-editor__picker"
                   type="color"
-                  :value="store.startButtonStyle.faceColor"
+                  :value="shownStartStyle.faceColor"
                   aria-label="Button face color"
                   @pointerdown="checkpoint"
                   @input="
@@ -2401,7 +2424,7 @@ const screenDirty = computed(() => layoutDirty());
                   type="text"
                   spellcheck="false"
                   maxlength="7"
-                  :value="store.startButtonStyle.faceColor"
+                  :value="shownStartStyle.faceColor"
                   aria-label="Button face hex color"
                   @pointerdown="checkpoint"
                   @change="
@@ -2416,7 +2439,7 @@ const screenDirty = computed(() => layoutDirty());
                 <input
                   class="color-editor__picker"
                   type="color"
-                  :value="store.startButtonStyle.bezelColor"
+                  :value="shownStartStyle.bezelColor"
                   aria-label="Button frame color"
                   @pointerdown="checkpoint"
                   @input="
@@ -2430,7 +2453,7 @@ const screenDirty = computed(() => layoutDirty());
                   type="text"
                   spellcheck="false"
                   maxlength="7"
-                  :value="store.startButtonStyle.bezelColor"
+                  :value="shownStartStyle.bezelColor"
                   aria-label="Button frame hex color"
                   @pointerdown="checkpoint"
                   @change="
@@ -2445,7 +2468,7 @@ const screenDirty = computed(() => layoutDirty());
                 <input
                   class="color-editor__picker"
                   type="color"
-                  :value="store.startButtonStyle.shadowColor"
+                  :value="shownStartStyle.shadowColor"
                   aria-label="Button shadow color"
                   @pointerdown="checkpoint"
                   @input="
@@ -2459,7 +2482,7 @@ const screenDirty = computed(() => layoutDirty());
                   type="text"
                   spellcheck="false"
                   maxlength="7"
-                  :value="store.startButtonStyle.shadowColor"
+                  :value="shownStartStyle.shadowColor"
                   aria-label="Button shadow hex color"
                   @pointerdown="checkpoint"
                   @change="
@@ -2470,14 +2493,14 @@ const screenDirty = computed(() => layoutDirty());
                 />
               </div>
               <label class="form-label">
-                Corners {{ store.startButtonStyle.radius.toFixed(1) }}
+                Corners {{ shownStartStyle.radius.toFixed(1) }}
               </label>
               <input
                 type="range"
                 min="0"
                 max="24"
                 step="0.5"
-                :value="store.startButtonStyle.radius"
+                :value="shownStartStyle.radius"
                 class="form-range"
                 @pointerdown="checkpoint"
                 @input="
@@ -2845,6 +2868,74 @@ const screenDirty = computed(() => layoutDirty());
             </p>
           </template>
 
+          <template v-else-if="kioskId === 'polaroid' && selectedLayer === 'shots'">
+            <label class="form-label">Dot size {{ dotStyle.size }}%</label>
+            <input
+              type="range"
+              min="40"
+              max="300"
+              step="5"
+              class="form-range"
+              aria-label="Shot dot size"
+              :value="dotStyle.size"
+              @pointerdown="checkpoint"
+              @input="
+                patchDots({
+                  size: Number(($event.target as HTMLInputElement).value),
+                })
+              "
+            />
+            <label class="form-label">Spacing {{ dotStyle.gap }}%</label>
+            <input
+              type="range"
+              min="0"
+              max="300"
+              step="5"
+              class="form-range"
+              aria-label="Shot dot spacing"
+              :value="dotStyle.gap"
+              @pointerdown="checkpoint"
+              @input="
+                patchDots({
+                  gap: Number(($event.target as HTMLInputElement).value),
+                })
+              "
+            />
+            <label class="form-label">Color</label>
+            <div class="color-editor__row">
+              <input
+                type="color"
+                class="color-editor__picker"
+                aria-label="Shot dot color"
+                :value="dotStyle.color"
+                @pointerdown="checkpoint"
+                @input="
+                  patchDots({
+                    color: ($event.target as HTMLInputElement).value,
+                  })
+                "
+              />
+              <input
+                class="color-editor__hex"
+                type="text"
+                spellcheck="false"
+                maxlength="7"
+                :value="dotStyle.color"
+                aria-label="Shot dot hex color"
+                @pointerdown="checkpoint"
+                @change="
+                  patchDots({
+                    color: ($event.target as HTMLInputElement).value,
+                  })
+                "
+              />
+            </div>
+            <p class="inspector__hint">
+              The number of dots follows the template's Maximum shots. Dragging
+              a corner of the box resizes them too.
+            </p>
+          </template>
+
           <template v-else-if="selectedKioskItem()?.kind === 'widget'">
             <p class="inspector__hint">
               This is a working part of the screen (carousel, camera, QR frame,
@@ -2868,6 +2959,9 @@ const screenDirty = computed(() => layoutDirty());
                 })
               "
             />
+            <p v-if="selectedLayer === 'countdown'" class="inspector__hint">
+              <code>{n}</code> becomes the seconds left.
+            </p>
             <label class="form-label">Font</label>
             <FontFamilyPicker
               :model-value="selectedText.fontFamily"

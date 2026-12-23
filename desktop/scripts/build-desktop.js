@@ -26,6 +26,7 @@ const run = (args) => {
 };
 
 run([path.join(root, "scripts/ensure-pocketbase.js")]);
+run([path.join(root, "scripts/build-instax-clicker.js")]);
 run([path.join(root, "scripts/generate-app-icon.js")]);
 if (platform === "--mac") {
   run([path.join(root, "scripts/setup-canon-edsdk.js")]);

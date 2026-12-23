@@ -427,6 +427,8 @@ function createWindow() {
   // Log when preload script loads
   mainWindow.webContents.on("did-finish-load", () => {
     console.log("[Main] Page finished loading");
+    rendererLogReady = true;
+    flushRendererLogs();
     // Pin the zoom to 1:1. Windows display scaling (the client's 24"
     // kiosk runs at 125%) otherwise shrinks the CSS viewport to
     // ~1536x864, so every layout designed against 1920x1080 renders
@@ -466,6 +468,7 @@ function createWindow() {
   // Log when page starts loading
   mainWindow.webContents.on('did-start-loading', () => {
     console.log('[Main] Page started loading');
+    rendererLogReady = false;
   });
 
   // DevTools are now opened immediately after window creation (see above)
@@ -546,30 +549,123 @@ function createWindow() {
 }
 
 let instaxClicker = null;
-function startInstaxPrintClicker() {
-  if (process.platform !== "win32") return;
-  if (instaxClicker && instaxClicker.exitCode === null && !instaxClicker.killed) return;
-  const { spawn } = require("child_process");
-  const script = [
-    path.join(__dirname, "..", "scripts", "instax-click-print.ps1"),
-    path.join(process.resourcesPath || "", "scripts", "instax-click-print.ps1"),
+let instaxClickerWanted = false;
+const pendingRendererLogs = [];
+let rendererLogReady = false;
+function flushRendererLogs() {
+  if (!rendererLogReady) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  for (const message of pendingRendererLogs) {
+    mainWindow.webContents.send("main:log", message);
+  }
+}
+function logMain(message) {
+  console.log(message);
+  pendingRendererLogs.push(message);
+  if (pendingRendererLogs.length > 20) pendingRendererLogs.shift();
+  if (rendererLogReady && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("main:log", message);
+  }
+}
+function instaxClickerPath(fileName) {
+  return [
+    path.join(__dirname, "..", "scripts", fileName),
+    path.join(process.resourcesPath || "", "scripts", fileName),
   ].find((p) => {
     try { return fs.existsSync(p); } catch (_) { return false; }
   });
-  if (!script) {
-    console.warn("[Main] Instax Print clicker script is missing");
+}
+function isInstaxClickerExeRunning() {
+  if (process.platform !== "win32") return false;
+  try {
+    const { execFileSync } = require("child_process");
+    const out = execFileSync(
+      "tasklist",
+      ["/FI", "IMAGENAME eq instax-click-print.exe", "/FO", "CSV", "/NH"],
+      { encoding: "utf8", windowsHide: true },
+    );
+    return /instax-click-print\.exe/i.test(out) && !/No tasks/i.test(out);
+  } catch (_) {
+    return false;
+  }
+}
+function startInstaxPrintClicker() {
+  if (process.platform !== "win32") return;
+  instaxClickerWanted = true;
+  if (instaxClicker && instaxClicker.exitCode === null && !instaxClicker.killed) {
+    logMain("[Main] Instax watcher EXE is already running");
     return;
   }
-  console.log("[Main] Watching for INSTAX LINK WIDE Setting to click Print");
-  instaxClicker = spawn(
-    "powershell.exe",
-    ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script],
-    { detached: true, stdio: "ignore", windowsHide: true },
-  );
-  instaxClicker.unref();
-  instaxClicker.on("exit", () => {
+  const { spawn } = require("child_process");
+  const exe = instaxClickerPath("instax-click-print.exe");
+  const script = instaxClickerPath("instax-click-print.ps1");
+  if (!exe && !script) {
+    console.warn("[Main] Instax Print clicker is missing");
+    return;
+  }
+  if (exe && isInstaxClickerExeRunning()) {
+    logMain("[Main] Instax watcher EXE is already running");
+    return;
+  }
+  logMain("[Main] Watching for INSTAX LINK WIDE Setting to click Print");
+  let alreadyRunning = false;
+  instaxClicker = exe
+    ? spawn(exe, ["--parent", String(process.pid)], {
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+      })
+    : spawn(
+        "powershell.exe",
+        ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script],
+        { stdio: "ignore", windowsHide: true },
+      );
+  if (exe && instaxClicker.stdout) {
+    instaxClicker.stdout.on("data", (chunk) => {
+      const text = String(chunk || "").trim();
+      if (!text) return;
+      if (/already running/i.test(text)) alreadyRunning = true;
+      logMain("[Main] " + text);
+    });
+  }
+  if (exe && instaxClicker.stderr) {
+    instaxClicker.stderr.on("data", (chunk) => {
+      const text = String(chunk || "").trim();
+      if (text) console.warn("[Main] " + text);
+    });
+  }
+  instaxClicker.on("exit", (code) => {
     instaxClicker = null;
+    if (!instaxClickerWanted) return;
+    if (alreadyRunning || code === 2 || (exe && isInstaxClickerExeRunning())) {
+      if (!alreadyRunning) logMain("[Main] Instax watcher EXE is already running");
+      return;
+    }
+    setTimeout(() => startInstaxPrintClicker(), 500);
   });
+}
+
+function stopInstaxPrintClicker() {
+  instaxClickerWanted = false;
+  const proc = instaxClicker;
+  instaxClicker = null;
+  if (process.platform !== "win32") return;
+  const { spawnSync } = require("child_process");
+  if (proc && proc.pid) {
+    try {
+      spawnSync("taskkill", ["/PID", String(proc.pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+      });
+    } catch (_) {
+      try { proc.kill(); } catch (_) { /* already gone */ }
+    }
+  }
+  try {
+    spawnSync("taskkill", ["/IM", "instax-click-print.exe", "/F"], {
+      stdio: "ignore",
+      windowsHide: true,
+    });
+  } catch (_) { /* already gone */ }
 }
 
 app.whenReady().then(async () => {
@@ -635,10 +731,12 @@ app.whenReady().then(async () => {
   }
 
   createWindow();
+  startInstaxPrintClicker();
   startLumaMiddlewareListener();
 });
 
 app.on("window-all-closed", () => {
+  try { stopInstaxPrintClicker(); } catch (_) { /* shutting down anyway */ }
   if (process.platform !== "darwin") {
     app.quit();
   }
@@ -975,9 +1073,18 @@ function startLumaMiddlewareListener() {
   });
 }
 
+app.on("before-quit", () => {
+  try { stopInstaxPrintClicker(); } catch (_) { /* shutting down anyway */ }
+});
+
 app.on('will-quit', () => {
   try { pocketbaseServer.stopPocketBase(); } catch (_) { /* shutting down anyway */ }
+  try { stopInstaxPrintClicker(); } catch (_) { /* shutting down anyway */ }
   try { lumaApiServer?.close(); } catch (_) { /* shutting down anyway */ }
+});
+
+process.on("exit", () => {
+  try { stopInstaxPrintClicker(); } catch (_) { /* shutting down anyway */ }
 });
 
 // Drives the outbound middleware API (PULL mode). The renderer already
@@ -2422,6 +2529,7 @@ ipcMain.handle("toggle-windowed", async () => toggleWindowedMode());
 ipcMain.handle("minimize-window", async () => toggleWindowedMode());
 
 ipcMain.handle("quit-app", async () => {
+  try { stopInstaxPrintClicker(); } catch (_) { /* shutting down anyway */ }
   app.quit();
 });
 

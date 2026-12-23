@@ -46,9 +46,32 @@ const { showPinModal, openAdminPinDialog } = useAdminAccess();
  * so the payment screen — and both screens once the supplied videos
  * became the defaults — kept drawing the app's frame underneath.
  */
+const GUEST_FLOW_ROUTES = [
+  "title",
+  "templates",
+  "bill-acceptor",
+  "camera",
+  "polaroid-choose",
+  "printing",
+  "qr",
+];
+/** A guest page of the Polaroid flow: black behind it, including mid-fade. */
+// A gallery reprint names its own booth on the route (see BoothFlowPages).
+const polaroidBooth = computed(() =>
+  route.query.booth
+    ? route.query.booth === "polaroid"
+    : galleryEvents.captureBoothMode === "polaroid",
+);
+
+const polaroidFlowPage = computed(
+  () =>
+    polaroidBooth.value &&
+    GUEST_FLOW_ROUTES.includes(String(route.name || "")),
+);
+
 const screenHasOwnBackground = computed(() => {
   const name = String(route.name || "");
-  const polaroid = galleryEvents.captureBoothMode === "polaroid";
+  const polaroid = polaroidBooth.value;
   const kioskMap: Record<
     string,
     | "templates"
@@ -71,9 +94,11 @@ const screenHasOwnBackground = computed(() => {
     qr: polaroid ? "polaroidQr" : "qr",
   };
   const kiosk = kioskMap[name];
+  // Polaroid screens are black by default and never wear the booth frame.
+  if (polaroidFlowPage.value) return true;
   if (kiosk) {
     const layout = store.kioskLayoutOf(kiosk);
-    if (!layout) return kiosk === "polaroid" || kiosk === "polaroidChoose";
+    if (!layout) return false;
     if (layout.backgroundFill === "theme") return false;
     if (layout.backgroundFill === "color") return true;
     if (kiosk === "payment" || kiosk === "polaroidPayment") {
@@ -85,14 +110,9 @@ const screenHasOwnBackground = computed(() => {
   }
   return (
     (route.name === "title" &&
-      (polaroid
-        ? store.polaroidWelcomeBackgroundFill === "color" ||
-          (store.polaroidWelcomeBackgroundFill === "media" &&
-            (store.hasLoadedPolaroidTitleBackground ||
-              store.hasLoadedTitleBackground))
-        : store.welcomeBackgroundFill === "color" ||
-          (store.welcomeBackgroundFill === "media" &&
-            store.hasLoadedTitleBackground))) ||
+      (store.welcomeBackgroundFill === "color" ||
+        (store.welcomeBackgroundFill === "media" &&
+          store.hasLoadedTitleBackground))) ||
     (route.name === "bill-acceptor" && store.hasLoadedPaymentBackground)
   );
 });
@@ -112,15 +132,11 @@ const liveShowVintageBg = computed(() => !screenHasOwnBackground.value);
 // Decorative CSS film strips only return when a title background isn't available.
 const liveShowFilmRoll = computed(() => {
   if (route.name !== "title") return false;
-  const polaroid = galleryEvents.captureBoothMode === "polaroid";
-  const fill = polaroid
-    ? store.polaroidWelcomeBackgroundFill
-    : store.welcomeBackgroundFill;
+  if (galleryEvents.captureBoothMode === "polaroid") return false;
+  const fill = store.welcomeBackgroundFill;
   if (fill === "color") return false;
   if (fill === "theme") return true;
-  return polaroid
-    ? !store.effectivePolaroidTitleBackgroundUrl
-    : !store.effectiveTitleBackgroundUrl;
+  return !store.effectiveTitleBackgroundUrl;
 });
 
 const liveFilmRollVariant = computed<"home" | "payment">(() =>
@@ -327,6 +343,7 @@ onUnmounted(() => {
     :show-vintage-bg="showVintageBg"
     :show-film-roll="showFilmRoll"
     :film-roll-variant="filmRollVariant"
+    :dark="polaroidFlowPage"
   >
     <div class="kiosk-stage">
       <RouterView v-slot="{ Component }">
@@ -336,7 +353,9 @@ onUnmounted(() => {
           @after-leave="releaseOutgoingChrome"
           @after-enter="releaseOutgoingChrome"
         >
-          <component :is="Component" />
+          <!-- Keyed by route: most guest pages share BoothFlowPages, and
+               without a key Vue swaps them with no transition. -->
+          <component :is="Component" :key="String(route.name)" />
         </transition>
       </RouterView>
     </div>
@@ -363,7 +382,12 @@ onUnmounted(() => {
 :deep(.page-leave-active) {
   position: relative;
   z-index: 1;
-  transition: opacity 0.4s ease;
+  transition: opacity 0.4s ease-in-out;
+}
+
+/* A fading page takes no more taps. */
+:deep(.page-leave-active) {
+  pointer-events: none;
 }
 
 :deep(.page-enter-from),

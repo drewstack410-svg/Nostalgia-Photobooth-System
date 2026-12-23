@@ -1657,6 +1657,39 @@ function findStripPathForFolder(folder: string): string | undefined {
   return any.path.replace(/[/\\][^/\\]+$/, "") + "/strip.png";
 }
 
+/**
+ * The sitting's own type picks the printing screen, not the current booth,
+ * and its QR screen is lined up for after the reprint.
+ */
+function reprintRoute(photos: GalleryPhoto[], seed?: GalleryPhoto) {
+  const shown = selectedSession.value?.photos ?? [];
+  const anchor = seed ?? photos[0] ?? shown[0];
+  const folder = sessionFolderOf(anchor?.path);
+  // A selection can span sittings; never take another guest's link.
+  const sitting = [anchor, ...photos, ...shown].filter(
+    (p): p is GalleryPhoto =>
+      !!p &&
+      (p === anchor ||
+        (!!anchor?.sessionId && p.sessionId === anchor.sessionId) ||
+        (!!folder && sessionFolderOf(p.path) === folder)),
+  );
+  const mode = boothModeForSession(sitting);
+  const modes =
+    store.templates.find((t) => t.id === seed?.templateId)?.boothModes ?? [];
+  const polaroid = mode
+    ? mode === "polaroid"
+    : modes.length === 1
+      ? modes[0] === "polaroid"
+      : eventsStore.selectedBoothMode === "polaroid";
+  const booth = polaroid ? "polaroid" : "booth";
+  store.showQrAfterReprint(
+    `/qr?booth=${booth}&from=admin`,
+    sitting.find((p) => p.sessionId)?.sessionId ?? null,
+    sitting.map(resolveShareUrl).find(Boolean) ?? "",
+  );
+  return { path: "/printing", query: { booth } };
+}
+
 async function confirmReprint() {
   const photos = getSelectedPhotos();
   const count = reprintCount.value;
@@ -1680,10 +1713,11 @@ async function confirmReprint() {
   if (!seed?.templateId) {
     const stripPath = findStripPathForFolder(folder);
     if (stripPath && store.loadStripFileForReprint(stripPath, count)) {
+      const to = reprintRoute(photos);
       closeConfirmModal();
       cancelSelectionMode();
       selectedSession.value = null;
-      router.push("/printing");
+      router.push(to);
       return;
     }
     alert(
@@ -1797,6 +1831,7 @@ async function confirmReprint() {
     return;
   }
 
+  const to = reprintRoute(photos, seed);
   closeConfirmModal();
   cancelSelectionMode();
   selectedSession.value = null;
@@ -1805,7 +1840,7 @@ async function confirmReprint() {
   // store.reprintMode in onMounted, rebuilds + prints `count` copies
   // with NO save/upload/recent-strip/QR side-effects, then returns
   // here to /admin.
-  router.push("/printing");
+  router.push(to);
 }
 
 async function deleteSelectedPhotos() {

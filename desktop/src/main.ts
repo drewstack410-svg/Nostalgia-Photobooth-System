@@ -4,6 +4,7 @@ import App from './BoothStartup.vue'
 import router from './router'
 import './assets/main.css'
 import './assets/portrait.css'
+import './assets/polaroid-theme.css'
 
 const app = createApp(App)
 

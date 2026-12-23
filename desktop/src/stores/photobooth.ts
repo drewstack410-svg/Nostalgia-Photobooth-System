@@ -64,10 +64,12 @@ import {
   normalizeKioskLayout,
   parseKioskButtonStyle,
   parseKioskCarouselAnimation,
+  parseKioskDotStyle,
   parseKioskLayout,
   type KioskBackgroundFill,
   type KioskButtonStyle,
   type KioskCarouselAnimation,
+  type KioskDotStyle,
   type KioskLayout,
   type KioskScreenId,
 } from "@/utils/kioskLayout";
@@ -2118,6 +2120,15 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     });
   }
 
+  /** Size, spacing, and color of the Polaroid shot dots. */
+  function updateKioskDots(patch: Partial<KioskDotStyle>) {
+    const layout = ensureKioskLayout("polaroid");
+    setKioskLayout("polaroid", {
+      ...layout,
+      dots: parseKioskDotStyle({ ...layout.dots, ...patch }),
+    });
+  }
+
   function setKioskBackgroundFill(
     screenId: KioskScreenId,
     fill: KioskBackgroundFill,
@@ -2174,7 +2185,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     localStorage.setItem(STORAGE_KEY_WELCOME_BG_FILL, fill);
   }
 
-  const polaroidWelcomeBackgroundColor = ref(DEFAULT_WELCOME_BG_COLOR);
+  const polaroidWelcomeBackgroundColor = ref("#000000");
   const polaroidWelcomeBackgroundFill = ref<WelcomeBackgroundFill>("theme");
   const polaroidTitleBackgroundType = ref<TitleBackgroundType>(null);
   const polaroidTitleBackgroundUrl = ref<string | null>(null);
@@ -3911,8 +3922,12 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
    */
   const currentQrSessionId = ref<string | null>(null);
 
+  /** The link a reprinted sitting already has, shown after the reprint. */
+  const reprintQrUrl = ref("");
+
   function beginQrSession(sessionId: string) {
     currentQrSessionId.value = sessionId;
+    reprintQrUrl.value = "";
   }
 
   function resetSession() {
@@ -3926,6 +3941,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     // Critical: clearing this is what stops the next guest inheriting this
     // guest's QR if anything goes wrong during their save.
     currentQrSessionId.value = null;
+    reprintQrUrl.value = "";
   }
 
   // ---- Reprint ----
@@ -3993,6 +4009,17 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     );
     reprintMode.value = true;
     return true;
+  }
+
+  /** End an admin reprint on the sitting's QR screen instead of the panel. */
+  function showQrAfterReprint(
+    route: string,
+    sessionId: string | null,
+    shareUrl: string,
+  ) {
+    reprintReturnRoute.value = route;
+    currentQrSessionId.value = sessionId;
+    reprintQrUrl.value = shareUrl;
   }
 
   function clearReprintMode() {
@@ -4316,6 +4343,8 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     hydrateTemplatesFromDisk,
     currentQrSessionId,
     beginQrSession,
+    reprintQrUrl,
+    showQrAfterReprint,
 
     // -----------------------------
     // Customize Actions
@@ -4375,6 +4404,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     saveKioskLayout,
     revertKioskLayout,
     setKioskCarouselAnimation,
+    updateKioskDots,
     setKioskBackgroundFill,
     setKioskBackgroundColor,
     setKioskBackgroundFile,

@@ -17,9 +17,12 @@ import {
   isKioskActionButton,
   isKioskCarouselScreen,
   isKioskFixedId,
+  isDarkHex,
+  isPolaroidKioskScreen,
   kioskBoxStyle,
   kioskCarouselAnimation,
   kioskButtonCssVars,
+  kioskDotVars,
   kioskItemDef,
   kioskScreenDef,
   kioskTextCss,
@@ -261,7 +264,11 @@ watch(
   },
 );
 const shootTemplate = computed(() => {
-  if (props.screenId === "polaroidChoose" || props.screenId === "polaroid") {
+  if (
+    props.screenId === "polaroidChoose" ||
+    props.screenId === "polaroid" ||
+    props.screenId === "polaroidPrinting"
+  ) {
     const polaroids = store.activeTemplates.filter((template) =>
       (template.boothModes ?? []).includes("polaroid"),
     );
@@ -279,7 +286,7 @@ const shootTemplate = computed(() => {
 const polaroidShotDots = computed(() => {
   const t = shootTemplate.value;
   const max = t?.maxShots ?? t?.photoCount ?? 4;
-  return Math.max(1, Math.min(8, Math.floor(max) || 4));
+  return Math.max(1, Math.floor(max) || 4);
 });
 const cropBarW = computed(() =>
   cropBarPercentForTemplate(shootTemplate.value),
@@ -314,8 +321,21 @@ const mediaUrl = computed(() => {
     : null;
 });
 const mediaType = computed(() => store.kioskBackgroundType(props.screenId));
+const polaroid = computed(() => isPolaroidKioskScreen(props.screenId));
 const showBoothChrome = computed(
-  () => fill.value === "theme" || (fill.value !== "color" && !mediaUrl.value),
+  () =>
+    !polaroid.value &&
+    (fill.value === "theme" || (fill.value !== "color" && !mediaUrl.value)),
+);
+const stageColor = computed(() => {
+  if (fill.value === "color") return colorBg.value;
+  return polaroid.value ? "#000000" : "var(--color-cream, #f4ead5)";
+});
+const whiteLogo = computed(
+  () =>
+    polaroid.value &&
+    !store.customLogoUrl &&
+    (fill.value !== "color" || isDarkHex(colorBg.value)),
 );
 
 onMounted(() => {
@@ -454,6 +474,12 @@ function textCss(style: ReturnType<typeof parseTextStyle>) {
   return kioskTextCss(style);
 }
 
+/** The countdown shows a sample number where the guest sees seconds left. */
+function previewText(itemId: string, content = "") {
+  if (itemId !== "countdown") return content;
+  return content.includes("{n}") ? content.split("{n}").join("4") : "4";
+}
+
 function assetBoxStyle(asset: WelcomeAsset) {
   const id = assetItemId(asset.id);
   const t = asset.kind === "text" ? parseTextStyle(asset.text) : null;
@@ -543,16 +569,15 @@ function buttonClass(itemId: string) {
   const action = isKioskActionButton(props.screenId, itemId)
     ? " kiosk-action-btn"
     : "";
-  if (variant === "ghost") {
-    return props.screenId === "polaroidChoose" && itemId === "printBtn"
-      ? "kiosk-start-btn kiosk-start-btn--polaroid"
-      : `ghost-btn${action}`;
-  }
-  if (variant === "start") {
-    return props.screenId === "polaroid"
+  if (
+    variant === "start" ||
+    (props.screenId === "polaroidChoose" && itemId === "printBtn")
+  ) {
+    return polaroid.value
       ? "kiosk-start-btn kiosk-start-btn--polaroid"
       : "kiosk-start-btn";
   }
+  if (variant === "ghost" || polaroid.value) return `ghost-btn${action}`;
   return `wood-btn${action}`;
 }
 
@@ -598,6 +623,7 @@ onBeforeUnmount(() => {
       'kiosk-stage--canvas': canvas,
       'kiosk-stage--dragging': dragging,
       'kiosk-stage--theme': showBoothChrome,
+      'polaroid-theme': polaroid,
     }"
     @click="pick('background', $event)"
     @dragover="onDragOver"
@@ -605,10 +631,7 @@ onBeforeUnmount(() => {
   >
     <div
       class="kiosk-bg kiosk-bg--color"
-      :style="{
-        backgroundColor:
-          fill === 'color' ? colorBg : 'var(--color-cream, #f4ead5)',
-      }"
+      :style="{ backgroundColor: stageColor }"
     />
     <div v-if="fill !== 'color' && mediaUrl" class="kiosk-bg">
       <img
@@ -687,7 +710,7 @@ onBeforeUnmount(() => {
                   : 'center',
           }"
         >
-          {{ layout.texts[item.id]?.content || item.text?.content }}
+          {{ previewText(item.id, layout.texts[item.id]?.content || item.text?.content) }}
         </div>
       </template>
 
@@ -712,10 +735,7 @@ onBeforeUnmount(() => {
           :src="logoSrc"
           alt="Logo"
           class="kiosk-logo-img"
-          :class="{
-            'kiosk-logo-img--on-dark':
-              screenId === 'polaroid' && !store.customLogoUrl,
-          }"
+          :class="{ 'kiosk-logo-img--on-dark': whiteLogo }"
         />
       </template>
 
@@ -765,7 +785,10 @@ onBeforeUnmount(() => {
       </template>
 
       <template v-else-if="item.id === 'shots'">
-        <div class="polaroid-shot-dots">
+        <div
+          class="polaroid-shot-dots"
+          :style="[kioskDotVars(layout.dots), { '--dots': polaroidShotDots }]"
+        >
           <span
             v-for="n in polaroidShotDots"
             :key="n"
@@ -829,9 +852,6 @@ onBeforeUnmount(() => {
               >
                 <div class="shoot-crop-bar shoot-crop-bar--left" />
                 <div class="shoot-crop-bar shoot-crop-bar--right" />
-              </div>
-              <div v-if="screenId === 'polaroid'" class="shoot-polaroid-count">
-                4
               </div>
             </div>
           </div>
@@ -934,6 +954,20 @@ onBeforeUnmount(() => {
             fluid
           />
           <span v-else>Polaroid preview</span>
+        </div>
+      </template>
+
+      <template v-else-if="item.id === 'sheet'">
+        <div class="choose-preview-mock choose-preview-mock--sheet">
+          <TemplateLivePreview
+            v-if="shootTemplate"
+            :template="shootTemplate"
+            :photos="[]"
+            :active-index="-1"
+            fluid
+            blank
+          />
+          <span v-else>Polaroid sheet</span>
         </div>
       </template>
 
@@ -1478,39 +1512,32 @@ onBeforeUnmount(() => {
   box-shadow: none;
 }
 
-.shoot-polaroid-count {
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 14%;
-  text-align: center;
-  color: #fff;
-  font-family: var(--font-display);
-  font-size: clamp(2.4rem, 18cqh, 5.5rem);
-  font-weight: 600;
-  pointer-events: none;
-}
-
 .polaroid-shot-dots {
   width: 100%;
   height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0.7rem;
+  container-type: size;
   pointer-events: none;
 }
 
+/* Grows with the box; shrinks when there are many shots to fit across. */
 .polaroid-shot-dot {
-  width: 0.72rem;
-  height: 0.72rem;
+  --dot: calc(
+    var(--dot-scale, 1) * min(50cqh, 100cqw / (var(--dots) * 2))
+  );
+  flex: 0 0 auto;
+  width: var(--dot);
+  height: var(--dot);
+  margin: 0 calc(var(--dot) * var(--dot-gap, 1) / 2);
   border-radius: 50%;
-  border: 1.5px solid #fff;
+  border: max(1.5px, calc(var(--dot) * 0.1)) solid var(--dot-color, #fff);
   box-sizing: border-box;
 }
 
 .polaroid-shot-dot--on {
-  background: #fff;
+  background: var(--dot-color, #fff);
 }
 
 .shoot-feed {
@@ -1969,5 +1996,9 @@ onBeforeUnmount(() => {
   min-height: 0;
   max-width: 100%;
   max-height: 100%;
+}
+
+.choose-preview-mock--sheet :deep(.tlp--blank .tlp-cell--empty) {
+  background: #fdfdfb;
 }
 </style>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch } from "vue";
-import { useRouter } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { usePhotoboothStore } from "@/stores/photobooth";
 import { usePaymentStore } from "@/stores/payment";
 import QRCode from "qrcode";
@@ -18,6 +18,8 @@ const props = withDefaults(
 const emit = defineEmits<{ finished: [] }>();
 
 const router = useRouter();
+// Reached from a dashboard reprint, so Done goes back there.
+const fromAdmin = useRoute().query.from === "admin";
 const store = usePhotoboothStore();
 const paymentStore = usePaymentStore();
 const { laidOut, boxStyle, textOf, textStyle, buttonLabel, buttonLook, buttonArt } =
@@ -75,6 +77,8 @@ function startAutoReturnCountdown() {
  * someone else's — the behaviour the client asked for.
  */
 function resolveShareUrl(): string | null {
+  // A reprint brings the sitting's own link from the gallery.
+  if (store.reprintQrUrl) return store.reprintQrUrl;
   const sessionId = store.currentQrSessionId;
   if (!sessionId) return null;
   const mine = store.recentStrips.filter((s) => s.sessionId === sessionId);
@@ -98,7 +102,7 @@ function leaveQrScreen() {
     emit("finished");
     return;
   }
-  router.push("/");
+  router.push(fromAdmin ? "/admin" : "/");
 }
 
 function returnToStart() {
@@ -214,7 +218,13 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="qr-scan-screen" :class="{ 'kiosk-laid-out': laidOut }">
+  <div
+    class="qr-scan-screen"
+    :class="{
+      'kiosk-laid-out': laidOut,
+      'polaroid-theme': screenId === 'polaroidQr',
+    }"
+  >
     <KioskDecor :screen-id="screenId" />
     <button
       type="button"

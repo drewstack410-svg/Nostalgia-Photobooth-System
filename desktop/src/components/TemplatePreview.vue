@@ -6,6 +6,7 @@
 import { computed, ref, watch } from "vue";
 import type { Template } from "@/stores/photobooth";
 import { prepareFrameDataUrl } from "@/utils/pngAlpha";
+import TemplateLivePreview from "@/components/TemplateLivePreview.vue";
 
 const props = defineProps<{
   template: Template;
@@ -19,6 +20,11 @@ const props = defineProps<{
 
 const isVertical = computed(() => props.template.layout === "vertical");
 const isHorizontal = computed(() => props.template.layout === "horizontal");
+
+/** Polaroid thumbnails are the print layout itself, not stand-in art. */
+const isPolaroid = computed(() =>
+  (props.template.boothModes ?? []).includes("polaroid"),
+);
 
 /** Resolves which image to show: custom default/active thumbnails, or null for frame/strip fallback. */
 const thumbnailUrl = computed(() => {
@@ -52,9 +58,18 @@ watch(
 
 <template>
   <div class="template-preview-root" :class="`template-preview-root--${size}`">
+    <!-- 0. Polaroid: the real sheet, contain-fit into the slot -->
+    <div
+      v-if="isPolaroid"
+      class="preview-actual"
+      :class="`preview-actual--${size === 'mini' ? 'mini' : 'full'}`"
+    >
+      <TemplateLivePreview :template="template" fluid blank />
+    </div>
+
     <!-- 1. Custom thumbnails (template selection / admin) -->
     <div
-      v-if="thumbnailUrl"
+      v-else-if="thumbnailUrl"
       class="preview-thumbnail"
       :class="[
         size === 'mini' ? 'preview-thumbnail--mini' : 'preview-thumbnail--full',
@@ -133,6 +148,30 @@ watch(
 .template-preview-root--full > * {
   flex: 1 1 auto;
   width: 100%;
+  min-height: 0;
+}
+
+/* ---- Actual sheet (Polaroid) ---- */
+.preview-actual {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  container-type: size;
+}
+
+.preview-actual--full {
+  width: 100%;
+  height: 100%;
+}
+
+.preview-actual--mini {
+  width: 100px;
+  height: 132px;
+}
+
+/* The slot sets the size here, so drop the live preview's minimums. */
+.preview-actual :deep(.tlp--fluid) {
+  min-width: 0;
   min-height: 0;
 }
 

@@ -228,6 +228,26 @@ export function isPaymentKioskScreen(id: KioskScreenId): boolean {
   return kioskScreenFamily(id) === "payment";
 }
 
+/** Every Polaroid screen shares the Polaroid shooting screen's default look. */
+export function isPolaroidKioskScreen(id: KioskScreenId): boolean {
+  return id.startsWith("polaroid");
+}
+
+/** True for colors dark enough to need white artwork on top. */
+export function isDarkHex(color: string): boolean {
+  const hex = color.replace("#", "");
+  const full =
+    hex.length === 3
+      ? [...hex].map((c) => c + c).join("")
+      : hex.padEnd(6, "0");
+  const [r, g, b] = [0, 2, 4].map((i) => parseInt(full.slice(i, i + 2), 16));
+  return r! * 0.299 + g! * 0.587 + b! * 0.114 < 140;
+}
+
+function defaultKioskBackgroundColor(id: KioskScreenId): string {
+  return isPolaroidKioskScreen(id) ? "#000000" : "#f4ead5";
+}
+
 export type KioskItemKind = "text" | "button" | "logo" | "widget";
 export type KioskButtonVariant = "wood" | "ghost" | "start";
 export type KioskBackgroundFill = "theme" | "color" | "media";
@@ -324,11 +344,10 @@ export function defaultKioskButtonStyleFor(
   label: string,
   variant: KioskButtonVariant = "wood",
 ): KioskButtonStyle {
-  if (screenId === "polaroid" && itemId === "startBtn") {
-    return defaultPolaroidStartButtonStyle(label || "START");
-  }
-  if (screenId === "polaroidChoose" && itemId === "printBtn") {
-    return defaultPolaroidStartButtonStyle(label || "PRINT");
+  if (isPolaroidKioskScreen(screenId)) {
+    const fallback =
+      itemId === "startBtn" ? "START" : itemId === "printBtn" ? "PRINT" : "";
+    return defaultPolaroidStartButtonStyle(label || fallback);
   }
   return defaultKioskButtonStyle(label, variant);
 }
@@ -405,7 +424,43 @@ export type KioskLayout = {
   backgroundColor: string;
   /** Saved template-carousel motion. Omitted layouts keep the current guest setup. */
   carousel?: KioskCarouselStyle;
+  /** Polaroid shot dots. */
+  dots?: KioskDotStyle;
 };
+
+export type KioskDotStyle = {
+  /** Percent of the size the Shot dots box alone gives. */
+  size: number;
+  /** Space between dots, as a percent of one dot. */
+  gap: number;
+  color: string;
+};
+
+export function parseKioskDotStyle(raw: unknown): KioskDotStyle {
+  const s = (raw && typeof raw === "object" ? raw : {}) as Partial<KioskDotStyle>;
+  const within = (v: unknown, min: number, max: number, fallback: number) =>
+    typeof v === "number" && isFinite(v)
+      ? Math.min(max, Math.max(min, v))
+      : fallback;
+  return {
+    size: within(s.size, 40, 300, 100),
+    gap: within(s.gap, 0, 300, 100),
+    color:
+      typeof s.color === "string" && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(s.color)
+        ? s.color
+        : "#ffffff",
+  };
+}
+
+/** Read by the dot rules in both the editor and the guest screen. */
+export function kioskDotVars(style?: KioskDotStyle): Record<string, string> {
+  const s = parseKioskDotStyle(style);
+  return {
+    "--dot-scale": String(s.size / 100),
+    "--dot-gap": String(s.gap / 100),
+    "--dot-color": s.color,
+  };
+}
 
 export function isKioskCarouselScreen(id: KioskScreenId): boolean {
   return id === "templates" || id === "polaroidTemplates";
@@ -470,6 +525,9 @@ export const KIOSK_SCREEN_IDS: KioskScreenId[] = [
 export function isKioskScreenId(id: string | null | undefined): id is KioskScreenId {
   return !!id && (KIOSK_SCREEN_IDS as string[]).includes(id);
 }
+
+/** Shared by the Polaroid countdown and its "HOLD STILL" message. */
+const SHOOT_FONT = '"Bahnschrift Condensed", "Arial Narrow", sans-serif';
 
 function heading(
   content: string,
@@ -635,7 +693,7 @@ export const KIOSK_SCREENS: KioskScreenDef[] = [
     id: "polaroid",
     name: "Polaroid shooting",
     description:
-      "Black Polaroid live shoot: logo, portrait viewfinder, START, and shot dots.",
+      "Black Polaroid live shoot: logo, portrait viewfinder, countdown, message, START, and shot dots.",
     items: [
       {
         id: "logo",
@@ -662,6 +720,28 @@ export const KIOSK_SCREENS: KioskScreenDef[] = [
         label: "Shot dots",
         kind: "widget",
         box: { x: 0.42, y: 0.905, w: 0.16, h: 0.042 },
+      },
+      {
+        id: "countdown",
+        label: "Countdown",
+        kind: "text",
+        box: { x: 0.4, y: 0.64, w: 0.2, h: 0.17 },
+        // {n} is the number of seconds left.
+        text: heading("{n}", 120, {
+          fontFamily: SHOOT_FONT,
+          color: "#ffffff",
+        }),
+      },
+      {
+        id: "holdStill",
+        label: "Countdown message",
+        kind: "text",
+        box: { x: 0.35, y: 0.878, w: 0.3, h: 0.04 },
+        text: heading("HOLD STILL", 30, {
+          fontFamily: SHOOT_FONT,
+          color: "#ffffff",
+          lineHeight: 1,
+        }),
       },
     ],
   },
@@ -761,7 +841,8 @@ function cloneKioskScreen(
     items: source.items.map((item) => ({
       ...item,
       box: { ...item.box },
-      text: item.text ? { ...item.text } : undefined,
+      // Clones are the Polaroid screens, which sit on black.
+      text: item.text ? { ...item.text, color: "#ffffff" } : undefined,
     })),
   };
 }
@@ -818,12 +899,21 @@ KIOSK_SCREENS.push(
       },
     ],
   },
-  cloneKioskScreen(
-    "printing",
-    "polaroidPrinting",
-    "Polaroid printing",
-    "Polaroid printer slot, status, and delivery plaque.",
-  ),
+  {
+    id: "polaroidPrinting",
+    name: "Polaroid printing",
+    description:
+      "The sheet moves here, develops, then slides down while it prints.",
+    items: [
+      {
+        id: "sheet",
+        label: "Polaroid sheet",
+        kind: "widget",
+        // Same size as the photo pick preview, centered.
+        box: { x: 0.305, y: 0.22, w: 0.39, h: 0.56 },
+      },
+    ],
+  },
   cloneKioskScreen(
     "qr",
     "polaroidQr",
@@ -932,6 +1022,8 @@ function portraitKioskBox(
       logo: { x: 0.27, y: 0.032, w: 0.46, h: 0.068 },
       viewfinder: { x: 0.086, y: 0.128, w: 0.828, h: 0.62 },
       shots: { x: 0.34, y: 0.872, w: 0.32, h: 0.036 },
+      countdown: { x: 0.3, y: 0.6, w: 0.4, h: 0.11 },
+      holdStill: { x: 0.2, y: 0.746, w: 0.6, h: 0.04 },
     },
     printing: {
       status: { x: 0.12, y: 0.5, w: 0.76, h: 0.05 },
@@ -959,7 +1051,7 @@ function portraitKioskBox(
       printBtn: { x: 0.34, y: 0.90, w: 0.32, h: 0.055 },
     },
     polaroidPrinting: {
-      status: { x: 0.12, y: 0.5, w: 0.76, h: 0.05 },
+      sheet: { x: 0.16, y: 0.34, w: 0.68, h: 0.32 },
     },
     polaroidQr: {
       title: { x: 0.06, y: 0.1, w: 0.88, h: 0.12 },
@@ -1025,17 +1117,52 @@ export function defaultKioskLayout(screenId: KioskScreenId): KioskLayout {
     }
     order.push(item.id);
   }
-  const polaroidBlack =
-    screenId === "polaroid" || screenId === "polaroidChoose";
   return {
     items,
     texts,
     buttons,
     assets: [],
     order,
-    backgroundFill: polaroidBlack ? "color" : "theme",
-    backgroundColor: polaroidBlack ? "#000000" : "#f4ead5",
+    backgroundFill: "theme",
+    backgroundColor: defaultKioskBackgroundColor(screenId),
   };
+}
+
+/** Booth-era defaults that older saved Polaroid layouts may still hold. */
+const BOOTH_TEXT_COLORS = ["#3d2b1f", "#2c140a"];
+
+/**
+ * A Polaroid layout on its Theme background follows the Polaroid look.
+ * Only untouched booth defaults are swapped, so custom colors survive.
+ */
+function applyPolaroidTheme(screenId: KioskScreenId, layout: KioskLayout) {
+  if (!isPolaroidKioskScreen(screenId) || layout.backgroundFill !== "theme") {
+    return;
+  }
+  if (layout.backgroundColor.toLowerCase() === "#f4ead5") {
+    layout.backgroundColor = "#000000";
+  }
+  for (const [id, text] of Object.entries(layout.texts)) {
+    if (BOOTH_TEXT_COLORS.includes(text.color.toLowerCase())) {
+      layout.texts[id] = { ...text, color: "#ffffff" };
+    }
+  }
+  for (const item of kioskScreenDef(screenId).items) {
+    const saved = layout.buttons[item.id];
+    if (!saved) continue;
+    const label = item.buttonLabel || item.label;
+    const booth = defaultKioskButtonStyle(label, item.buttonVariant || "wood");
+    const untouched = (["faceColor", "labelColor", "bezelColor"] as const).every(
+      (key) => saved[key].toLowerCase() === booth[key].toLowerCase(),
+    );
+    if (!untouched) continue;
+    layout.buttons[item.id] = {
+      ...defaultPolaroidStartButtonStyle(saved.label),
+      fontFamily: saved.fontFamily,
+      imageSrc: saved.imageSrc,
+      scale: saved.scale,
+    };
+  }
 }
 
 export function knownKioskIds(layout: KioskLayout, screenId: KioskScreenId): string[] {
@@ -1083,14 +1210,29 @@ export function normalizeKioskLayout(
       layout.backgroundColor || "",
     )
       ? layout.backgroundColor
-      : screenId === "polaroid" || screenId === "polaroidChoose"
-        ? "#000000"
-        : "#f4ead5",
+      : defaultKioskBackgroundColor(screenId),
   };
   const carousel = isKioskCarouselScreen(screenId)
     ? parseKioskCarousel(layout.carousel)
     : undefined;
   if (carousel) next.carousel = carousel;
+  if (screenId === "polaroid" && layout.dots) {
+    next.dots = parseKioskDotStyle(layout.dots);
+  }
+  // Layouts saved with the earlier countdown font take the message's font.
+  const { countdown, holdStill } = texts;
+  if (
+    screenId === "polaroid" &&
+    countdown &&
+    holdStill &&
+    countdown.fontFamily === defaultWelcomeText().fontFamily
+  ) {
+    texts.countdown = {
+      ...countdown,
+      fontFamily: holdStill.fontFamily,
+      fontWeight: holdStill.fontWeight,
+    };
+  }
   for (const id of Object.keys(items)) {
     const scale = buttons[id]?.scale ?? 1;
     if (isKioskActionButton(screenId, id) && items[id]) {
@@ -1238,6 +1380,7 @@ export function normalizeKioskLayout(
   for (const id of ids) {
     if (!seen.has(id)) order.push(id);
   }
+  applyPolaroidTheme(screenId, next);
   return { ...next, order };
 }
 
@@ -1259,10 +1402,9 @@ export function parseKioskLayout(
     backgroundColor:
       typeof o.backgroundColor === "string"
         ? o.backgroundColor
-        : screenId === "polaroid" || screenId === "polaroidChoose"
-          ? "#000000"
-          : "#f4ead5",
+        : defaultKioskBackgroundColor(screenId),
     carousel: parseKioskCarousel(o.carousel),
+    dots: o.dots,
   });
 }
 
@@ -1303,7 +1445,8 @@ export function kioskLayerLabel(
   if (def) {
     if (def.kind === "text" && layout?.texts[id]?.content) {
       const line = layout.texts[id]!.content.split("\n")[0].trim();
-      return line.slice(0, 28) || def.label;
+      // A bare placeholder says nothing in the layer list.
+      return (line === "{n}" ? "" : line.slice(0, 28)) || def.label;
     }
     return def.label;
   }

@@ -49,6 +49,7 @@ import {
 import KioskDecor from "@/components/KioskDecor.vue";
 import { screenOrientation } from "@/lib/boothConfig";
 import { useKioskScreen } from "@/composables/useKioskScreen";
+import { kioskDotVars } from "@/utils/kioskLayout";
 import { isOperatorRoute } from "@/utils/operatorRoute";
 
 const router = useRouter();
@@ -63,6 +64,20 @@ function shootUi() {
 }
 const laidOut = computed(() => shootUi().laidOut.value);
 const boxStyle = (itemId: string) => shootUi().boxStyle(itemId);
+/** Placement and type for the countdown and message set in the Screen Editor. */
+function shootTextStyle(itemId: "countdown" | "holdStill") {
+  const { valign } = polaroidUi.textOf(itemId);
+  return {
+    ...polaroidUi.boxStyle(itemId),
+    ...polaroidUi.textStyle(itemId),
+    justifyContent:
+      valign === "top"
+        ? "flex-start"
+        : valign === "bottom"
+          ? "flex-end"
+          : "center",
+  };
+}
 const textOf = (itemId: string) => shootUi().textOf(itemId);
 const textStyle = (itemId: string) => shootUi().textStyle(itemId);
 const buttonLabel = (itemId: string, fallback: string) =>
@@ -83,6 +98,9 @@ const polaroidLogoSrc = computed(
   () => store.customLogoUrl || `${import.meta.env.BASE_URL}Logo.svg`,
 );
 const polaroidShotCount = computed(() => Math.max(1, totalPhotos.value || 0));
+const polaroidDotVars = computed(() =>
+  kioskDotVars(store.kioskLayoutOf("polaroid")?.dots),
+);
 
 // ── Live-preview crop bars ─────────────────────────────────────────
 // The faded bars mark the cell shape. Zoom, across, and down then move
@@ -167,6 +185,26 @@ const totalPhotos = computed(() => store.requiredPhotos);
 const freezeNextLabel = computed(() =>
   store.hasAllPhotos ? "Ending in.." : "Next shoot will start in",
 );
+
+/**
+ * Polaroid shows the shot countdown and the wait between shots in the same
+ * two places: a number (Countdown) and a line under it (Countdown message).
+ */
+const polaroidCount = computed(() => {
+  let n = "";
+  if (isReviewing.value) n = String(freezeCountdown.value);
+  else if (isCountingDown.value && countdownValue.value > 0) {
+    n = String(countdownValue.value);
+  }
+  if (!n) return "";
+  const { content } = polaroidUi.textOf("countdown");
+  return content.includes("{n}") ? content.split("{n}").join(n) : n;
+});
+const polaroidMessage = computed(() => {
+  if (isReviewing.value) return freezeNextLabel.value;
+  if (!isCountingDown.value && !isCapturing.value) return "";
+  return polaroidUi.textOf("holdStill").content;
+});
 
 const activeFilterOptions = computed(() => {
   const mode = useGalleryEventsStore().captureBoothMode;
@@ -1967,6 +2005,7 @@ onUnmounted(() => {
                selected template's cell. Width comes from the
                --crop-bar-w custom property (set per template). -->
           <div
+            v-if="!polaroid"
             class="liveview-crop-bars"
             aria-hidden="true"
             :style="{
@@ -2006,17 +2045,24 @@ onUnmounted(() => {
         -->
 
         <div
-          v-if="isCountingDown && countdownValue > 0"
+          v-if="
+            polaroid
+              ? !laidOut && polaroidCount
+              : isCountingDown && countdownValue > 0
+          "
           class="countdown-overlay"
           :class="{ 'countdown-overlay--polaroid': polaroid }"
         >
-          <div class="countdown-number">{{ countdownValue }}</div>
+          <div class="countdown-number">
+            {{ polaroid ? polaroidCount : countdownValue }}
+          </div>
         </div>
 
         <div v-if="isReviewing && reviewStillUrl" class="review-still-wrap">
           <img :src="reviewStillUrl" class="review-still" alt="" />
           <!-- Same crop bars as live so the lit window matches the shoot. -->
           <div
+            v-if="!polaroid"
             class="liveview-crop-bars"
             aria-hidden="true"
             :style="{
@@ -2040,7 +2086,7 @@ onUnmounted(() => {
           Retake {{ store.retakesUsed }}/{{ store.retakesPerSession }}
         </div>
 
-        <div v-if="isReviewing" class="preview-countdown">
+        <div v-if="isReviewing && !polaroid" class="preview-countdown">
           <p class="preview-countdown-label">{{ freezeNextLabel }}</p>
           <div class="preview-countdown-number">{{ freezeCountdown }}</div>
           <button
@@ -2057,6 +2103,16 @@ onUnmounted(() => {
         </div>
         </div>
       </div>
+
+      <!-- Always laid out so the camera keeps its size when the text appears. -->
+      <p
+        v-if="polaroid && !laidOut"
+        class="polaroid-shoot-hold"
+        :class="{ 'is-on': polaroidMessage }"
+        aria-live="polite"
+      >
+        {{ polaroidMessage }}
+      </p>
 
       <!-- Filter Controls -->
       <div
@@ -2130,7 +2186,11 @@ onUnmounted(() => {
     <div
       v-if="polaroid"
       class="polaroid-shoot-dots"
-      :style="laidOut ? boxStyle('shots') : undefined"
+      :style="[
+        laidOut ? boxStyle('shots') : undefined,
+        polaroidDotVars,
+        { '--dots': polaroidShotCount },
+      ]"
       aria-hidden="true"
     >
       <span
@@ -2140,6 +2200,25 @@ onUnmounted(() => {
         :class="{ 'is-on': n <= currentPhotoNumber }"
       />
     </div>
+
+    <template v-if="polaroid && laidOut">
+      <div
+        v-if="polaroidCount"
+        class="polaroid-shoot-text polaroid-shoot-text--countdown"
+        :style="shootTextStyle('countdown')"
+      >
+        {{ polaroidCount }}
+      </div>
+      <div
+        v-if="polaroidMessage"
+        class="polaroid-shoot-text"
+        :class="{ 'polaroid-shoot-text--wait': isReviewing }"
+        :style="shootTextStyle('holdStill')"
+        aria-live="polite"
+      >
+        {{ polaroidMessage }}
+      </div>
+    </template>
 
     <!-- Inactivity Warning Modal -->
     <div
@@ -2265,7 +2344,7 @@ onUnmounted(() => {
   grid-template-rows: minmax(0, 1fr);
   align-items: center;
   justify-items: stretch;
-  padding: 1.4rem 2.4rem 3.4rem;
+  padding: 1.4rem 2.4rem 3rem;
   gap: 0 1.25rem;
   overflow: hidden;
   background: #000;
@@ -2301,15 +2380,39 @@ onUnmounted(() => {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+  flex-direction: column;
   justify-content: center;
   align-items: center;
+  gap: 0.45rem;
 }
 
 .camera-screen.camera-screen--polaroid .camera-stage {
+  flex: 1 1 0;
   width: 100%;
   max-width: 100%;
   height: 100%;
   overflow: hidden;
+}
+
+.camera-screen.camera-screen--polaroid .polaroid-shoot-hold {
+  flex: 0 0 auto;
+  margin: 0;
+  font-family: "Bahnschrift Condensed", "Bahnschrift", "Arial Narrow",
+    "Roboto Condensed", sans-serif;
+  font-stretch: condensed;
+  font-size: clamp(1rem, 2.9vh, 2.2rem);
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: 0.02em;
+  text-align: center;
+  text-transform: uppercase;
+  color: #fff;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.camera-screen.camera-screen--polaroid .polaroid-shoot-hold.is-on {
+  visibility: visible;
 }
 
 .camera-screen.camera-screen--polaroid .camera-frame {
@@ -2362,21 +2465,23 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0.7rem;
+  gap: var(--dot);
+  --dot: 2.1vh;
   pointer-events: none;
 }
 
 .camera-screen.camera-screen--polaroid .polaroid-shoot-dot {
-  width: 0.72rem;
-  height: 0.72rem;
+  flex: 0 0 auto;
+  width: var(--dot);
+  height: var(--dot);
   border-radius: 50%;
-  border: 1.5px solid #fff;
+  border: max(1.5px, calc(var(--dot) * 0.1)) solid var(--dot-color, #fff);
   background: transparent;
   box-sizing: border-box;
 }
 
 .camera-screen.camera-screen--polaroid .polaroid-shoot-dot.is-on {
-  background: #fff;
+  background: var(--dot-color, #fff);
 }
 
 .camera-screen.camera-screen--polaroid.kiosk-laid-out {
@@ -2398,6 +2503,26 @@ onUnmounted(() => {
   margin: 0;
 }
 
+/* Mirrors .kiosk-text in the editor so both clip and wrap the same way. */
+.polaroid-shoot-text {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  overflow: hidden;
+  white-space: pre-wrap;
+  word-break: break-word;
+  pointer-events: none;
+}
+
+.polaroid-shoot-text--countdown {
+  text-shadow: 0 2px 18px rgba(0, 0, 0, 0.45);
+}
+
+/* Matches the all-caps message it stands in for. */
+.polaroid-shoot-text--wait {
+  text-transform: uppercase;
+}
+
 .camera-screen.camera-screen--polaroid.kiosk-laid-out .polaroid-shoot-logo {
   width: auto;
   height: auto;
@@ -2415,6 +2540,16 @@ onUnmounted(() => {
   left: auto;
   bottom: auto;
   transform: none;
+  gap: 0;
+  container-type: size;
+}
+
+/* Sized from the editor's box, matching .polaroid-shot-dot in KioskStage. */
+.camera-screen.camera-screen--polaroid.kiosk-laid-out .polaroid-shoot-dot {
+  --dot: calc(
+    var(--dot-scale, 1) * min(50cqh, 100cqw / (var(--dots) * 2))
+  );
+  margin: 0 calc(var(--dot) * var(--dot-gap, 1) / 2);
 }
 
 .camera-screen.camera-screen--polaroid.kiosk-laid-out .camera-frame {
@@ -2914,6 +3049,8 @@ onUnmounted(() => {
 }
 
 .countdown-overlay--polaroid {
+  /* Above the frozen shot, which holds during the wait between shots. */
+  z-index: 3;
   align-items: flex-end;
   justify-content: center;
   padding-bottom: 16%;
@@ -2921,8 +3058,12 @@ onUnmounted(() => {
 }
 
 .countdown-overlay--polaroid .countdown-number {
+  /* Same face as the "HOLD STILL" message below. */
+  font-family: "Bahnschrift Condensed", "Bahnschrift", "Arial Narrow",
+    "Roboto Condensed", sans-serif;
+  font-stretch: condensed;
   font-size: 7.5rem;
-  font-weight: 600;
+  font-weight: 700;
   text-shadow: 0 2px 18px rgba(0, 0, 0, 0.45);
 }
 

@@ -15,6 +15,9 @@ function cloneBytesForIpc(bytes) {
 }
 
 console.log('[Preload] Preload script loaded');
+ipcRenderer.on('main:log', (_event, message) => {
+  console.log(String(message || ''));
+});
 
 try {
   contextBridge.exposeInMainWorld('electronAPI', {

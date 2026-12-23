@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from "vue";
+import { ref, computed, watch, onMounted, onUnmounted } from "vue";
 import { useRouter } from "vue-router";
 import { usePhotoboothStore } from "@/stores/photobooth";
 import { useDashboardStore } from "@/stores/dashboard";
@@ -36,6 +36,7 @@ import type { GalleryUploadAsset } from "@/services/uploadQueue";
 import TemplateLivePreview from "@/components/TemplateLivePreview.vue";
 import KioskDecor from "@/components/KioskDecor.vue";
 import { useKioskScreen } from "@/composables/useKioskScreen";
+import { defaultKioskLayout, kioskBoxStyle } from "@/utils/kioskLayout";
 
 const props = withDefaults(
   defineProps<{
@@ -107,7 +108,116 @@ const printOrientation = ref<"landscape" | "portrait">("landscape");
 // and a reprint that ALSO looped would print reprintCopies × printCopies
 // sheets (the bug this parameter fixes).
 let toldHardware = false;
+
+// ── Polaroid developing animation ──
+// The blank sheet moves to the center, the photos develop, then the sheet
+// feeds down and out.
+const develops = props.screenId === "polaroidPrinting" && !props.embedded;
+// Read once: a reprint clears its flags and resets the session while the
+// sheet is still on screen.
+const reprinting = store.reprintMode;
+const reprintReturn = store.reprintReturnRoute;
+const reprintStripPath = reprinting ? store.reprintFilePath : null;
+const reprintSheet = reprinting
+  ? { template: printTemplate.value, photos: capturedPhotoUrls.value }
+  : null;
+const sheetTemplate = computed(() =>
+  reprintSheet ? reprintSheet.template : printTemplate.value,
+);
+const sheetPhotos = computed(() =>
+  reprintSheet ? reprintSheet.photos : capturedPhotoUrls.value,
+);
+/** A reprint of a saved strip file, which has no template to draw. */
+const stripUrl = ref("");
+const DEVELOP_MOVE_DELAY_MS = 500; // the page is still fading in
+const DEVELOP_MOVE_MS = 5000;
+const DEVELOP_FADE_MS = 4000;
+const DEVELOP_HOLD_MS = 900;
+const FEED_MS = 4500;
+const hardwareDone = ref(false);
+const developed = ref(false);
+const feeding = ref(false);
+let developTimer: ReturnType<typeof setTimeout> | null = null;
+let feedTimer: ReturnType<typeof setTimeout> | null = null;
+
+/** Where the Screen Editor put the sheet. */
+const sheetLayout = computed(
+  () =>
+    store.kioskLayoutOf("polaroidPrinting") ??
+    defaultKioskLayout("polaroidPrinting"),
+);
+const sheetStyle = computed(() => {
+  const { items, order } = sheetLayout.value;
+  const box = items.sheet!;
+  return {
+    ...kioskBoxStyle(box, order, "sheet"),
+    "--feed-time": `${FEED_MS}ms`,
+    // Far enough to carry the sheet past the bottom edge.
+    "--feed-distance": `${((1 - box.y) / box.h) * 100 + 5}%`,
+  };
+});
+
+/** The sheet starts where the photo pick screen showed its preview. */
+const developVars = computed(() => {
+  const from =
+    store.kioskLayoutOf("polaroidChoose")?.items.preview ??
+    defaultKioskLayout("polaroidChoose").items.preview!;
+  const to = sheetLayout.value.items.sheet!;
+  // translate() percentages are relative to the sheet's own box.
+  return {
+    "--from-x": `${((from.x + from.w / 2 - to.x - to.w / 2) / to.w) * 100}%`,
+    "--from-y": `${((from.y + from.h / 2 - to.y - to.h / 2) / to.h) * 100}%`,
+    "--move-delay": `${DEVELOP_MOVE_DELAY_MS}ms`,
+    "--move-time": `${DEVELOP_MOVE_MS}ms`,
+    "--fade-delay": `${DEVELOP_MOVE_DELAY_MS + DEVELOP_MOVE_MS}ms`,
+    "--fade-time": `${DEVELOP_FADE_MS}ms`,
+  };
+});
+
+// The sheet waits at the center until the printer answers, then slides out in
+// one motion.
+watch([developed, hardwareDone, printStatus, showPreview], () => {
+  if (!develops || !developed.value || feeding.value || showPreview.value) return;
+  // A failed print leaves the sheet up, with Retry and Done over it. A failed
+  // reprint also returns by itself.
+  if (printStatus.value === "error") {
+    if (!reprinting) startCountdown();
+    else if (!feedTimer) feedTimer = setTimeout(finishDevelop, 6000);
+    return;
+  }
+  if (!hardwareDone.value || printStatus.value === "printing") return;
+  stopCountdown();
+  feeding.value = true;
+  feedTimer = setTimeout(finishDevelop, FEED_MS);
+});
+
+/** Where the screen goes once the sheet has left. */
+function finishDevelop() {
+  if (!reprinting) {
+    goToQRView();
+    return;
+  }
+  if (!isUnmounted) router.push(reprintReturn);
+}
+
+function startDeveloping() {
+  developTimer = setTimeout(
+    () => (developed.value = true),
+    DEVELOP_MOVE_DELAY_MS +
+      DEVELOP_MOVE_MS +
+      DEVELOP_FADE_MS +
+      DEVELOP_HOLD_MS,
+  );
+  if (reprintStripPath) {
+    void window.electronAPI
+      ?.readPhoto?.(reprintStripPath)
+      .then((url) => (stripUrl.value = url || ""));
+  }
+}
+
 function noteHardwarePrinted() {
+  // A reprint prints in batches, so runReprint reports when all are sent.
+  if (!reprinting) hardwareDone.value = true;
   if (!props.embedded || toldHardware) return;
   toldHardware = true;
   emit("printed");
@@ -1250,6 +1360,8 @@ async function saveComposite() {
           "[Save] Print sheet save failed!",
           printResult.error,
         );
+        printStatus.value = "error";
+        printError.value = printResult.error || "Couldn't prepare the print.";
         return;
       }
       printPath.value = printResult.path;
@@ -1886,18 +1998,24 @@ async function runReprint() {
     // A customer "print more copies" reprint keeps the session alive so
     // they can reprint again from the QR screen; an admin reprint clears
     // it. Only reset when not returning to the guest-facing QR screen.
-    if (returnTo !== "/qr") store.resetSession();
-    // Hold briefly on the status so success/error is visible, then
-    // return to wherever the reprint was launched from.
-    reprintReturnTimer = setTimeout(() => {
-      if (!isUnmounted) router.push(returnTo);
-    }, 1800);
+    if (!returnTo.startsWith("/qr")) store.resetSession();
+    if (develops) {
+      // The sheet slides out first, then finishDevelop leaves.
+      hardwareDone.value = true;
+    } else {
+      // Hold briefly on the status so success/error is visible, then
+      // return to wherever the reprint was launched from.
+      reprintReturnTimer = setTimeout(() => {
+        if (!isUnmounted) router.push(returnTo);
+      }, 1800);
+    }
   }
 }
 
 onMounted(async () => {
   // Reprint replay takes priority and bypasses the normal flow.
   if (store.reprintMode) {
+    if (develops) startDeveloping();
     await runReprint();
     return;
   }
@@ -1916,14 +2034,23 @@ onMounted(async () => {
     return;
   }
 
+  if (develops) startDeveloping();
+
   let saved = false;
   try {
     await saveComposite();
     saved = true;
   } finally {
     if (props.embedded) emit("settled");
+    if (develops && !saved) {
+      printStatus.value = "error";
+      printError.value = "Couldn't prepare the print.";
+    }
+    // Nothing was sent to a printer, so there is nothing to wait for.
+    if (printStatus.value !== "printing") hardwareDone.value = true;
   }
-  if (saved && !props.embedded) startCountdown();
+  // The developing animation moves on by itself when the sheet has left.
+  if (saved && !props.embedded && !develops) startCountdown();
 });
 
 // This view previously had NO teardown hook at all, which is what let
@@ -1932,6 +2059,8 @@ onMounted(async () => {
 onUnmounted(() => {
   isUnmounted = true;
   stopCountdown();
+  if (developTimer) clearTimeout(developTimer);
+  if (feedTimer) clearTimeout(feedTimer);
   if (reprintReturnTimer) {
     clearTimeout(reprintReturnTimer);
     reprintReturnTimer = null;
@@ -1941,8 +2070,53 @@ onUnmounted(() => {
 
 <template>
   <div v-if="embedded" class="print-embed" aria-hidden="true"></div>
-  <div v-else class="printing-screen" :class="{ 'kiosk-laid-out': laidOut }">
+  <div
+    v-else
+    class="printing-screen"
+    :class="{
+      'kiosk-laid-out': laidOut,
+      'polaroid-theme': screenId === 'polaroidPrinting',
+    }"
+  >
     <KioskDecor :screen-id="screenId" />
+
+    <div v-if="develops" class="develop-stage">
+      <div
+        class="develop-sheet"
+        :class="{ 'is-feeding': feeding }"
+        :style="sheetStyle"
+      >
+        <div v-if="reprintStripPath" class="develop-move" :style="developVars">
+          <img v-if="stripUrl" :src="stripUrl" alt="" class="develop-strip" />
+        </div>
+        <div v-else-if="sheetTemplate" class="develop-move" :style="developVars">
+          <TemplateLivePreview
+            :template="sheetTemplate"
+            :photos="sheetPhotos"
+            fluid
+            blank
+          />
+        </div>
+      </div>
+      <div v-if="printStatus === 'error'" class="develop-error" role="alert">
+        <p>Print failed: {{ printError }}</p>
+        <div class="develop-error__actions">
+          <button
+            v-if="savedPath"
+            type="button"
+            class="wood-btn"
+            @click="printSavedPhoto(printPath || savedPath)"
+          >
+            Retry
+          </button>
+          <button type="button" class="wood-btn" @click="finishDevelop">
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <template v-else>
     <!-- Done Button — hidden while a print job is in flight so the guest
          can't leave the screen mid-print. -->
     <button
@@ -2070,6 +2244,7 @@ onUnmounted(() => {
         </div>
       </div>
     </div>
+    </template>
 
     <!-- Print Preview Modal -->
     <div v-if="showPreview" class="preview-overlay" @click.self="cancelPrintFromPreview">
@@ -2099,6 +2274,103 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+/* ── Polaroid developing ── */
+.develop-stage {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+/* Carries the feed down; the move to center runs on the child. Both are CSS
+   animations so they stay smooth while the print files are being built. */
+.develop-sheet {
+  will-change: transform;
+}
+
+.develop-sheet.is-feeding {
+  animation: develop-feed var(--feed-time) cubic-bezier(0.45, 0, 0.55, 1)
+    forwards;
+}
+
+@keyframes develop-feed {
+  to {
+    transform: translateY(var(--feed-distance));
+  }
+}
+
+.develop-move {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  container-type: size;
+  will-change: transform;
+  animation: develop-move var(--move-time) cubic-bezier(0.37, 0, 0.63, 1)
+    var(--move-delay) both;
+}
+
+.develop-move :deep(.tlp--blank .tlp-cell--empty) {
+  background: #fdfdfb;
+}
+
+.develop-move :deep(.tlp-photo),
+.develop-strip {
+  animation: develop-fade var(--fade-time) ease-in var(--fade-delay) both;
+}
+
+.develop-strip {
+  margin: auto;
+  max-width: 100%;
+  max-height: 100%;
+}
+
+@keyframes develop-move {
+  from {
+    transform: translate(var(--from-x), var(--from-y));
+  }
+  to {
+    transform: none;
+  }
+}
+
+/* Pale first, then the color comes in, like instant film. */
+@keyframes develop-fade {
+  0% {
+    opacity: 0;
+    filter: brightness(1.8) contrast(0.5) saturate(0.3);
+  }
+  45% {
+    opacity: 0.5;
+    filter: brightness(1.45) contrast(0.7) saturate(0.55);
+  }
+  100% {
+    opacity: 1;
+    filter: brightness(1) contrast(1) saturate(1);
+  }
+}
+
+.develop-error {
+  position: absolute;
+  z-index: 50;
+  left: 50%;
+  bottom: 4%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  color: #fff;
+  text-align: center;
+}
+
+.develop-error p {
+  margin: 0;
+}
+
+.develop-error__actions {
+  display: flex;
+  gap: 1rem;
+}
+
 .printing-screen {
   height: 100%;
   width: 100%;

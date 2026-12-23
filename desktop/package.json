@@ -10,7 +10,8 @@
     "dev": "vite",
     "build": "node scripts/vite-build.js",
     "preview": "vite preview",
-    "electron:dev": "node scripts/ensure-pocketbase.js && concurrently \"vite\" \"wait-on http://localhost:5173 && electron .\"",
+    "instax:build": "node scripts/build-instax-clicker.js",
+    "electron:dev": "node scripts/ensure-pocketbase.js && node scripts/build-instax-clicker.js && concurrently \"vite\" \"wait-on http://localhost:5173 && electron .\"",
     "electron:build": "node scripts/build-desktop.js",
     "electron:build:win": "node scripts/build-desktop.js --win",
     "electron:build:mac": "node scripts/build-mac.js",
@@ -109,6 +110,10 @@
       {
         "from": "scripts/instax-click-print.ps1",
         "to": "scripts/instax-click-print.ps1"
+      },
+      {
+        "from": "scripts/instax-click-print.exe",
+        "to": "scripts/instax-click-print.exe"
       },
       {
         "from": "public/backgrounds",

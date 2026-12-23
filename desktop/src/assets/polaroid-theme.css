@@ -1,0 +1,165 @@
+/*
+ * Default look of every Polaroid screen, taken from the Polaroid shooting
+ * page: black background, white type, square white outlines. Shared by the
+ * guest screens and the Screen Editor canvas. Colors saved in a layout are
+ * applied inline or through --btn-* variables, so they still win.
+ */
+
+:root .polaroid-theme.polaroid-theme {
+  background-color: #000;
+  color: #fff;
+}
+
+/* Text */
+:root .polaroid-theme .screen-title,
+:root .polaroid-theme .screen-subtitle,
+:root .polaroid-theme .template-empty p,
+:root .polaroid-theme .portrait-empty,
+:root .polaroid-theme .template-name,
+:root .polaroid-theme .template-name-center,
+:root .polaroid-theme .nav-arrow,
+:root .polaroid-theme .mock-card .mock-card-name,
+:root .polaroid-theme .guest-email__label,
+:root .polaroid-theme .guest-email__hint,
+:root .polaroid-theme .pay-instruction,
+:root .polaroid-theme .payment-progress-text,
+:root .polaroid-theme .mock-progress,
+:root .polaroid-theme .voucher-applied,
+:root .polaroid-theme .qr-title,
+:root .polaroid-theme .qr-footer {
+  color: #fff;
+}
+
+:root .polaroid-theme .voucher-message {
+  color: #f0b4a4;
+}
+
+:root .polaroid-theme .polaroid-theme__logo {
+  filter: brightness(0) invert(1);
+}
+
+/* Buttons */
+:root .polaroid-theme .wood-btn:not(:has(> .kiosk-btn-art)),
+:root .polaroid-theme .ghost-btn:not(:has(> .kiosk-btn-art)),
+:root .polaroid-theme .voucher-apply,
+:root .polaroid-theme .portrait-dock__shoot,
+:root .polaroid-theme .paper-arrow {
+  background: var(--btn-face-from, #000);
+  color: var(--btn-label-color, #fff);
+  border: 2px solid var(--btn-bezel-from, #fff);
+  border-radius: var(--btn-radius, 2px);
+  box-shadow: none;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+:root .polaroid-theme .wood-btn:active,
+:root .polaroid-theme .ghost-btn:active,
+:root .polaroid-theme .voucher-apply:active,
+:root .polaroid-theme .portrait-dock__shoot:active,
+:root .polaroid-theme .paper-arrow:active {
+  opacity: 0.7;
+}
+
+:root .polaroid-theme .voucher-input,
+:root .polaroid-theme .guest-email__input {
+  border-color: #fff;
+  border-radius: 2px;
+}
+
+/* Progress dots */
+:root .polaroid-theme .indicator-dot,
+:root .polaroid-theme .mock-dot {
+  box-shadow: 0 0 0 2px #fff inset;
+}
+
+:root .polaroid-theme .indicator-dot--active,
+:root .polaroid-theme .mock-dot--on {
+  background: #fff;
+}
+
+/* Payment and QR frames stay white inside so codes scan cleanly. */
+:root .polaroid-theme .pay-frame,
+:root .polaroid-theme .qr-box,
+:root .polaroid-theme .mock-qr-frame {
+  background: #fff;
+  border-radius: 2px;
+  box-shadow: none;
+}
+
+:root .polaroid-theme .pay-frame-inner,
+:root .polaroid-theme .qr-box::before,
+:root .polaroid-theme .mock-qr-inner {
+  background: #fff;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+:root .polaroid-theme .pay-frame-amount,
+:root .polaroid-theme .pay-frame-message,
+:root .polaroid-theme .pay-frame-sub,
+:root .polaroid-theme .qr-error-text,
+:root .polaroid-theme .mock-qr-mark {
+  color: #000;
+}
+
+:root .polaroid-theme .payment-progress-bar,
+:root .polaroid-theme .mock-progress-bar {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+:root .polaroid-theme .payment-progress-fill,
+:root .polaroid-theme .mock-progress-fill {
+  background: #fff;
+}
+
+/* Template picker dock (portrait booths) */
+:root .polaroid-theme .portrait-dock {
+  background: #000;
+  box-shadow: none;
+  border-top: 2px solid #fff;
+}
+
+/* Printing */
+:root .polaroid-theme .slot-frame,
+:root .polaroid-theme .print-slot-frame,
+:root .polaroid-theme .print-status,
+:root .polaroid-theme .print-status-pill,
+:root .polaroid-theme .delivery-plaque,
+:root .polaroid-theme .print-plaque {
+  background: #000;
+  color: #fff;
+  border: 2px solid #fff;
+  border-radius: 2px;
+  box-shadow: none;
+}
+
+:root .polaroid-theme .print-status--error {
+  border-color: #f0b4a4;
+}
+
+:root .polaroid-theme .slot-screen,
+:root .polaroid-theme .print-slot-screen {
+  border-radius: 0;
+}
+
+:root .polaroid-theme .plaque-content,
+:root .polaroid-theme .print-plaque-content {
+  color: #fff;
+}
+
+:root .polaroid-theme .plaque-arrow,
+:root .polaroid-theme .print-plaque-arrow {
+  fill: #fff;
+}
+
+:root .polaroid-theme .plaque-bolt,
+:root .polaroid-theme .print-plaque-bolt {
+  display: none;
+}
+
+:root .polaroid-theme .print-again-btn {
+  background: #fff;
+  color: #000;
+  border-radius: 2px;
+}

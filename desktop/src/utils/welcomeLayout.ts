@@ -146,6 +146,29 @@ export function defaultStartButtonStyle(): WelcomeStartButtonStyle {
   };
 }
 
+/**
+ * The start button style is shared with the booth welcome screen. On the
+ * Polaroid welcome, fields still at their booth default take the Polaroid
+ * outlined look; customized fields are kept.
+ */
+export function polaroidStartButtonLook(
+  style: WelcomeStartButtonStyle,
+): WelcomeStartButtonStyle {
+  const booth = defaultStartButtonStyle();
+  const pick = <K extends keyof WelcomeStartButtonStyle>(
+    key: K,
+    polaroid: WelcomeStartButtonStyle[K],
+  ) => (style[key] === booth[key] ? polaroid : style[key]);
+  return {
+    ...style,
+    labelColor: pick("labelColor", "#ffffff"),
+    faceColor: pick("faceColor", "#000000"),
+    bezelColor: pick("bezelColor", "#ffffff"),
+    shadowColor: pick("shadowColor", "#000000"),
+    radius: pick("radius", 2),
+  };
+}
+
 export function parseStartButtonStyle(raw: unknown): WelcomeStartButtonStyle {
   const d = defaultStartButtonStyle();
   if (!raw || typeof raw !== "object") return d;

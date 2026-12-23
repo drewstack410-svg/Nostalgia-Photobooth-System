@@ -403,9 +403,9 @@ onUnmounted(() => {
           v-if="current"
           :template="current"
           :photos="[]"
-          :active-index="0"
           :mirror="mirror"
           fluid
+          blank
         />
       </div>
       <button

@@ -74,6 +74,8 @@ const props = withDefaults(
     flashShot?: number;
     /** Seconds left in the pose countdown. Shown inside the blinking slot. */
     countdown?: number;
+    /** Thumbnail look: empty windows are plain, without shot numbers. */
+    blank?: boolean;
   }>(),
   {
     photos: () => [],
@@ -91,6 +93,7 @@ const props = withDefaults(
     liveGrainStyle: null,
     flashShot: -1,
     countdown: 0,
+    blank: false,
   },
 );
 
@@ -291,7 +294,11 @@ const activeCells = computed(() => {
 </script>
 
 <template>
-  <div class="tlp" :class="{ 'tlp--fluid': fluid }" :style="boxStyle">
+  <div
+    class="tlp"
+    :class="{ 'tlp--fluid': fluid, 'tlp--blank': blank }"
+    :style="boxStyle"
+  >
     <img
       v-if="template.sheetBackgroundUrl"
       class="tlp-sheet"
@@ -337,7 +344,7 @@ const activeCells = computed(() => {
         :style="photoStyleFor(i)"
         alt=""
       />
-      <span v-else class="tlp-slot-num">{{
+      <span v-else-if="!blank" class="tlp-slot-num">{{
         cellShotNumber(template.cells?.[i], i, shots)
       }}</span>
     </div>
@@ -431,6 +438,10 @@ const activeCells = computed(() => {
 /* Pending slot: cream so it reads as an empty frame window. */
 .tlp-cell--empty {
   background: var(--color-cream);
+}
+
+.tlp--blank .tlp-cell--empty {
+  background: #d9d9d9;
 }
 
 /* Occupancy canvas: photo fills the slot edge-to-edge (cover). */

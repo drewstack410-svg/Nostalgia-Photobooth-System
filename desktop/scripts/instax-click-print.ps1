@@ -1,4 +1,4 @@
-﻿# Clicks Print on the Fujifilm INSTAX LINK WIDE settings window whenever it opens.
+# Clicks Print on the Fujifilm INSTAX LINK WIDE settings window whenever it opens.
 Add-Type -AssemblyName UIAutomationClient
 Add-Type @"
 using System;
@@ -23,6 +23,11 @@ public class InstaxClick {
 "@
 $log = Join-Path $env:TEMP "nostalgia-instax-print.log"
 function Log($m) { Add-Content -Path $log -Value ("{0} {1}" -f (Get-Date -Format "HH:mm:ss"), $m) }
+$mutex = New-Object System.Threading.Mutex($false, "Global\NostalgiaInstaxPrintClicker")
+if (-not $mutex.WaitOne(0)) {
+    Log "watcher already running"
+    exit 0
+}
 Log "instax watcher started"
 
 function Find-InstaxWindow {
@@ -33,7 +38,7 @@ function Find-InstaxWindow {
     foreach ($child in $children) {
         $name = ""
         try { $name = [string]$child.Current.Name } catch { continue }
-        if ($name -like "*INSTAX*") { return $child }
+        if ($name -like "*INSTAX LINK*") { return $child }
     }
     $script:hit = [IntPtr]::Zero
     $cb = [InstaxClick+EnumProc]{
@@ -41,7 +46,7 @@ function Find-InstaxWindow {
         if (-not [InstaxClick]::IsWindowVisible($h)) { return $true }
         $sb = New-Object System.Text.StringBuilder 512
         [void][InstaxClick]::GetWindowText($h, $sb, 512)
-        if ($sb.ToString() -like "*INSTAX*") { $script:hit = $h; return $false }
+        if ($sb.ToString() -like "*INSTAX LINK*") { $script:hit = $h; return $false }
         return $true
     }
     [void][InstaxClick]::EnumWindows($cb, [IntPtr]::Zero)
@@ -72,7 +77,7 @@ function Find-InstaxHwnd {
         param($h, $l)
         $sb = New-Object System.Text.StringBuilder 256
         [void][InstaxClick]::GetWindowText($h, $sb, 256)
-        if ($sb.ToString() -like "*INSTAX*") { $script:hit = $h; return $false }
+        if ($sb.ToString() -like "*INSTAX LINK*") { $script:hit = $h; return $false }
         return $true
     }
     [void][InstaxClick]::EnumWindows($cb, [IntPtr]::Zero)
@@ -81,36 +86,18 @@ function Find-InstaxHwnd {
 
 $boothPinned = [IntPtr]::Zero
 $clickedThisWindow = $false
-$seen = $false
-$deadline = (Get-Date).AddSeconds(90)
 while ($true) {
-    if ((Get-Date) -gt $deadline -and -not $seen) { Log "instax never opened"; exit 0 }
     $fastHwnd = Find-InstaxHwnd
     if ($fastHwnd -eq [IntPtr]::Zero) {
-        if ($seen) {
-            Log "instax closed, watcher stopping"
-            if ($boothPinned -ne [IntPtr]::Zero) {
-                [void][InstaxClick]::SetWindowPos($boothPinned, [InstaxClick]::NoTopMost, 0, 0, 0, 0, 0x0013)
-            }
-            exit 0
-        }
         $clickedThisWindow = $false
-    } else {
-        $seen = $true
     }
     if ($fastHwnd -eq [IntPtr]::Zero -and $boothPinned -ne [IntPtr]::Zero) {
         [void][InstaxClick]::SetWindowPos($boothPinned, [InstaxClick]::NoTopMost, 0, 0, 0, 0, 0x0013)
         $boothPinned = [IntPtr]::Zero
     }
     if ($fastHwnd -ne [IntPtr]::Zero) {
-        # Booth covers the dialog immediately. Do not hide it yet — hiding
-        # removes the Print button before it can be clicked.
-        $booth = Find-BoothWindow
-        if ($booth -ne [IntPtr]::Zero) {
-            $boothPinned = $booth
-            [void][InstaxClick]::SetWindowPos($booth, [InstaxClick]::TopMost, 0, 0, 0, 0, 0x0013)
-            [void][InstaxClick]::SetForegroundWindow($booth)
-        }
+        # Leave the Instax window on screen. Covering or minimizing it
+        # makes the dialog flash and then disappear.
     }
     $win = $null
     if ($fastHwnd -ne [IntPtr]::Zero -and -not $clickedThisWindow) {
@@ -170,15 +157,6 @@ while ($true) {
             } else {
                 Log "Print button not found"
             }
-        }
-        try {
-            if ($instaxHwnd -ne [IntPtr]::Zero) {
-                # Minimized on the taskbar after Print is clicked.
-                [void][InstaxClick]::ShowWindow($instaxHwnd, 9)
-                [void][InstaxClick]::ShowWindow($instaxHwnd, 7)
-            }
-        } catch {
-            Log ("could not place windows: " + $_.Exception.Message)
         }
     }
     Start-Sleep -Milliseconds 15

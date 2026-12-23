@@ -9,6 +9,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import BoxButton from "@/components/BoxButton.vue";
 import VintageScreenChrome from "@/components/VintageScreenChrome.vue";
 import { usePhotoboothStore } from "@/stores/photobooth";
+import { isDarkHex } from "@/utils/kioskLayout";
 import {
   activeCanvas,
   WELCOME_START_NATIVE_W,
@@ -20,6 +21,7 @@ import {
   layerZ,
   normalizeOrder,
   parseTextStyle,
+  polaroidStartButtonLook,
   resizeBox,
   snapBoxToGuides,
   startButtonCssVars,
@@ -98,7 +100,20 @@ const showMediaBg = computed(
   () => welcomeFill.value === "media" && (hasCustomTitleBg.value || polaroidWelcome.value),
 );
 const showBoothChrome = computed(
-  () => !!props.canvas && welcomeFill.value === "theme",
+  () =>
+    !!props.canvas && !polaroidWelcome.value && welcomeFill.value === "theme",
+);
+const stageColor = computed(() =>
+  polaroidWelcome.value && welcomeFill.value === "theme"
+    ? "#000000"
+    : welcomeColor.value,
+);
+const whiteLogo = computed(
+  () =>
+    polaroidWelcome.value &&
+    !store.customLogoUrl &&
+    (welcomeFill.value === "theme" ||
+      (welcomeFill.value === "color" && isDarkHex(welcomeColor.value))),
 );
 
 const layout = computed(() =>
@@ -116,7 +131,12 @@ const startBtnScale = computed(() => {
 });
 
 const startBtnCss = computed(() =>
-  startButtonCssVars(store.startButtonStyle, startBtnScale.value),
+  startButtonCssVars(
+    polaroidWelcome.value
+      ? polaroidStartButtonLook(store.startButtonStyle)
+      : store.startButtonStyle,
+    startBtnScale.value,
+  ),
 );
 const startBtnUsesArtwork = computed(
   () => !store.startButtonStyle.label.trim(),
@@ -390,6 +410,7 @@ const HANDLES: Handle[] = ["nw", "ne", "sw", "se"];
       'welcome-stage--laid-out': useAbs,
       'welcome-stage--dragging': dragging,
       'welcome-stage--theme': showBoothChrome,
+      'polaroid-theme': polaroidWelcome,
     }"
     @click="pick('background', $event)"
     @dragover="onDragOver"
@@ -397,7 +418,7 @@ const HANDLES: Handle[] = ["nw", "ne", "sw", "se"];
   >
     <div
       class="welcome-bg welcome-bg--color"
-      :style="{ backgroundColor: welcomeColor }"
+      :style="{ backgroundColor: stageColor }"
     />
     <div v-if="showMediaBg" class="welcome-bg">
       <img
@@ -431,7 +452,11 @@ const HANDLES: Handle[] = ["nw", "ne", "sw", "se"];
         @click="pick('logo', $event)"
         @pointerdown="beginDrag($event, 'logo', 'move')"
       >
-        <img :src="logoSrc" alt="Nostalgia Photobooth" />
+        <img
+          :src="logoSrc"
+          alt="Nostalgia Photobooth"
+          :class="{ 'polaroid-theme__logo': whiteLogo }"
+        />
         <span v-if="interactive" class="welcome-lock" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none">
             <rect
@@ -481,7 +506,10 @@ const HANDLES: Handle[] = ["nw", "ne", "sw", "se"];
         <BoxButton
           v-else
           class="welcome-start-btn"
-          :class="{ 'welcome-start-btn--text': !startBtnUsesArtwork }"
+          :class="{
+            'welcome-start-btn--text': !startBtnUsesArtwork,
+            'welcome-start-btn--polaroid': polaroidWelcome,
+          }"
           :margin-top="layout ? '0' : `${Math.round(77 * store.startButtonScale)}px`"
           :style="startBtnCss"
           :svg-src="startBtnUsesArtwork ? startBtnLabel : undefined"
@@ -727,6 +755,30 @@ const HANDLES: Handle[] = ["nw", "ne", "sw", "se"];
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Polaroid: flat outlined button, matching the shooting screen's START. */
+.welcome-start-btn.welcome-start-btn--polaroid {
+  padding: 2px;
+  background: var(--btn-bezel-from);
+  box-shadow: none;
+  transform: none;
+}
+
+.welcome-start-btn--polaroid :deep(.box-button),
+.welcome-start-btn--polaroid:hover :deep(.box-button) {
+  background: var(--btn-face-from);
+  box-shadow: none;
+  transform: none;
+}
+
+.welcome-start-btn--polaroid :deep(.box-button::before) {
+  content: none;
+}
+
+/* The bundled "click here to start" lettering is dark artwork. */
+.welcome-start-btn--polaroid :deep(.box-button-svg) {
+  filter: brightness(0) invert(1);
 }
 
 .welcome-lock {

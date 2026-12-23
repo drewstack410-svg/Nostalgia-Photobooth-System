@@ -8,6 +8,8 @@ const props = withDefaults(
     hideWoodenFrame?: boolean;
     showVintageBg?: boolean;
     showFilmRoll?: boolean;
+    /** Black content area, so Polaroid page fades never pass through cream. */
+    dark?: boolean;
     /**
      * Which decorative film-strip arrangement to use:
      *  - "home"    → the two parallel diagonal strips (title screen)
@@ -81,7 +83,10 @@ watch(
     <!-- Vintage bg container inset 10px - main content area (film rolls inside so they don't overlap wood border) -->
     <div
       class="app-container"
-      :class="[{ 'vintage-bg': showVintageBg }, `film-variant-${filmRollVariant}`]"
+      :class="[
+        { 'vintage-bg': showVintageBg, 'app-container--dark': dark },
+        `film-variant-${filmRollVariant}`,
+      ]"
     >
       <!-- Left Film Roll -->
       <div v-if="showFilmRoll" class="film-roll film-roll-left">
@@ -233,6 +238,10 @@ watch(
   mix-blend-mode: soft-light;
   pointer-events: none;
   z-index: 0;
+}
+
+.app-container.app-container--dark {
+  background-color: #000;
 }
 
 /* Resizable border overlay - 4 separate edges, corners left open for ornaments */

@@ -71,11 +71,6 @@ function toggle(index: number) {
   selected.value = [...selected.value, index];
 }
 
-function selectionNumber(index: number) {
-  const at = selected.value.indexOf(index);
-  return at >= 0 ? at + 1 : 0;
-}
-
 function printChosen() {
   if (!ready.value) return;
   store.applyPolaroidPick(selected.value);
@@ -115,10 +110,8 @@ onMounted(() => {
         :key="photo.id"
         type="button"
         class="choose__shot"
-        :class="{
-          'is-on': selectionNumber(index) > 0,
-          'is-dim': selected.length > 0 && selectionNumber(index) === 0,
-        }"
+        :class="{ 'is-on': selected.includes(index) }"
+        :aria-pressed="selected.includes(index)"
         @click="toggle(index)"
       >
         <img :src="photo.dataUrl" alt="" />
@@ -238,7 +231,8 @@ onMounted(() => {
   transition: filter 0.18s ease;
 }
 
-.choose__shot.is-dim img {
+/* Picked shots go dark, so the ones still on offer stay bright. */
+.choose__shot.is-on img {
   filter: brightness(0.34);
 }
 

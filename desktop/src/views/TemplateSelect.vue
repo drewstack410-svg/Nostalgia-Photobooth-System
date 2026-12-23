@@ -469,6 +469,7 @@ onUnmounted(() => {
       'template-screen--empty': templates.length === 0,
       'template-screen--paper': (newspaper || receipt || polaroid) && portrait,
       'kiosk-laid-out': laidOut,
+      'polaroid-theme': kioskScreenId === 'polaroidTemplates',
     }"
   >
     <KioskDecor :screen-id="kioskScreenId" />

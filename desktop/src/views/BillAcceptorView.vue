@@ -14,6 +14,7 @@ import KioskDecor from "@/components/KioskDecor.vue";
 import GuestEmailField from "@/components/GuestEmailField.vue";
 import { useKioskScreen } from "@/composables/useKioskScreen";
 import { isOperatorRoute } from "@/utils/operatorRoute";
+import { isDarkHex } from "@/utils/kioskLayout";
 
 const router = useRouter();
 
@@ -48,8 +49,16 @@ const props = withDefaults(
   }>(),
   { screenId: "payment" },
 );
-const { laidOut, boxStyle, textOf, textStyle, buttonLabel, buttonLook, buttonArt } =
-  useKioskScreen(props.screenId);
+const {
+  laidOut,
+  boxStyle,
+  textOf,
+  textStyle,
+  buttonLabel,
+  buttonLook,
+  buttonArt,
+  colorBg,
+} = useKioskScreen(props.screenId);
 const { status, amountReceived, amountRequired, remaining, isPaid, currency, lastError } =
   storeToRefs(paymentStore);
 
@@ -59,6 +68,19 @@ const selectedTemplateName = computed(
 
 const logoSrc = computed(
   () => photoboothStore.customLogoUrl || `${import.meta.env.BASE_URL}Logo.svg`,
+);
+const whiteLogo = computed(
+  () =>
+    props.screenId === "polaroidPayment" &&
+    !photoboothStore.customLogoUrl &&
+    (!colorBg.value || isDarkHex(colorBg.value)),
+);
+// Polaroid stays black unless the operator uploaded a payment background.
+const showPaymentBackground = computed(
+  () =>
+    !!photoboothStore.effectivePaymentBackgroundUrl &&
+    (props.screenId !== "polaroidPayment" ||
+      photoboothStore.hasLoadedPaymentBackground),
 );
 
 // Operator-uploaded payment QR (Settings → Payment). Already a data: URL,
@@ -462,6 +484,7 @@ onUnmounted(() => {
     :class="{
       'kiosk-laid-out': laidOut,
       'bill-acceptor-screen--columns': screenId === 'polaroidPayment',
+      'polaroid-theme': screenId === 'polaroidPayment',
     }"
   >
     <KioskDecor :screen-id="screenId" />
@@ -469,7 +492,7 @@ onUnmounted(() => {
          background). When a Screen Editor layout is saved, KioskDecor
          owns the background instead. -->
     <div
-      v-if="!laidOut && photoboothStore.effectivePaymentBackgroundUrl"
+      v-if="!laidOut && showPaymentBackground"
       class="pay-screen-bg"
     >
       <img
@@ -511,6 +534,7 @@ onUnmounted(() => {
         :src="logoSrc"
         alt="Nostalgia Photobooth"
         class="pay-wordmark"
+        :class="{ 'polaroid-theme__logo': whiteLogo }"
         :style="laidOut ? boxStyle('logo') : undefined"
       />
 
