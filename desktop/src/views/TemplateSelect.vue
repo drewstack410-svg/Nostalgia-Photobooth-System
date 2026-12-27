@@ -24,12 +24,18 @@ const receipt = computed(() => eventsStore.captureBoothMode === "receipt");
 const portrait = computed(() => screenOrientation.value === "portrait");
 const props = withDefaults(
   defineProps<{
-    screenId?: "templates" | "polaroidTemplates";
+    screenId?: "templates" | "polaroidTemplates" | "newspaperTemplates";
   }>(),
   { screenId: undefined },
 );
-const kioskScreenId = computed(() =>
-  props.screenId ?? (polaroid.value ? "polaroidTemplates" : "templates"),
+const kioskScreenId = computed(
+  () =>
+    props.screenId ??
+    (polaroid.value
+      ? "polaroidTemplates"
+      : newspaper.value
+        ? "newspaperTemplates"
+        : "templates"),
 );
 const {
   laidOut,
@@ -380,7 +386,6 @@ function selectTemplate() {
     router.push("/bill-acceptor");
     return;
   }
-  if (!paymentStore.hasGuestEmail) return;
   paymentStore.grantSessionAccess();
   router.push("/camera");
 }
@@ -631,7 +636,6 @@ onUnmounted(() => {
       v-if="templates.length > 0 && !portrait"
       type="button"
       class="wood-btn kiosk-action-btn tpl-select-btn"
-      :disabled="!store.paymentEnabled && !paymentStore.hasGuestEmail"
       :style="buttonLook('selectBtn')"
       @click="selectTemplate"
     >

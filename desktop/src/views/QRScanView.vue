@@ -11,7 +11,7 @@ import { isOperatorRoute } from "@/utils/operatorRoute";
 const props = withDefaults(
   defineProps<{
     inline?: boolean;
-    screenId?: "qr" | "polaroidQr";
+    screenId?: "qr" | "polaroidQr" | "newspaperQr";
   }>(),
   { screenId: "qr" },
 );

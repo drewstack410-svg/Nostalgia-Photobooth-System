@@ -712,7 +712,7 @@ async function showShotReview(): Promise<boolean> {
   reviewStillUrl.value = last?.fullDataUrl || last?.dataUrl || "";
   reviewing.value = true;
   retakeRequested = false;
-  const seconds = Math.max(1, store.shootingPreviewCountdownSeconds || 3);
+  const seconds = Math.max(1, store.retakeCountdownSeconds || 5);
   for (let n = seconds; n >= 1; n -= 1) {
     if (stopped || retakeRequested) break;
     reviewSeconds.value = n;
@@ -970,7 +970,6 @@ let openingLiveCam = false;
 /** After pay, swap the template slot for the landscape live camera. */
 async function openLiveCam() {
   if (openingLiveCam || showLiveCam.value || stopped || shooting.value) return;
-  if (!paymentStore.hasGuestEmail) return;
   if (store.paymentEnabled && !paymentStore.isPaid && !paymentStore.paidForSession) {
     return;
   }
@@ -1107,9 +1106,9 @@ async function shoot() {
 
 // Payment clears → replace the template area with the live camera.
 watch(
-  () => [paymentStore.isPaid, paymentStore.hasGuestEmail] as const,
-  ([paid, emailed]) => {
-    if (!paid || !emailed || !store.paymentEnabled || saleConsumed || showLiveCam.value) return;
+  () => paymentStore.isPaid,
+  (paid) => {
+    if (!paid || !store.paymentEnabled || saleConsumed || showLiveCam.value) return;
     void openLiveCam();
   },
 );
@@ -1230,7 +1229,7 @@ function onBypassKey(e: KeyboardEvent) {
 
 const paymentQrSrc = computed(() => store.paymentQrUrl);
 const canShoot = computed(
-  () => paymentStore.hasGuestEmail && (!store.paymentEnabled || paymentStore.isPaid || paymentStore.paidForSession),
+  () => !store.paymentEnabled || paymentStore.isPaid || paymentStore.paidForSession,
 );
 const quantity = ref(1);
 let copiesBeforeSale: number | null = null;

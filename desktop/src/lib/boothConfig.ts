@@ -37,22 +37,24 @@ const current: BoothSettings = {
   screenOrientation: "landscape",
 };
 
-/**
- * Follows the window. Taller than wide is portrait (newspaper, receipt,
- * enclose). Wider than tall is landscape. Not a saved setting.
- */
-export const screenOrientation = ref<ScreenOrientation>("landscape");
-
-export function isScreenOrientation(value: unknown): value is ScreenOrientation {
-  return value === "landscape" || value === "portrait";
-}
-
 /** CSS orientation: portrait when the viewport height is at least its width. */
 export function orientationFromViewport(): ScreenOrientation {
   if (typeof window === "undefined") return "landscape";
   return window.matchMedia("(orientation: portrait)").matches
     ? "portrait"
     : "landscape";
+}
+
+/**
+ * Follows the window. Taller than wide is portrait (newspaper, receipt,
+ * enclose). Wider than tall is landscape. Not a saved setting.
+ */
+export const screenOrientation = ref<ScreenOrientation>(
+  orientationFromViewport(),
+);
+
+export function isScreenOrientation(value: unknown): value is ScreenOrientation {
+  return value === "landscape" || value === "portrait";
 }
 
 /** The values in force right now (after applyBoothConfig has run). */

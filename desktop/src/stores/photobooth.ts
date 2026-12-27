@@ -60,6 +60,7 @@ import {
   lockKioskActionButtonSize,
   isKioskShootStartButton,
   isKioskCarouselScreen,
+  isNewspaperKioskScreen,
   lockKioskShootStartButtonSize,
   normalizeKioskLayout,
   parseKioskButtonStyle,
@@ -601,6 +602,7 @@ const STORAGE_KEY_PRINTING_COUNTDOWN = "nostalgia-printing-countdown";
 const STORAGE_KEY_QR_COUNTDOWN = "nostalgia-qr-countdown";
 const STORAGE_KEY_QR_AUTO_ADVANCE = "nostalgia-qr-auto-advance";
 const STORAGE_KEY_RETAKES_PER_SESSION = "nostalgia-retakes-per-session";
+const STORAGE_KEY_RETAKE_COUNTDOWN = "nostalgia-retake-countdown";
 /** Upper bound for the admin retake setting. */
 export const MAX_RETAKES_PER_SESSION = 5;
 const STORAGE_KEY_CAMERA_DETECTION = "nostalgia-camera-detection";
@@ -1192,6 +1194,8 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   const qrAutoAdvanceEnabled = ref(true);
   /** Retakes a guest may use per session, on every booth type. 0 = off. */
   const retakesPerSession = ref(1);
+  /** Seconds guests have to decide on a retake after a shot. */
+  const retakeCountdownSeconds = ref(5);
   /** Retakes used in the current session. */
   const retakesUsed = ref(0);
   const retakesLeft = computed(() =>
@@ -1255,6 +1259,11 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
       const n = parseInt(retakes, 10);
       if (!isNaN(n)) retakesPerSession.value = clamp(n, 0, MAX_RETAKES_PER_SESSION);
     }
+    const retakeCountdown = localStorage.getItem(STORAGE_KEY_RETAKE_COUNTDOWN);
+    if (retakeCountdown !== null) {
+      const n = parseInt(retakeCountdown, 10);
+      if (!isNaN(n)) retakeCountdownSeconds.value = clamp(n, 1, 30);
+    }
   }
 
   function setShootingFirstCountdown(seconds: number) {
@@ -1274,6 +1283,11 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     const clamped = Math.max(1, Math.min(30, Math.round(seconds)));
     shootingPreviewCountdownSeconds.value = clamped;
     localStorage.setItem(STORAGE_KEY_SHOOTING_PREVIEW_COUNTDOWN, String(clamped));
+  }
+  function setRetakeCountdown(seconds: number) {
+    const clamped = Math.max(1, Math.min(30, Math.round(seconds)));
+    retakeCountdownSeconds.value = clamped;
+    localStorage.setItem(STORAGE_KEY_RETAKE_COUNTDOWN, String(clamped));
   }
   function setPrintingCountdown(seconds: number) {
     const clamped = Math.max(1, Math.min(120, Math.round(seconds)));
@@ -1414,7 +1428,13 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   }
 
   const LAYOUT_PERSIST_MS = 400;
-  let welcomePersistTimer: ReturnType<typeof setTimeout> | null = null;
+  const welcomePersistTimers: Record<
+    WelcomeScope,
+    ReturnType<typeof setTimeout> | null
+  > = {
+    booth: null,
+    polaroid: null,
+  };
   const kioskPersistTimers: Partial<
     Record<KioskScreenId, ReturnType<typeof setTimeout>>
   > = {};
@@ -1432,6 +1452,9 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   }
 
   function kioskLayoutStorageKey(id: KioskScreenId): string {
+    if (isNewspaperKioskScreen(id)) {
+      return STORAGE_KEY_KIOSK_LAYOUT + id + "-portrait";
+    }
     return STORAGE_KEY_KIOSK_LAYOUT + id + layoutKeySuffix();
   }
 
@@ -1453,13 +1476,12 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     }
   }
 
-  let pendingWelcomeScope: WelcomeScope = "booth";
   function schedulePersistWelcomeLayout(scope: WelcomeScope = "booth") {
-    pendingWelcomeScope = scope;
-    if (welcomePersistTimer) clearTimeout(welcomePersistTimer);
-    welcomePersistTimer = setTimeout(() => {
-      welcomePersistTimer = null;
-      persistWelcomeLayout(pendingWelcomeScope);
+    const prev = welcomePersistTimers[scope];
+    if (prev) clearTimeout(prev);
+    welcomePersistTimers[scope] = setTimeout(() => {
+      welcomePersistTimers[scope] = null;
+      persistWelcomeLayout(scope);
     }, LAYOUT_PERSIST_MS);
   }
 
@@ -1498,9 +1520,10 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   }
 
   function saveWelcomeLayout(scope: WelcomeScope = "booth") {
-    if (welcomePersistTimer) {
-      clearTimeout(welcomePersistTimer);
-      welcomePersistTimer = null;
+    const t = welcomePersistTimers[scope];
+    if (t) {
+      clearTimeout(t);
+      welcomePersistTimers[scope] = null;
     }
     persistWelcomeLayout(scope);
   }
@@ -1762,14 +1785,12 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
   }
 
   function flushScreenLayouts() {
-    if (welcomePersistTimer) {
-      clearTimeout(welcomePersistTimer);
-      welcomePersistTimer = null;
-      persistWelcomeLayout("booth");
-      persistWelcomeLayout("polaroid");
-    } else {
-      persistWelcomeLayout("booth");
-      persistWelcomeLayout("polaroid");
+    for (const scope of ["booth", "polaroid"] as const) {
+      const t = welcomePersistTimers[scope];
+      if (!t) continue;
+      clearTimeout(t);
+      welcomePersistTimers[scope] = null;
+      persistWelcomeLayout(scope);
     }
     for (const id of [...KIOSK_SCREEN_IDS]) {
       const t = kioskPersistTimers[id];
@@ -4230,6 +4251,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
 
   if (typeof window !== "undefined") {
     const flushOnLeave = () => flushScreenLayouts();
+    window.addEventListener("beforeunload", flushOnLeave);
     window.addEventListener("pagehide", flushOnLeave);
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") flushOnLeave();
@@ -4495,9 +4517,11 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     qrCountdownSeconds,
     qrAutoAdvanceEnabled,
     retakesPerSession,
+    retakeCountdownSeconds,
     retakesUsed,
     retakesLeft,
     setRetakesPerSession,
+    setRetakeCountdown,
     retakeLastPhoto,
     setShootingFirstCountdown,
     setShootingSubsequentCountdown,

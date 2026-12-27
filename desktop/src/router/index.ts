@@ -101,10 +101,6 @@ router.beforeEach((to, _from, next) => {
       );
       return;
     }
-    if (!payment.hasGuestEmail) {
-      next({ name: "templates" });
-      return;
-    }
   }
   next();
 });

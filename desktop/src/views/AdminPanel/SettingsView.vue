@@ -198,6 +198,10 @@ function updateShootingPreviewCountdown(e: Event) {
   const val = parseInt((e.target as HTMLInputElement).value, 10);
   if (!isNaN(val)) store.setShootingPreviewCountdown(val);
 }
+function updateRetakeCountdown(e: Event) {
+  const val = parseInt((e.target as HTMLInputElement).value, 10);
+  if (!isNaN(val)) store.setRetakeCountdown(val);
+}
 function updatePrintingCountdown(e: Event) {
   const val = parseInt((e.target as HTMLInputElement).value, 10);
   if (!isNaN(val)) store.setPrintingCountdown(val);
@@ -357,7 +361,7 @@ const summary = computed(() => {
     }`,
     templates: `${store.activeTemplates.length} of ${store.templates.length} active`,
     retakes: store.retakesPerSession
-      ? `${store.retakesPerSession} per session · every booth type`
+      ? `${store.retakesPerSession} per session · ${store.retakeCountdownSeconds}s countdown`
       : "Off — no retakes",
     filters: `${activeFilters} of ${store.filters.length} on`,
     logo: store.customLogoUrl ? "Custom logo" : "Default logo",
@@ -3433,6 +3437,17 @@ function templatePriceLabel(id: string): string {
             :value="store.shootingPreviewCountdownSeconds"
             class="form-input form-input--short"
             @change="updateShootingPreviewCountdown"
+          />
+        </div>
+        <div class="form-row">
+          <label class="form-label">Retake countdown (seconds)</label>
+          <input
+            type="number"
+            min="1"
+            max="30"
+            :value="store.retakeCountdownSeconds"
+            class="form-input form-input--short"
+            @change="updateRetakeCountdown"
           />
         </div>
 

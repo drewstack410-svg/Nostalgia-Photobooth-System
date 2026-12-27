@@ -711,9 +711,11 @@ async function upsertSession(req, res) {
   try {
     const session = await writeBoothSession(req.boothRef, req.body || {}, null, {
       requireOutput: true,
-      requireEmail: true,
+      requireEmail: false,
     });
-    await deliverSessionEmail(req.boothRef, session, req.booth?.name);
+    if (session.email) {
+      await deliverSessionEmail(req.boothRef, session, req.booth?.name);
+    }
     return res.json({
       success: true,
       data: session,

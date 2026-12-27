@@ -76,8 +76,28 @@ const TEXT_WEIGHTS = [
   { label: "Black", value: 900 },
 ];
 
-const canvasW = computed(() => activeCanvas().w);
-const canvasH = computed(() => activeCanvas().h);
+const isNewspaperWorkspace = computed(
+  () =>
+    !!selectedScreen.value &&
+    isKioskScreenId(selectedScreen.value) &&
+    NEWSPAPER_SCREEN_IDS.includes(selectedScreen.value),
+);
+const effectiveOrientation = computed(() =>
+  isNewspaperWorkspace.value ? "portrait" : screenOrientation.value,
+);
+const canvasW = computed(() =>
+  effectiveOrientation.value === "portrait" ? 1080 : activeCanvas().w,
+);
+const canvasH = computed(() =>
+  effectiveOrientation.value === "portrait" ? 1920 : activeCanvas().h,
+);
+
+function cardIsPortrait(id: EditorScreenId): boolean {
+  return (
+    screenOrientation.value === "portrait" ||
+    (isKioskScreenId(id) && NEWSPAPER_SCREEN_IDS.includes(id))
+  );
+}
 
 type EditorScreenId = "welcome" | "polaroidWelcome" | KioskScreenId;
 type WelcomeScope = "booth" | "polaroid";
@@ -96,6 +116,10 @@ const POLAROID_SCREEN_IDS: KioskScreenId[] = [
   "polaroidChoose",
   "polaroidPrinting",
   "polaroidQr",
+];
+const NEWSPAPER_SCREEN_IDS: KioskScreenId[] = [
+  "newspaperTemplates",
+  "newspaperQr",
 ];
 
 function kioskPickerCard(id: KioskScreenId) {
@@ -144,6 +168,12 @@ const SCREEN_GROUPS: {
       },
       ...POLAROID_SCREEN_IDS.map(kioskPickerCard),
     ],
+  },
+  {
+    id: "newspaper",
+    name: "Newspaper",
+    hint: "Portrait single-page Newspaper flow with the bottom navbar.",
+    screens: NEWSPAPER_SCREEN_IDS.map(kioskPickerCard),
   },
 ];
 
@@ -1467,6 +1497,9 @@ const workspaceBoothLabel = computed(() => {
   ) {
     return "Polaroid";
   }
+  if (kioskId.value && NEWSPAPER_SCREEN_IDS.includes(kioskId.value)) {
+    return "Newspaper";
+  }
   return "Enclose";
 });
 
@@ -1525,7 +1558,7 @@ const screenDirty = computed(() => layoutDirty());
     ref="editorRef"
     class="screen-editor"
     :style="{
-      '--editor-aspect': screenOrientation === 'portrait' ? '9 / 16' : '16 / 9',
+      '--editor-aspect': effectiveOrientation === 'portrait' ? '9 / 16' : '16 / 9',
     }"
   >
     <div v-if="!selectedScreen" class="screen-picker">
@@ -1556,13 +1589,17 @@ const screenDirty = computed(() => layoutDirty());
             @keydown.enter.prevent="selectedScreen = screen.id"
             @keydown.space.prevent="selectedScreen = screen.id"
           >
-            <div :ref="screen.id === 'welcome' ? 'thumbRef' : undefined" class="screen-card__thumb">
+            <div
+              :ref="screen.id === 'welcome' ? 'thumbRef' : undefined"
+              class="screen-card__thumb"
+              :style="cardIsPortrait(screen.id) ? { aspectRatio: '9 / 16', maxHeight: '220px', margin: '0 auto' } : undefined"
+            >
               <div
                 class="preview-stage"
                 :style="{
-                  width: `${canvasW}px`,
-                  height: `${canvasH}px`,
-                  transform: `scale(${thumbScale})`,
+                  width: `${cardIsPortrait(screen.id) ? 1080 : canvasW}px`,
+                  height: `${cardIsPortrait(screen.id) ? 1920 : canvasH}px`,
+                  transform: `scale(${cardIsPortrait(screen.id) ? Math.min(thumbScale, 220 / 1920) : thumbScale})`,
                 }"
               >
                 <WelcomeStage
@@ -1598,7 +1635,7 @@ const screenDirty = computed(() => layoutDirty());
           <span v-if="workspaceBoothLabel" class="screen-orient-badge">
             {{ workspaceBoothLabel }}
           </span>
-          <span v-if="screenOrientation === 'portrait'" class="screen-orient-badge">
+          <span v-if="effectiveOrientation === 'portrait'" class="screen-orient-badge">
             Portrait
           </span>
         </h2>

@@ -93,11 +93,16 @@ const DUMMY_PREVIEW_TEMPLATES: Template[] = [
 const carouselPool = computed(() => {
   const polaroidScreen =
     props.screenId === "polaroidTemplates" || props.screenId === "polaroid";
+  const newspaperScreen = props.screenId === "newspaperTemplates";
   const list = polaroidScreen
     ? store.activeTemplates.filter((template) =>
         (template.boothModes ?? []).includes("polaroid"),
       )
-    : store.activeTemplates;
+    : newspaperScreen
+      ? store.activeTemplates.filter((template) =>
+          (template.boothModes ?? []).includes("newspaper"),
+        )
+      : store.activeTemplates;
   if (list.length >= 5) return list;
   const padded = [...list];
   for (const dummy of DUMMY_PREVIEW_TEMPLATES) {
@@ -106,6 +111,13 @@ const carouselPool = computed(() => {
   }
   return padded;
 });
+const newspaperTemplatesRaw = computed(() =>
+  store.activeTemplates.filter((template) =>
+    (template.boothModes ?? []).includes("newspaper"),
+  ),
+);
+const newspaperHasMany = computed(() => newspaperTemplatesRaw.value.length > 1);
+const newspaperHeroTemplate = computed(() => carouselPool.value[0] ?? null);
 const PREVIEW_START_INDEX = 1;
 const carouselIndex = ref(PREVIEW_START_INDEX);
 const carouselOpacity = ref(1);
@@ -663,9 +675,21 @@ onBeforeUnmount(() => {
         [`kiosk-item--${item.kind}`]: true,
       }"
       :data-kiosk-item="item.id"
-      :style="boxStyle(item.id)"
+      :style="
+        screenId === 'newspaperTemplates' &&
+        ['dock', 'qrFrame', 'emailField', 'paymentBar', 'selectBtn'].includes(item.id)
+          ? {
+              ...boxStyle(item.id),
+              zIndex: item.id === 'dock' ? 50 : 55,
+            }
+          : boxStyle(item.id)
+      "
       @click="pick(item.id, $event)"
-      @pointerdown="beginDrag($event, item.id, 'move')"
+      @pointerdown="
+        screenId === 'newspaperTemplates' && item.id === 'dock'
+          ? undefined
+          : beginDrag($event, item.id, 'move')
+      "
       @dblclick="
         item.kind === 'text'
           ? startTextEdit(
@@ -711,6 +735,10 @@ onBeforeUnmount(() => {
           }"
         >
           {{ previewText(item.id, layout.texts[item.id]?.content || item.text?.content) }}
+          <span
+            v-if="screenId === 'newspaperTemplates' && item.id === 'title'"
+            class="mock-paper-subtitle"
+          >Choose the template you want.</span>
         </div>
       </template>
 
@@ -740,7 +768,20 @@ onBeforeUnmount(() => {
       </template>
 
       <template v-else-if="item.id === 'carousel'">
-        <div ref="carouselClip" class="mock-carousel-clip">
+        <div v-if="screenId === 'newspaperTemplates'" class="mock-paper-pick">
+          <div v-if="newspaperHasMany" class="mock-paper-arrow mock-paper-arrow--left">‹</div>
+          <div class="mock-paper-hero">
+            <TemplateLivePreview
+              v-if="newspaperHeroTemplate"
+              :template="newspaperHeroTemplate"
+              :photos="[]"
+              :active-index="0"
+              fluid
+            />
+          </div>
+          <div v-if="newspaperHasMany" class="mock-paper-arrow mock-paper-arrow--right">›</div>
+        </div>
+        <div v-else ref="carouselClip" class="mock-carousel-clip">
           <div
             class="mock-carousel mock-carousel--cover"
             :class="{
@@ -799,15 +840,61 @@ onBeforeUnmount(() => {
       </template>
 
       <template v-else-if="item.id === 'qrFrame'">
-        <div class="mock-qr-frame">
+        <div
+          class="mock-qr-frame"
+          :class="{ 'mock-qr-frame--paper': screenId === 'newspaperTemplates' }"
+        >
           <div class="mock-qr-inner">
             <img
-              v-if="(screenId === 'payment' || screenId === 'polaroidPayment') && store.paymentQrUrl"
+              v-if="(screenId === 'payment' || screenId === 'polaroidPayment' || screenId === 'newspaperPayment' || screenId === 'newspaperTemplates') && store.paymentQrUrl"
               :src="store.paymentQrUrl"
               alt="Payment QR"
             />
-            <span v-else class="mock-qr-mark">QR</span>
+            <span v-else class="mock-qr-mark">PHP200</span>
           </div>
+        </div>
+      </template>
+
+      <template v-else-if="item.id === 'dock'">
+        <div class="mock-portrait-dock" />
+      </template>
+
+      <template v-else-if="item.id === 'paymentBar'">
+        <div
+          class="mock-payment-bar__body"
+          :class="{ 'mock-payment-bar__body--paper': screenId === 'newspaperTemplates' }"
+        >
+          <div class="mock-payment-bar__text">
+            Insert a PHP200 bill to operate, or scan the QR code for online payment.
+          </div>
+          <div class="mock-voucher-field">
+            <div class="mock-voucher-input--paper">Voucher code</div>
+            <div class="mock-voucher-btn--paper">Apply</div>
+          </div>
+        </div>
+      </template>
+
+      <template v-else-if="item.id === 'emailField'">
+        <div
+          class="mock-email-field"
+          :class="{ 'mock-email-field--paper': screenId === 'newspaperTemplates' }"
+        >
+          <span
+            class="mock-email-label"
+            :class="{ 'mock-email-label--light': screenId === 'newspaperTemplates' }"
+          >Email (optional)</span>
+          <div class="mock-input-box">Enter your email (optional)</div>
+          <span
+            v-if="screenId === 'newspaperTemplates'"
+            class="mock-email-hint"
+          >Optional — leave blank if you don't have one.</span>
+        </div>
+      </template>
+
+      <template v-else-if="item.id === 'voucherField'">
+        <div class="mock-voucher-field">
+          <div class="mock-input-box mock-voucher-input">Voucher code</div>
+          <div class="mock-voucher-btn">Apply</div>
         </div>
       </template>
 
@@ -1412,6 +1499,274 @@ onBeforeUnmount(() => {
   font-weight: 700;
   color: var(--color-brown);
   font-size: 2rem;
+}
+
+.mock-email-field {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.35rem;
+  pointer-events: none;
+  font-family: var(--font-body);
+}
+
+.mock-email-label {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--color-brown-dark);
+}
+
+.mock-email-label--light {
+  color: #fff8ec;
+}
+
+.mock-email-field--paper {
+  gap: 0.35rem;
+}
+
+.mock-email-field--paper .mock-email-label {
+  font-size: 1.4rem;
+}
+
+.mock-email-field--paper .mock-input-box {
+  height: 54px;
+  font-size: 1.35rem;
+  border-radius: 10px;
+}
+
+.mock-email-hint {
+  font-size: 1.05rem;
+  line-height: 1.15;
+  color: rgba(255, 248, 236, 0.85);
+}
+
+.mock-payment-bar__body--paper {
+  gap: 0.55rem;
+}
+
+.mock-payment-bar__body--paper .mock-payment-bar__text {
+  font-size: 1.35rem;
+  line-height: 1.2;
+}
+
+.mock-payment-bar__body--paper .mock-voucher-input--paper {
+  height: 54px;
+  font-size: 1.35rem;
+  border-radius: 10px;
+}
+
+.mock-payment-bar__body--paper .mock-voucher-btn--paper {
+  height: 54px;
+  padding: 0 1.4rem;
+  font-size: 1.3rem;
+  border-radius: 10px;
+}
+
+.mock-paper-subtitle {
+  display: block;
+  margin-top: 0.35rem;
+  font-family: var(--font-display);
+  font-size: 0.62em;
+  font-weight: 600;
+  color: var(--color-brown);
+}
+
+.mock-qr-frame--paper {
+  padding: 0;
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
+
+.mock-qr-frame--paper .mock-qr-inner {
+  border-radius: 14px;
+  background: #fff;
+}
+
+.mock-qr-frame--paper .mock-qr-mark {
+  color: #1c140e;
+  font-size: 2.3rem;
+}
+
+.mock-portrait-dock {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(180deg, var(--color-wood) 0%, var(--color-wood-dark) 100%);
+  box-shadow: inset 0 1px 0 rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+
+.mock-payment-bar {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  pointer-events: none;
+  font-family: var(--font-body);
+}
+
+.mock-payment-bar__qr {
+  flex: 0 0 auto;
+  height: 100%;
+  aspect-ratio: 1 / 1;
+  max-height: 120px;
+  border-radius: 8px;
+  background: #fff;
+  color: var(--color-brown-dark);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  overflow: hidden;
+}
+
+.mock-payment-bar__qr img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.mock-payment-bar__body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.45rem;
+}
+
+.mock-payment-bar__text {
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--color-cream, #fbf2de);
+}
+
+.mock-voucher-input--paper {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 2.6rem;
+  padding: 0 0.75rem;
+  border: 1px solid rgba(255, 248, 236, 0.28);
+  border-radius: 8px;
+  background: #2a211a;
+  color: rgba(255, 248, 236, 0.65);
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+  display: flex;
+  align-items: center;
+}
+
+.mock-voucher-btn--paper {
+  flex: 0 0 auto;
+  height: 2.6rem;
+  padding: 0 1rem;
+  border-radius: 8px;
+  background: #fff8ec;
+  color: #1c140e;
+  font-family: var(--font-display);
+  font-size: 0.92rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mock-paper-pick {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.mock-paper-hero {
+  width: 78%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  container-type: size;
+}
+
+.mock-paper-arrow {
+  position: absolute;
+  top: 50%;
+  width: 56px;
+  height: 56px;
+  margin-top: -28px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, var(--color-wood) 0%, var(--color-wood-dark) 100%);
+  color: var(--color-cream, #fbf2de);
+  box-shadow: inset 0 1px 0 rgba(255, 248, 236, 0.28), 0 2px 0 rgba(0, 0, 0, 0.35);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 2rem;
+  font-weight: 700;
+}
+
+.mock-paper-arrow--left {
+  left: 0.4rem;
+}
+
+.mock-paper-arrow--right {
+  right: 0.4rem;
+}
+
+.mock-voucher-input--dark {
+  background: rgba(255, 255, 255, 0.95);
+}
+
+.mock-input-box {
+  height: 44px;
+  border: 2px solid var(--color-brown-light);
+  border-radius: 8px;
+  padding: 0 0.75rem;
+  background: #fff;
+  color: rgba(61, 43, 31, 0.55);
+  display: flex;
+  align-items: center;
+  font-size: 0.95rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mock-voucher-field {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  pointer-events: none;
+  font-family: var(--font-body);
+}
+
+.mock-voucher-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.mock-voucher-btn {
+  flex: 0 0 auto;
+  height: 44px;
+  padding: 0 1rem;
+  border: 2px solid var(--color-brown-light);
+  border-radius: 8px;
+  background: var(--color-brown-dark);
+  color: #fff;
+  font-weight: 700;
+  font-size: 0.95rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .mock-progress {

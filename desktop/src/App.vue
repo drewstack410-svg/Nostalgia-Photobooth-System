@@ -69,9 +69,16 @@ const polaroidFlowPage = computed(
     GUEST_FLOW_ROUTES.includes(String(route.name || "")),
 );
 
+const newspaperBooth = computed(() =>
+  route.query.booth
+    ? route.query.booth === "newspaper"
+    : galleryEvents.captureBoothMode === "newspaper",
+);
+
 const screenHasOwnBackground = computed(() => {
   const name = String(route.name || "");
   const polaroid = polaroidBooth.value;
+  const newspaper = newspaperBooth.value;
   const kioskMap: Record<
     string,
     | "templates"
@@ -85,13 +92,34 @@ const screenHasOwnBackground = computed(() => {
     | "polaroidChoose"
     | "polaroidPrinting"
     | "polaroidQr"
+    | "newspaperTemplates"
+    | "newspaperPayment"
+    | "newspaperCamera"
+    | "newspaperPrinting"
+    | "newspaperQr"
   > = {
-    templates: polaroid ? "polaroidTemplates" : "templates",
-    "bill-acceptor": polaroid ? "polaroidPayment" : "payment",
-    camera: polaroid ? "polaroid" : "camera",
+    templates: polaroid
+      ? "polaroidTemplates"
+      : newspaper
+        ? "newspaperTemplates"
+        : "templates",
+    "bill-acceptor": polaroid
+      ? "polaroidPayment"
+      : newspaper
+        ? "newspaperPayment"
+        : "payment",
+    camera: polaroid
+      ? "polaroid"
+      : newspaper
+        ? "newspaperCamera"
+        : "camera",
     "polaroid-choose": "polaroidChoose",
-    printing: polaroid ? "polaroidPrinting" : "printing",
-    qr: polaroid ? "polaroidQr" : "qr",
+    printing: polaroid
+      ? "polaroidPrinting"
+      : newspaper
+        ? "newspaperPrinting"
+        : "printing",
+    qr: polaroid ? "polaroidQr" : newspaper ? "newspaperQr" : "qr",
   };
   const kiosk = kioskMap[name];
   // Polaroid screens are black by default and never wear the booth frame.
@@ -101,7 +129,11 @@ const screenHasOwnBackground = computed(() => {
     if (!layout) return false;
     if (layout.backgroundFill === "theme") return false;
     if (layout.backgroundFill === "color") return true;
-    if (kiosk === "payment" || kiosk === "polaroidPayment") {
+    if (
+      kiosk === "payment" ||
+      kiosk === "polaroidPayment" ||
+      kiosk === "newspaperPayment"
+    ) {
       return store.hasLoadedPaymentBackground || store.kioskHasCustomBackground(kiosk);
     }
     return (
@@ -245,11 +277,18 @@ function onGlobalHotkey(e: KeyboardEvent) {
   }
 }
 
+const isBoothModePicker = computed(
+  () =>
+    route.name === "admin" &&
+    route.query.tab === "gallery" &&
+    !galleryEvents.selectedBoothMode,
+);
+
 /** Debounce so keydown + keypress + main-process IPC don't open twice. */
 let lastXHotkeyAt = 0;
 function requestAdminFromXHotkey() {
   if (showPinModal.value) return;
-  if (route.name === "admin") return;
+  if (route.name === "admin" && !isBoothModePicker.value) return;
   if (isTypingTarget(document.activeElement)) return;
   const now = Date.now();
   if (now - lastXHotkeyAt < 250) return;

@@ -21,21 +21,20 @@ function onInput(event: Event) {
 
 <template>
   <label class="guest-email" :class="{ compact: props.compact, invalid }">
-    <span class="guest-email__label">Email</span>
+    <span class="guest-email__label">Email (optional)</span>
     <input
       class="guest-email__input"
       type="email"
       inputmode="email"
       autocomplete="email"
       spellcheck="false"
-      required
-      placeholder="Enter your email"
-      aria-label="Email"
+      placeholder="Enter your email (optional)"
+      aria-label="Email (optional)"
       :value="paymentStore.guestEmail"
       @input="onInput"
     />
-    <span v-if="invalid" class="guest-email__hint">Enter a valid email to continue.</span>
-    <span v-else-if="!paymentStore.hasGuestEmail" class="guest-email__hint">Required before your session.</span>
+    <span v-if="invalid" class="guest-email__hint">Enter a valid email or leave blank.</span>
+    <span v-else-if="!paymentStore.guestEmail" class="guest-email__hint">Optional — leave blank if you don't have one.</span>
   </label>
 </template>
 

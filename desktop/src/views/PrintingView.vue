@@ -43,7 +43,7 @@ const props = withDefaults(
     /** Run the print job with no screen of its own. Portrait uses this
      *  while the template page plays the drop animation. */
     embedded?: boolean;
-    screenId?: "printing" | "polaroidPrinting";
+    screenId?: "printing" | "polaroidPrinting" | "newspaperPrinting";
   }>(),
   { screenId: "printing" },
 );
@@ -1805,9 +1805,6 @@ async function saveComposite() {
         console.warn("[Save] Couldn't add composite preview strip:", e);
       }
 
-      if (!guestEmail) {
-        console.warn("[Save] Guest email missing — Firebase publish will wait until the email is on the session");
-      }
       if (!assets.some((asset) => asset.kind === "print")) {
         console.warn("[Save] Print output missing — session will not be published without the strip");
       }

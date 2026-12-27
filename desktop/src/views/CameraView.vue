@@ -57,10 +57,16 @@ const store = usePhotoboothStore();
 const polaroid = computed(
   () => useGalleryEventsStore().captureBoothMode === "polaroid",
 );
+const newspaper = computed(
+  () => useGalleryEventsStore().captureBoothMode === "newspaper",
+);
 const cameraUi = useKioskScreen("camera");
 const polaroidUi = useKioskScreen("polaroid");
+const newspaperUi = useKioskScreen("newspaperCamera");
 function shootUi() {
-  return polaroid.value ? polaroidUi : cameraUi;
+  if (polaroid.value) return polaroidUi;
+  if (newspaper.value) return newspaperUi;
+  return cameraUi;
 }
 const laidOut = computed(() => shootUi().laidOut.value);
 const boxStyle = (itemId: string) => shootUi().boxStyle(itemId);
@@ -474,9 +480,6 @@ const liveTemplate = computed(
 );
 
 /** Newspaper booth: portrait sheet, template choices, and live shooting share this page. */
-const newspaper = computed(
-  () => useGalleryEventsStore().captureBoothMode === "newspaper",
-);
 const paperTemplates = computed(() => store.boothTemplates);
 const canSwitchPaper = computed(
   () =>
@@ -1113,7 +1116,10 @@ async function showShotReview() {
   // print-cropped strip still, which looks zoomed-in when cover-fit here.
   reviewStillUrl.value = last?.fullDataUrl || last?.dataUrl || "";
   isReviewing.value = true;
-  const seconds = store.shootingPreviewCountdownSeconds;
+  const seconds =
+    newspaper.value && store.retakesLeft > 0
+      ? store.retakeCountdownSeconds
+      : store.shootingPreviewCountdownSeconds;
   for (let n = seconds; n >= 1; n--) {
     if (isUnmounted || shootCancelled) return;
     if (retakeRequested) break;
@@ -1618,10 +1624,6 @@ onMounted(() => {
   const paymentStore = usePaymentStore();
   if (store.paymentEnabled && !paymentStore.paidForSession) {
     router.replace("/bill-acceptor");
-    return;
-  }
-  if (!paymentStore.hasGuestEmail) {
-    router.replace("/templates");
     return;
   }
   // Esc (physical + OSK via main IPC). keypress covers soft keyboards

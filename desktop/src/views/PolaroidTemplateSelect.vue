@@ -248,7 +248,7 @@ function onBypassKey(e: KeyboardEvent) {
 
 const paymentQrSrc = computed(() => store.paymentQrUrl);
 const canShoot = computed(
-  () => paymentStore.hasGuestEmail && (!store.paymentEnabled || paymentStore.isPaid || paymentStore.paidForSession),
+  () => !store.paymentEnabled || paymentStore.isPaid || paymentStore.paidForSession,
 );
 const voucherCode = ref("");
 const voucherMessage = ref("");

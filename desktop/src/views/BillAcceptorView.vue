@@ -45,7 +45,7 @@ const dashboardStore = useDashboardStore();
 const voucherStore = useVoucherStore();
 const props = withDefaults(
   defineProps<{
-    screenId?: "payment" | "polaroidPayment";
+    screenId?: "payment" | "polaroidPayment" | "newspaperPayment";
   }>(),
   { screenId: "payment" },
 );
@@ -124,7 +124,6 @@ function goToCameraAfterPay() {
   // route.name === "bill-acceptor" (that can fail mid-transition and
   // leave U looking "dead" after credit already applied).
   if (isUnmounted || advancingPaid) return;
-  if (!paymentStore.hasGuestEmail) return;
   advancingPaid = true;
   const applied = paymentStore.appliedVoucher;
   if (applied) voucherStore.commitUse(applied.id);
@@ -196,13 +195,6 @@ function onPaid() {
 watch(isPaid, (paid) => {
   if (paid) onPaid();
 });
-
-watch(
-  () => paymentStore.hasGuestEmail,
-  (ready) => {
-    if (ready && isPaid.value) onPaid();
-  },
-);
 
 const showInactivityWarning = ref(false);
 const inactivityCountdown = ref(10);
@@ -555,11 +547,12 @@ onUnmounted(() => {
       </h1>
 
       <div class="pay-fields">
-        <GuestEmailField />
+        <GuestEmailField :style="laidOut ? boxStyle('emailField') : undefined" />
 
         <form
           v-if="!isPaid && status !== 'error'"
           class="voucher-entry"
+          :style="laidOut ? boxStyle('voucherField') : undefined"
           @submit.prevent="applyVoucherCode"
         >
           <template v-if="paymentStore.appliedVoucher">
@@ -603,11 +596,7 @@ onUnmounted(() => {
           </p>
           <p v-else-if="isPaid" class="pay-frame-message">
             Payment Received<br />
-            <span class="pay-frame-sub">{{
-              paymentStore.hasGuestEmail
-                ? "Starting your session…"
-                : "Enter your email to continue"
-            }}</span>
+            <span class="pay-frame-sub">Starting your session…</span>
           </p>
           <!-- Operator-uploaded payment QR (Settings → Payment → Payment
                QR code). Falls back to the amount + hint when none is set. -->
@@ -785,18 +774,12 @@ onUnmounted(() => {
 }
 
 .kiosk-laid-out .voucher-entry {
-  left: 6%;
-  top: 58%;
-  width: 26%;
   transform: none;
   z-index: 40;
 }
 
 .kiosk-laid-out :deep(.guest-email) {
   position: absolute;
-  left: 6%;
-  top: 40%;
-  width: 26%;
   transform: none;
   z-index: 40;
 }
@@ -889,18 +872,6 @@ onUnmounted(() => {
 
 .bill-acceptor-screen--columns .pay-frame-sub {
   font-size: clamp(1rem, 2.2vh, 1.4rem);
-}
-
-.bill-acceptor-screen--columns.kiosk-laid-out :deep(.guest-email) {
-  left: 10%;
-  top: 52%;
-  width: 35%;
-}
-
-.bill-acceptor-screen--columns.kiosk-laid-out .voucher-entry {
-  left: 10%;
-  top: 66%;
-  width: 35%;
 }
 
 /* Nostalgia wordmark, top-centered (v2). */

@@ -78,7 +78,9 @@ export function useKioskScreen(screenId: KioskScreenId) {
     }
     const hasFile =
       store.kioskHasCustomBackground(screenId) ||
-      (screenId === "payment" || screenId === "polaroidPayment"
+      (screenId === "payment" ||
+      screenId === "polaroidPayment" ||
+      screenId === "newspaperPayment"
         ? store.hasLoadedPaymentBackground
         : store.hasLoadedTitleBackground);
     if (!hasFile) return null;

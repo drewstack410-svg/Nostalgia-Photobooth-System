@@ -34,8 +34,6 @@ const STORAGE_KEY = "nostalgia-pending-uploads";
 const PING_TIMEOUT_MS = 4_000;
 const FILE_UPLOAD_TIMEOUT_MS = 90_000;
 const AUTO_RESUME_MS = 20_000;
-/** Sessions saved after guest email became required. Older folders may omit it. */
-const EMAIL_REQUIRED_AFTER = Date.parse("2026-12-21T00:00:00+08:00");
 
 export type GalleryAssetKind =
   | "photo"
@@ -429,9 +427,6 @@ export async function processSessionUpload(sessionId: string): Promise<boolean> 
         email: email || job.pendingPublication.email || "",
       };
       if (!publication.printUrl) throw new Error("Print output is required");
-      if (!normalizeSessionEmail(publication.email) && job.sessionTs >= EMAIL_REQUIRED_AFTER) {
-        throw new Error("Guest email is required");
-      }
       await publishBoothSession(publication);
       confirmed.add(sessionId);
       stampStrips(sessionId, "done", job.shareableUrl);
@@ -535,9 +530,6 @@ export async function processSessionUpload(sessionId: string): Promise<boolean> 
 
     const email = await resolveJobEmail(job);
     if (!printId) throw new Error("Print output is required");
-    if (!email && (job.sessionTs || 0) >= EMAIL_REQUIRED_AFTER) {
-      throw new Error("Guest email is required");
-    }
     const pendingPublication = gallerySessionPayload({
       code: job.shortCode, sessionId,
       createdAt: new Date(job.sessionTs || Date.now()).toISOString(),

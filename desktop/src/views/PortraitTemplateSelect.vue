@@ -66,7 +66,7 @@ const {
   buttonLabel,
   buttonLook,
   carouselAnimation,
-} = useKioskScreen("templates");
+} = useKioskScreen("newspaperTemplates");
 const carouselMotion = computed(() => carouselAnimation("fade"));
 const heroShift = ref(0);
 const paymentStore = usePaymentStore();
@@ -548,7 +548,7 @@ async function offerRetake(): Promise<boolean> {
   if (stopped || store.retakesLeft <= 0) return false;
   reviewing.value = true;
   retakeRequested = false;
-  const seconds = Math.max(1, store.shootingPreviewCountdownSeconds || 3);
+  const seconds = Math.max(1, store.retakeCountdownSeconds || 5);
   for (let n = seconds; n >= 1; n -= 1) {
     if (stopped || retakeRequested) break;
     reviewSeconds.value = n;
@@ -806,7 +806,6 @@ async function finishHighlightClip(
 
 async function shoot() {
   if (shooting.value) return;
-  if (!paymentStore.hasGuestEmail) return;
   if (store.paymentEnabled && !paymentStore.isPaid && !paymentStore.paidForSession) return;
   const template = props.templates[props.modelValue];
   if (!template) return;
@@ -891,7 +890,7 @@ function runReceiptFeed() {
         return;
       }
       if (hardwarePrinted.value) {
-        const jump = Math.max(0.07, (1 - feed.value) * 0.38);
+        const jump = Math.max(0.003, (1 - feed.value) * 0.02);
         feed.value = Math.min(1, feed.value + jump);
         if (feed.value >= 0.995) {
           feed.value = 1;
@@ -901,7 +900,7 @@ function runReceiptFeed() {
       } else {
         const cap = 0.84;
         const gap = cap - feed.value;
-        if (gap > 0.001) feed.value += Math.max(0.0035, gap * 0.03);
+        if (gap > 0.001) feed.value += Math.max(0.0007, gap * 0.006);
       }
       feedRaf = requestAnimationFrame(step);
     };
@@ -909,7 +908,7 @@ function runReceiptFeed() {
   }).then(async () => {
     if (feedRaf) cancelAnimationFrame(feedRaf);
     feedRaf = 0;
-    await sleep(280);
+    await sleep(1200);
     if (!stopped) showQr.value = true;
   });
 }
@@ -975,7 +974,7 @@ function onBypassKey(e: KeyboardEvent) {
 
 const paymentQrSrc = computed(() => store.paymentQrUrl);
 const canShoot = computed(
-  () => paymentStore.hasGuestEmail && (!store.paymentEnabled || paymentStore.isPaid || paymentStore.paidForSession),
+  () => !store.paymentEnabled || paymentStore.isPaid || paymentStore.paidForSession,
 );
 const voucherCode = ref("");
 const voucherMessage = ref("");
@@ -1264,25 +1263,56 @@ onUnmounted(() => {
       </div>
     </div>
     -->
-    <footer v-if="!showQr" class="portrait-dock">
-      <GuestEmailField v-if="!shooting" compact />
+    <div
+      v-if="laidOut && !showQr"
+      class="portrait-dock-bg"
+      aria-hidden="true"
+      :style="boxStyle('dock')"
+    />
+    <footer
+      v-if="!showQr"
+      class="portrait-dock"
+    >
+      <div
+        class="portrait-dock__fields"
+        :class="{
+          'portrait-dock__fields--free': !(store.paymentEnabled && !canShoot && !shooting),
+        }"
+      >
+      <GuestEmailField
+        v-if="!shooting"
+        compact
+        :style="laidOut ? boxStyle('emailField') : undefined"
+      />
       <p
         v-if="store.paymentEnabled && canShoot && !shooting && !reviewing"
         class="portrait-dock__retake-note"
       >
         Payment received. Tap Start to continue.
       </p>
-      <div v-else-if="store.paymentEnabled && !shooting" class="portrait-dock__pay">
+      <div
+        v-else-if="store.paymentEnabled && !shooting"
+        class="portrait-dock__pay"
+      >
         <img
           v-if="paymentQrSrc"
           :src="paymentQrSrc"
           alt="Payment QR code"
           class="portrait-dock__qr"
+          :style="laidOut ? boxStyle('qrFrame') : undefined"
         />
-        <div v-else class="portrait-dock__qr portrait-dock__qr--amount">
+        <div
+          v-else
+          class="portrait-dock__qr portrait-dock__qr--amount"
+          :style="laidOut ? boxStyle('qrFrame') : undefined"
+        >
           {{ paymentStore.currency }}{{ paymentStore.amountRequired }}
         </div>
-        <form class="portrait-dock__voucher" @submit.prevent="applyVoucherCode">
+        <form
+          class="portrait-dock__voucher"
+          :style="laidOut ? boxStyle('paymentBar') : undefined"
+          @submit.prevent="applyVoucherCode"
+        >
           <p class="portrait-dock__instruction">
             Insert a {{ paymentStore.currency }}{{ paymentStore.amountRequired }} bill to operate,
             or scan the QR code for online payment.
@@ -1322,6 +1352,7 @@ onUnmounted(() => {
         <p>Keep this shot? Tap Retake to shoot it again.</p>
         <p v-if="reviewSeconds > 0" class="portrait-dock__retake-count">{{ reviewSeconds }}</p>
       </div>
+      </div>
       <button
         v-if="reviewing && !feeding"
         type="button"
@@ -1357,12 +1388,32 @@ onUnmounted(() => {
 
 .portrait-template.kiosk-laid-out .portrait-heading .screen-title {
   white-space: pre-wrap;
-  font-size: inherit;
+  font-size: clamp(1.4rem, 4.6vw, 2.15rem);
   color: inherit;
 }
 
-.portrait-template.kiosk-laid-out .portrait-dock {
+.portrait-template.kiosk-laid-out .portrait-dock,
+.portrait-template.kiosk-laid-out .portrait-dock__fields {
   display: contents;
+}
+
+.portrait-dock-bg {
+  position: absolute;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  top: 84% !important;
+  width: 100% !important;
+  height: 16% !important;
+  pointer-events: none;
+  background: linear-gradient(180deg, var(--color-wood) 0%, var(--color-wood-dark) 100%);
+  box-shadow: inset 0 1px 0 rgba(0, 0, 0, 0.35);
+}
+
+.portrait-template.kiosk-laid-out :deep(.guest-email) {
+  position: absolute;
+  width: auto;
+  margin: 0;
 }
 
 .portrait-template.kiosk-laid-out .portrait-dock__retake-note {
@@ -1374,17 +1425,21 @@ onUnmounted(() => {
 }
 
 .portrait-template.kiosk-laid-out .portrait-dock__pay {
+  display: contents;
+}
+
+.portrait-template.kiosk-laid-out .portrait-dock__qr,
+.portrait-template.kiosk-laid-out .portrait-dock__voucher {
   position: absolute;
-  left: 4%;
-  right: 4%;
-  bottom: 1.2rem;
-  z-index: 8;
-  width: auto;
+  margin: 0;
 }
 
 .portrait-template.kiosk-laid-out .portrait-dock__shoot {
+  position: absolute;
+  margin: 0;
   flex: none;
   min-width: 0;
+  min-height: 0;
 }
 
 .portrait-template {
@@ -1528,6 +1583,8 @@ onUnmounted(() => {
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
+  box-sizing: border-box;
+  padding: 0.35rem 0 0.75rem;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -1650,34 +1707,84 @@ onUnmounted(() => {
   flex-shrink: 0;
   align-self: stretch;
   box-sizing: border-box;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 7.5rem;
+  grid-template-areas: "pay start";
   align-items: center;
-  gap: 0.65rem;
+  gap: 0.9rem;
   /* Cancel this screen's side inset and the template page padding. */
-  width: calc(100% + 1.65rem + 1.65rem + 1.25rem + 1.25rem);
+  width: auto;
   margin-left: calc(-1.65rem - 1.25rem);
   margin-right: calc(-1.65rem - 1.25rem);
-  padding: 0.5rem 0.8rem 0.55rem;
+  padding: 0.75rem 1rem 0.85rem;
   background: linear-gradient(180deg, var(--color-wood) 0%, var(--color-wood-dark) 100%);
   color: rgba(251, 242, 222, 0.78);
   box-shadow: inset 0 1px 0 rgba(0, 0, 0, 0.35);
 }
 
-.portrait-dock__pay {
-  display: flex;
+.portrait-dock__fields {
+  grid-area: pay;
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  grid-template-areas:
+    "qr email"
+    "qr voucher";
   align-items: center;
-  gap: 0.7rem;
-  flex: 1 1 auto;
+  gap: 0.35rem 0.85rem;
   min-width: 0;
+  width: 100%;
+}
+
+.portrait-dock__fields--free {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas:
+    "email"
+    "voucher";
+}
+
+.portrait-dock :deep(.guest-email) {
+  grid-area: email;
+  min-width: 0;
+  width: 100%;
+  gap: 0.15rem;
+}
+
+.portrait-dock :deep(.guest-email__label) {
+  font-size: 0.82rem;
+}
+
+.portrait-dock :deep(.guest-email__input) {
+  height: 2.2rem;
+  font-size: 0.92rem;
+}
+
+.portrait-dock :deep(.guest-email__hint) {
+  font-size: 0.72rem;
+  line-height: 1.1;
+}
+
+.portrait-dock__pay {
+  display: contents;
 }
 
 .portrait-dock__qr {
-  width: 7.4rem;
-  height: 7.4rem;
+  grid-area: qr;
+  width: 7.5rem;
+  height: 7.5rem;
   flex: 0 0 auto;
   object-fit: contain;
   background: #fff;
   border-radius: 10px;
+}
+
+.portrait-dock__voucher {
+  grid-area: voucher;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0.25rem;
+  min-width: 0;
 }
 
 .portrait-dock__qr--amount {
@@ -1765,10 +1872,11 @@ onUnmounted(() => {
 }
 
 .portrait-dock__shoot {
-  flex: 0 0 7.4rem;
-  width: 7.4rem;
-  height: 7.4rem;
-  min-width: 7.4rem;
+  grid-area: start;
+  align-self: stretch;
+  width: 7.5rem;
+  min-height: 7.5rem;
+  min-width: 7.5rem;
   padding: 0;
   border: none;
   border-radius: 12px;
@@ -1790,6 +1898,7 @@ onUnmounted(() => {
 }
 
 .portrait-dock__retake-note {
+  grid-area: voucher;
   flex: 1 1 auto;
   margin: 0;
   padding: 0 0.4rem;

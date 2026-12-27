@@ -190,6 +190,7 @@ export function isKioskActionButton(
   itemId: string,
 ): boolean {
   if (itemId === "backBtn") return true;
+  if (screenId === "newspaperTemplates") return false;
   return kioskScreenFamily(screenId) === "templates" && itemId === "selectBtn";
 }
 
@@ -204,7 +205,12 @@ export type KioskScreenId =
   | "polaroidPayment"
   | "polaroidChoose"
   | "polaroidPrinting"
-  | "polaroidQr";
+  | "polaroidQr"
+  | "newspaperTemplates"
+  | "newspaperPayment"
+  | "newspaperCamera"
+  | "newspaperPrinting"
+  | "newspaperQr";
 
 export type KioskScreenFamily =
   | "templates"
@@ -216,11 +222,12 @@ export type KioskScreenFamily =
   | "qr";
 
 export function kioskScreenFamily(id: KioskScreenId): KioskScreenFamily {
-  if (id === "polaroidTemplates") return "templates";
-  if (id === "polaroidPayment") return "payment";
+  if (id === "polaroidTemplates" || id === "newspaperTemplates") return "templates";
+  if (id === "polaroidPayment" || id === "newspaperPayment") return "payment";
+  if (id === "newspaperCamera") return "camera";
   if (id === "polaroidChoose") return "choose";
-  if (id === "polaroidPrinting") return "printing";
-  if (id === "polaroidQr") return "qr";
+  if (id === "polaroidPrinting" || id === "newspaperPrinting") return "printing";
+  if (id === "polaroidQr" || id === "newspaperQr") return "qr";
   return id;
 }
 
@@ -231,6 +238,11 @@ export function isPaymentKioskScreen(id: KioskScreenId): boolean {
 /** Every Polaroid screen shares the Polaroid shooting screen's default look. */
 export function isPolaroidKioskScreen(id: KioskScreenId): boolean {
   return id.startsWith("polaroid");
+}
+
+/** Newspaper screens are always edited and stored as portrait (9:16). */
+export function isNewspaperKioskScreen(id: KioskScreenId): boolean {
+  return id.startsWith("newspaper");
 }
 
 /** True for colors dark enough to need white artwork on top. */
@@ -349,6 +361,19 @@ export function defaultKioskButtonStyleFor(
       itemId === "startBtn" ? "START" : itemId === "printBtn" ? "PRINT" : "";
     return defaultPolaroidStartButtonStyle(label || fallback);
   }
+  if (screenId === "newspaperTemplates" && itemId === "selectBtn") {
+    return {
+      label: label || "Start",
+      fontSize: 32,
+      fontWeight: 700,
+      labelColor: "#1c140e",
+      faceColor: "#e4c48a",
+      bezelColor: "#e4c48a",
+      shadowColor: "#1c140e",
+      radius: 12,
+      scale: 1,
+    };
+  }
   return defaultKioskButtonStyle(label, variant);
 }
 
@@ -463,7 +488,11 @@ export function kioskDotVars(style?: KioskDotStyle): Record<string, string> {
 }
 
 export function isKioskCarouselScreen(id: KioskScreenId): boolean {
-  return id === "templates" || id === "polaroidTemplates";
+  return (
+    id === "templates" ||
+    id === "polaroidTemplates" ||
+    id === "newspaperTemplates"
+  );
 }
 
 /** Motion the template carousel already uses on this booth screen. */
@@ -520,6 +549,11 @@ export const KIOSK_SCREEN_IDS: KioskScreenId[] = [
   "polaroidChoose",
   "polaroidPrinting",
   "polaroidQr",
+  "newspaperTemplates",
+  "newspaperPayment",
+  "newspaperCamera",
+  "newspaperPrinting",
+  "newspaperQr",
 ];
 
 export function isKioskScreenId(id: string | null | undefined): id is KioskScreenId {
@@ -634,10 +668,30 @@ export const KIOSK_SCREENS: KioskScreenDef[] = [
         box: { x: 0.375, y: 0.38, w: 0.25, h: 0.44 },
       },
       {
+        id: "emailField",
+        label: "Email input",
+        kind: "widget",
+        box: { x: 0.06, y: 0.4, w: 0.26, h: 0.12 },
+      },
+      {
+        id: "voucherField",
+        label: "Voucher input",
+        kind: "widget",
+        box: { x: 0.06, y: 0.58, w: 0.26, h: 0.09 },
+      },
+      {
         id: "progress",
         label: "Progress",
         kind: "widget",
         box: { x: 0.28, y: 0.84, w: 0.44, h: 0.07 },
+      },
+      {
+        id: "backBtn",
+        label: "Back button",
+        kind: "button",
+        box: kioskActionButtonBox("left"),
+        buttonLabel: "Back",
+        buttonVariant: "ghost",
       },
     ],
   },
@@ -829,6 +883,7 @@ function cloneKioskScreen(
   id: KioskScreenId,
   name: string,
   description: string,
+  textColor: string | null = "#ffffff",
 ): KioskScreenDef {
   const source = KIOSK_SCREENS.find((screen) => screen.id === from);
   if (!source) {
@@ -841,8 +896,9 @@ function cloneKioskScreen(
     items: source.items.map((item) => ({
       ...item,
       box: { ...item.box },
-      // Clones are the Polaroid screens, which sit on black.
-      text: item.text ? { ...item.text, color: "#ffffff" } : undefined,
+      text: item.text
+        ? { ...item.text, ...(textColor ? { color: textColor } : {}) }
+        : undefined,
     })),
   };
 }
@@ -920,6 +976,87 @@ KIOSK_SCREENS.push(
     "Polaroid photo QR",
     "QR code so Polaroid guests can download their digital copies.",
   ),
+  {
+    id: "newspaperTemplates",
+    name: "Newspaper portrait flow",
+    description:
+      "Portrait Newspaper screen with template preview and bottom bar (email, payment/voucher, Start).",
+    items: [
+      {
+        id: "title",
+        label: "Title",
+        kind: "text",
+        box: { x: 0.08, y: 0.025, w: 0.84, h: 0.075 },
+        text: heading("Choose Your Template", 48),
+      },
+      {
+        id: "carousel",
+        label: "Template preview",
+        kind: "widget",
+        box: { x: 0.05, y: 0.105, w: 0.9, h: 0.72 },
+      },
+      {
+        id: "dock",
+        label: "Bottom navbar",
+        kind: "widget",
+        box: { x: 0, y: 0.84, w: 1, h: 0.16 },
+      },
+      {
+        id: "qrFrame",
+        label: "Payment QR",
+        kind: "widget",
+        box: { x: 0.028, y: 0.854, w: 0.17, h: 0.132 },
+      },
+      {
+        id: "emailField",
+        label: "Email input",
+        kind: "widget",
+        box: { x: 0.215, y: 0.846, w: 0.56, h: 0.068 },
+      },
+      {
+        id: "paymentBar",
+        label: "Instruction & voucher",
+        kind: "widget",
+        box: { x: 0.215, y: 0.916, w: 0.56, h: 0.072 },
+      },
+      {
+        id: "selectBtn",
+        label: "Start button",
+        kind: "button",
+        box: { x: 0.795, y: 0.854, w: 0.175, h: 0.132 },
+        buttonLabel: "Start",
+        buttonVariant: "ghost",
+      },
+    ],
+  },
+  cloneKioskScreen(
+    "payment",
+    "newspaperPayment",
+    "Newspaper payment",
+    "Newspaper bill / QR payment before the shoot.",
+    null,
+  ),
+  cloneKioskScreen(
+    "camera",
+    "newspaperCamera",
+    "Newspaper shooting",
+    "Live viewfinder, filters, and capture button for Newspaper mode.",
+    null,
+  ),
+  cloneKioskScreen(
+    "printing",
+    "newspaperPrinting",
+    "Newspaper printing",
+    "Printing progress screen for Newspaper mode.",
+    null,
+  ),
+  cloneKioskScreen(
+    "qr",
+    "newspaperQr",
+    "Newspaper photo QR",
+    "QR code so Newspaper guests can download their digital copies.",
+    null,
+  ),
 );
 
 export function kioskScreenDef(id: KioskScreenId): KioskScreenDef {
@@ -945,6 +1082,7 @@ export function isKioskMovableLayer(
   screenId: KioskScreenId,
   id: string,
 ): boolean {
+  if (screenId === "newspaperTemplates" && id === "dock") return false;
   return isKioskFixedId(screenId, id) || isAssetId(id);
 }
 
@@ -1011,6 +1149,8 @@ function portraitKioskBox(
       instruction: { x: 0.08, y: 0.14, w: 0.84, h: 0.12 },
       qrFrame: { x: 0.2, y: 0.28, w: 0.6, h: 0.32 },
       progress: { x: 0.12, y: 0.64, w: 0.76, h: 0.06 },
+      emailField: { x: 0.12, y: 0.72, w: 0.76, h: 0.08 },
+      voucherField: { x: 0.12, y: 0.82, w: 0.76, h: 0.06 },
     },
     camera: {
       strip: { x: 0.03, y: 0.03, w: 0.3, h: 0.78 },
@@ -1043,6 +1183,8 @@ function portraitKioskBox(
       instruction: { x: 0.08, y: 0.14, w: 0.84, h: 0.12 },
       qrFrame: { x: 0.2, y: 0.28, w: 0.6, h: 0.32 },
       progress: { x: 0.12, y: 0.64, w: 0.76, h: 0.06 },
+      emailField: { x: 0.12, y: 0.72, w: 0.76, h: 0.08 },
+      voucherField: { x: 0.12, y: 0.82, w: 0.76, h: 0.06 },
     },
     polaroidChoose: {
       title: { x: 0.08, y: 0.03, w: 0.84, h: 0.07 },
@@ -1058,12 +1200,44 @@ function portraitKioskBox(
       qrFrame: { x: 0.2, y: 0.26, w: 0.6, h: 0.34 },
       thankYou: { x: 0.08, y: 0.64, w: 0.84, h: 0.1 },
     },
+    newspaperTemplates: {
+      title: { x: 0.08, y: 0.025, w: 0.84, h: 0.075 },
+      carousel: { x: 0.05, y: 0.105, w: 0.9, h: 0.72 },
+      dock: { x: 0, y: 0.84, w: 1, h: 0.16 },
+      qrFrame: { x: 0.028, y: 0.854, w: 0.17, h: 0.132 },
+      emailField: { x: 0.215, y: 0.846, w: 0.56, h: 0.068 },
+      paymentBar: { x: 0.215, y: 0.916, w: 0.56, h: 0.072 },
+      selectBtn: { x: 0.795, y: 0.854, w: 0.175, h: 0.132 },
+    },
+    newspaperPayment: {
+      logo: { x: 0.26, y: 0.04, w: 0.48, h: 0.08 },
+      instruction: { x: 0.08, y: 0.14, w: 0.84, h: 0.12 },
+      qrFrame: { x: 0.2, y: 0.28, w: 0.6, h: 0.32 },
+      progress: { x: 0.12, y: 0.64, w: 0.76, h: 0.06 },
+      emailField: { x: 0.12, y: 0.72, w: 0.76, h: 0.08 },
+      voucherField: { x: 0.12, y: 0.82, w: 0.76, h: 0.06 },
+    },
+    newspaperCamera: {
+      strip: { x: 0.03, y: 0.03, w: 0.3, h: 0.78 },
+      viewfinder: { x: 0.36, y: 0.03, w: 0.61, h: 0.48 },
+      filters: { x: 0.36, y: 0.53, w: 0.61, h: 0.16 },
+      counter: { x: 0.36, y: 0.88, w: 0.61, h: 0.05 },
+    },
+    newspaperPrinting: {
+      status: { x: 0.12, y: 0.5, w: 0.76, h: 0.05 },
+    },
+    newspaperQr: {
+      title: { x: 0.06, y: 0.1, w: 0.88, h: 0.12 },
+      qrFrame: { x: 0.2, y: 0.26, w: 0.6, h: 0.34 },
+      thankYou: { x: 0.08, y: 0.64, w: 0.84, h: 0.1 },
+    },
   };
   return boxes[screenId]?.[itemId] ?? null;
 }
 
 function freshKioskBox(screenId: KioskScreenId, item: KioskItemDef): WelcomeBox {
-  if (screenOrientation.value === "portrait") {
+  const newspaper = isNewspaperKioskScreen(screenId);
+  if (screenOrientation.value === "portrait" || newspaper) {
     const placed = portraitKioskBox(screenId, item.id);
     if (placed) return { ...placed };
     if (isKioskActionButton(screenId, item.id)) {
@@ -1076,7 +1250,7 @@ function freshKioskBox(screenId: KioskScreenId, item: KioskItemDef): WelcomeBox 
       return kioskPolaroidStartButtonBox();
     }
     if (item.id === "doneBtn") {
-      const { w: cw, h: ch } = activeCanvas();
+      const { w: cw, h: ch } = newspaper ? { w: 1080, h: 1920 } : activeCanvas();
       const w = ACTION_BTN_W_PX / cw;
       const h = ACTION_BTN_H_PX / ch;
       return { x: 1 - w - 20 / cw, y: 0.02, w, h };
@@ -1094,6 +1268,8 @@ function freshKioskBox(screenId: KioskScreenId, item: KioskItemDef): WelcomeBox 
 const POLAROID_PAYMENT_COLUMNS: Record<string, WelcomeBox> = {
   logo: { x: 0.13, y: 0.1, w: 0.29, h: 0.14 },
   instruction: { x: 0.07, y: 0.28, w: 0.41, h: 0.2 },
+  emailField: { x: 0.07, y: 0.52, w: 0.41, h: 0.12 },
+  voucherField: { x: 0.07, y: 0.68, w: 0.41, h: 0.09 },
   qrFrame: { x: 0.55, y: 0.08, w: 0.35, h: 0.67 },
   progress: { x: 0.55, y: 0.79, w: 0.35, h: 0.07 },
 };
@@ -1182,9 +1358,13 @@ export function normalizeKioskLayout(
   const buttons: Record<string, KioskButtonStyle> = {};
   for (const item of def.items) {
     const box = layout.items?.[item.id];
-    items[item.id] = clampBox(
-      box && isBox(box) ? box : freshKioskBox(screenId, item),
-    );
+    if (screenId === "newspaperTemplates" && item.id === "dock") {
+      items[item.id] = { x: 0, y: 0.84, w: 1, h: 0.16 };
+    } else {
+      items[item.id] = clampBox(
+        box && isBox(box) ? box : freshKioskBox(screenId, item),
+      );
+    }
     if (item.text) {
       texts[item.id] = parseTextStyle(layout.texts?.[item.id] ?? item.text);
     }

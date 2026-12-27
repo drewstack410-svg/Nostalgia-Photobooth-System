@@ -24,6 +24,11 @@ const polaroid = computed(() =>
     ? reprintBooth === "polaroid"
     : events.captureBoothMode === "polaroid",
 );
+const newspaper = computed(() =>
+  reprintBooth
+    ? reprintBooth === "newspaper"
+    : events.captureBoothMode === "newspaper",
+);
 
 const PolaroidTitleScreen = defineAsyncComponent(
   () => import("@/views/polaroid/PolaroidTitleScreen.vue"),
@@ -61,15 +66,27 @@ const PolaroidQRScanView = defineAsyncComponent(
     <PolaroidTitleScreen v-if="page === 'title' && polaroid" />
     <TitleScreen v-else-if="page === 'title'" />
     <PolaroidTemplatePage v-else-if="page === 'templates' && polaroid" />
-    <TemplateSelect v-else-if="page === 'templates'" />
+    <TemplateSelect
+      v-else-if="page === 'templates'"
+      :screen-id="newspaper ? 'newspaperTemplates' : 'templates'"
+    />
     <PolaroidPaymentView v-else-if="page === 'payment' && polaroid" />
-    <BillAcceptorView v-else-if="page === 'payment'" />
+    <BillAcceptorView
+      v-else-if="page === 'payment'"
+      :screen-id="newspaper ? 'newspaperPayment' : 'payment'"
+    />
     <PolaroidCameraView v-else-if="page === 'camera' && polaroid" />
     <CameraView v-else-if="page === 'camera'" />
     <PolaroidPrintingView v-else-if="page === 'printing' && polaroid" />
-    <PrintingView v-else-if="page === 'printing'" />
+    <PrintingView
+      v-else-if="page === 'printing'"
+      :screen-id="newspaper ? 'newspaperPrinting' : 'printing'"
+    />
     <PolaroidQRScanView v-else-if="page === 'qr' && polaroid" />
-    <QRScanView v-else-if="page === 'qr'" />
+    <QRScanView
+      v-else-if="page === 'qr'"
+      :screen-id="newspaper ? 'newspaperQr' : 'qr'"
+    />
   </div>
 </template>
 

@@ -198,7 +198,6 @@ function getDisplayChar(key: string): string {
           ⇧ Shift
         </button>
         <button
-          v-if="numeric"
           type="button"
           tabindex="-1"
           class="key key-special"
