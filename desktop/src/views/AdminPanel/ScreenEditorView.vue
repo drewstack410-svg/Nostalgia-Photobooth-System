@@ -114,7 +114,6 @@ const POLAROID_SCREEN_IDS: KioskScreenId[] = [
   "polaroidPayment",
   "polaroid",
   "polaroidChoose",
-  "polaroidPrinting",
   "polaroidQr",
 ];
 const NEWSPAPER_SCREEN_IDS: KioskScreenId[] = [
