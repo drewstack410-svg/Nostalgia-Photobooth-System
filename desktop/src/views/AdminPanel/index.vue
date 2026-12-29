@@ -5,6 +5,7 @@ import { applyBoothConfig, screenOrientation } from "@/lib/boothConfig";
 import { useDashboardStore } from "@/stores/dashboard";
 import { boothModeShort, useGalleryEventsStore } from "@/stores/galleryEvents";
 import { usePhotoboothStore } from "@/stores/photobooth";
+import UploadProgressOverlay from "@/components/UploadProgressOverlay.vue";
 
 const TabLoading = {
   render: () => h("p", { class: "admin-tab-loading" }, "Loading…"),
@@ -257,6 +258,7 @@ onUnmounted(() => {
           <p class="admin-main__hint">{{ navItem.hint }}</p>
         </div>
         <div class="admin-main__end">
+          <UploadProgressOverlay />
           <button
             v-if="eventsStore.activeEvent"
             type="button"
