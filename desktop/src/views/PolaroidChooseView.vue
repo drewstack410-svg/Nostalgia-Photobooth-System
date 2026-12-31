@@ -292,6 +292,13 @@ onMounted(() => {
   min-height: 0;
 }
 
+.choose__print:has(.kiosk-btn-art) {
+  border: none;
+  background: transparent;
+  padding: 0;
+  box-shadow: none;
+}
+
 .choose__print:disabled {
   opacity: 0.45;
   cursor: default;

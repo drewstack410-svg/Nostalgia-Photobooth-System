@@ -18,6 +18,7 @@ import { resolveTemplatePaper, getTemplateCellRects, occupancyFill } from "@/uti
 import { getFrameWindows } from "@/utils/frameWindows";
 import type { WindowRect } from "@/utils/frameWindows";
 import { prepareFrameDataUrl } from "@/utils/pngAlpha";
+import { effectiveTemplateFrameUrl } from "@/utils/polaroidFrame";
 import { cellCaptureIndex, cellShotNumber, templateShotCount } from "@/utils/photoLayoutFile";
 import FilterOverlayLayers from "@/components/FilterOverlayLayers.vue";
 import type { StackedMedia } from "@/components/FilterOverlayLayers.vue";
@@ -123,7 +124,7 @@ const frameSize = ref<{ w: number; h: number } | null>(null);
 const displayFrameUrl = ref("");
 
 watch(
-  () => props.template.frameImageUrl,
+  () => effectiveTemplateFrameUrl(props.template),
   async (url) => {
     frameWindows.value = null;
     frameSize.value = null;

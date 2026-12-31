@@ -397,6 +397,7 @@ async function exportLayout() {
 const store = usePhotoboothStore();
 const testShotOn = ref(false);
 const testShotUrl = ref("");
+const testShotUrls = ref<Record<number, string>>({});
 /** Imported still — one image behind the whole sheet, not a copy in each slot. */
 const canvasPhotoUrl = ref("");
 
@@ -415,6 +416,9 @@ const testCameraBusy = ref(false);
 const usingCanon = ref(false);
 const liveNote = ref("");
 const previewFullscreen = ref(false);
+const testCountdown = ref(0);
+const testFlash = ref(false);
+const activeTestIndex = ref<number | null>(null);
 
 function bindCameraVideo(el: unknown) {
   const video = el as HTMLVideoElement | null;
@@ -500,6 +504,72 @@ async function toggleTestCamera() {
   await startTestCamera();
 }
 
+async function captureSingleTestFrame(): Promise<string | null> {
+  if (usingCanon.value && window.electronAPI?.canonCapturePhoto) {
+    const res = await window.electronAPI.canonCapturePhoto();
+    if (res?.success && res.dataUrl) {
+      return res.dataUrl;
+    }
+  }
+  const video = stage.value?.querySelector("video") as HTMLVideoElement | null;
+  if (video && video.videoWidth > 0 && video.videoHeight > 0) {
+    const canvas = document.createElement("canvas");
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+    const ctx = canvas.getContext("2d");
+    if (ctx) {
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL("image/jpeg", 0.92);
+    }
+  }
+  return null;
+}
+
+async function captureTestShot() {
+  if (!testCameraOn.value || testCameraBusy.value) return;
+  testCameraBusy.value = true;
+  try {
+    const targets =
+      selected.value >= 0 && selected.value < cells.value.length
+        ? [selected.value]
+        : cells.value.map((_, i) => i);
+    const poseSeconds = Math.max(1, store.shootingFirstCountdownSeconds || 3);
+
+    for (const idx of targets) {
+      activeTestIndex.value = idx;
+      for (let n = poseSeconds; n >= 1; n--) {
+        if (!testCameraOn.value) return;
+        testCountdown.value = n;
+        liveNote.value = `Slot ${idx + 1}: taking test shot in ${n}…`;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      testCountdown.value = 0;
+      testFlash.value = true;
+      await new Promise((r) => setTimeout(r, 150));
+      testFlash.value = false;
+
+      const shot = await captureSingleTestFrame();
+      if (shot) {
+        testShotUrls.value = { ...testShotUrls.value, [idx]: shot };
+        testShotOn.value = true;
+      }
+    }
+
+    await stopTestCamera();
+    liveNote.value =
+      targets.length === 1
+        ? `Slot ${targets[0] + 1} test shot captured.`
+        : "All test shots captured.";
+  } catch (err) {
+    liveNote.value = webcamErrorMessage(err);
+  } finally {
+    activeTestIndex.value = null;
+    testCountdown.value = 0;
+    testFlash.value = false;
+    testCameraBusy.value = false;
+  }
+}
+
 function toggleFullscreenPreview() {
   previewFullscreen.value = !previewFullscreen.value;
 }
@@ -536,18 +606,17 @@ watch(
   },
 );
 
-function toggleTestShot() {
-  if (testShotOn.value) {
-    void stopTestCamera();
-    testShotOn.value = false;
-    liveNote.value = "";
-    seedNote.value = "";
-    return;
+async function toggleTestShot() {
+  if (testCameraBusy.value) return;
+  if (!testCameraOn.value) {
+    await startTestCamera();
   }
-  if (!testShotUrl.value) testShotUrl.value = makePlaceholderShot();
-  testShotOn.value = true;
-  seedNote.value =
-    "Test shot on — photos sit in the slots under the layout PNG. Use Photo for a still, or fullscreen to check the print.";
+  if (testCameraOn.value) {
+    await captureTestShot();
+  } else {
+    if (!testShotUrl.value) testShotUrl.value = makePlaceholderShot();
+    testShotOn.value = true;
+  }
 }
 
 function triggerTestShotPhoto() {
@@ -1193,10 +1262,9 @@ defineExpose({
         @click="addPhotoSlot"
       >
         <svg class="tool-btn__icon" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <rect x="4" y="5" width="16" height="14" rx="2" stroke="currentColor" stroke-width="2" />
-          <path d="M8 15l3-3.5 2.2 2.6L16 11l4 4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+          <path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
         </svg>
-        <span class="tool-btn__label">Photo</span>
+        <span class="tool-btn__label">Add</span>
       </button>
       <button
         v-if="!embedded"
@@ -1433,6 +1501,7 @@ defineExpose({
             :style="slotStyle(cell)"
           >
             <video
+              v-if="activeTestIndex === null || activeTestIndex === i"
               class="test-camera"
               autoplay
               muted
@@ -1440,9 +1509,20 @@ defineExpose({
               :style="slotMediaStyle(cell)"
               :ref="bindCameraVideo"
             />
+            <img
+              v-else-if="testShotUrls[i]"
+              :src="testShotUrls[i]"
+              alt=""
+              draggable="false"
+              :style="slotMediaStyle(cell)"
+            />
+            <div v-if="testCountdown > 0 && activeTestIndex === i" class="stage-countdown">
+              {{ testCountdown }}
+            </div>
+            <div v-if="testFlash && activeTestIndex === i" class="stage-flash" />
           </div>
         </template>
-        <template v-else-if="!canvasPhotoUrl">
+        <template v-else>
           <template v-for="(cell, i) in cells" :key="`shot-${i}`">
             <div
               v-if="cellPreviewOn(i, cell)"
@@ -1450,7 +1530,7 @@ defineExpose({
               :style="slotStyle(cell)"
             >
               <img
-                :src="testShotUrl || placeholderShotUrl"
+                :src="testShotUrls[i] || testShotUrl || placeholderShotUrl"
                 alt=""
                 draggable="false"
                 :class="{ 'js-canon-evf': usingCanon }"
@@ -1851,5 +1931,28 @@ defineExpose({
 .layout-editor--fs .editor-note {
   color: #f7f2e6;
   opacity: 0.85;
+}
+.stage-countdown {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-display);
+  font-size: clamp(3rem, 8vw, 6rem);
+  font-weight: 800;
+  color: #fff;
+  text-shadow: 0 4px 18px rgba(0, 0, 0, 0.85);
+  background: rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+
+.stage-flash {
+  position: absolute;
+  inset: 0;
+  z-index: 13;
+  background: #fff;
+  pointer-events: none;
 }
 </style>

@@ -1308,9 +1308,14 @@ function onLogoChange(event: Event) {
   const file = input.files?.[0];
   if (!file || !file.type.startsWith("image/")) return;
   checkpoint();
+  const mode = isPolaroidWorkspace.value
+    ? "polaroid"
+    : isNewspaperWorkspace.value
+      ? "newspaper"
+      : "enclose";
   const reader = new FileReader();
   reader.onload = () => {
-    store.setCustomLogo(reader.result as string);
+    store.setCustomLogo(reader.result as string, mode);
   };
   reader.readAsDataURL(file);
   input.value = "";
@@ -1323,7 +1328,12 @@ async function clearLogo() {
   });
   if (!ok) return;
   checkpoint();
-  store.clearCustomLogo();
+  const mode = isPolaroidWorkspace.value
+    ? "polaroid"
+    : isNewspaperWorkspace.value
+      ? "newspaper"
+      : "enclose";
+  store.clearCustomLogo(mode);
 }
 function triggerStartBtnInput() {
   startBtnInputRef.value?.click();

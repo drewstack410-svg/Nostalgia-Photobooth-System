@@ -6,6 +6,7 @@
 import { computed, ref, watch } from "vue";
 import type { Template } from "@/stores/photobooth";
 import { prepareFrameDataUrl } from "@/utils/pngAlpha";
+import { effectiveTemplateFrameUrl } from "@/utils/polaroidFrame";
 import TemplateLivePreview from "@/components/TemplateLivePreview.vue";
 
 const props = defineProps<{
@@ -42,7 +43,7 @@ const thumbnailUrl = computed(() => {
 
 const displayFrameUrl = ref("");
 watch(
-  () => props.template.frameImageUrl,
+  () => effectiveTemplateFrameUrl(props.template),
   async (url) => {
     displayFrameUrl.value = url || "";
     if (!url) return;
@@ -58,18 +59,9 @@ watch(
 
 <template>
   <div class="template-preview-root" :class="`template-preview-root--${size}`">
-    <!-- 0. Polaroid: the real sheet, contain-fit into the slot -->
+    <!-- 1. Custom thumbnails (template selection / admin) — applies to all booth modes -->
     <div
-      v-if="isPolaroid"
-      class="preview-actual"
-      :class="`preview-actual--${size === 'mini' ? 'mini' : 'full'}`"
-    >
-      <TemplateLivePreview :template="template" fluid blank />
-    </div>
-
-    <!-- 1. Custom thumbnails (template selection / admin) -->
-    <div
-      v-else-if="thumbnailUrl"
+      v-if="thumbnailUrl"
       class="preview-thumbnail"
       :class="[
         size === 'mini' ? 'preview-thumbnail--mini' : 'preview-thumbnail--full',
@@ -80,6 +72,15 @@ watch(
       ]"
     >
       <img :src="thumbnailUrl" :alt="template.name" />
+    </div>
+
+    <!-- 2. Polaroid fallback when no custom thumbnail is uploaded -->
+    <div
+      v-else-if="isPolaroid"
+      class="preview-actual"
+      :class="`preview-actual--${size === 'mini' ? 'mini' : 'full'}`"
+    >
+      <TemplateLivePreview :template="template" fluid blank />
     </div>
 
     <!-- 2. Custom frame image (no thumbnails; frame only) -->

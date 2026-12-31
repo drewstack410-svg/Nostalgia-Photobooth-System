@@ -2,6 +2,7 @@
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from "vue";
 import { storeToRefs } from "pinia";
 import { usePhotoboothStore } from "@/stores/photobooth";
+import { fixedPolaroidFrameUrl } from "@/utils/polaroidFrame";
 import { useDashboardStore } from "@/stores/dashboard";
 import type {
   Template,
@@ -1008,7 +1009,14 @@ function selectFilterRow(id: string) {
 }
 
 function renameFilter(id: string, event: Event) {
-  store.updateFilterName(id, (event.target as HTMLInputElement).value);
+  const input = event.target as HTMLInputElement;
+  const next = input.value.trim();
+  const current = store.filters.find((f) => f.id === id);
+  if (!next || store.filters.some((f) => f.id !== id && f.name.trim().toLowerCase() === next.toLowerCase())) {
+    input.value = current?.name ?? "";
+    return;
+  }
+  store.updateFilterName(id, next);
 }
 
 function updateAdjustment(key: keyof FilterAdjustments, value: number) {
@@ -1129,6 +1137,9 @@ async function commitImportedFilter(
   },
 ) {
   parseCubeText(cubeData);
+  if (store.filters.some((f) => f.name.trim().toLowerCase() === name.trim().toLowerCase())) {
+    return;
+  }
   const added = await store.addFilter(name, cubeData, newFilterActive.value);
   if (!added) return;
   if (extras?.fromXmp) {
@@ -3793,17 +3804,37 @@ function templatePriceLabel(id: string): string {
       <aside class="filters-studio-side">
         <div v-if="editingFilter" class="filter-adjust">
           <h3 class="filter-adjust-title">Filter</h3>
-          <label class="filter-adjust-row filter-adjust-row--name">
-            <span>Name</span>
-            <input
-              type="text"
-              class="filters-name-input filters-name-input--wide"
-              :value="editingFilter.name"
-              aria-label="Filter name"
-              @change="renameFilter(editingFilter.id, $event)"
-              @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
-            />
-          </label>
+          <div class="filter-adjust-row filter-adjust-row--available">
+            <span>Available for</span>
+            <div class="filter-available-pills">
+              <button
+                type="button"
+                class="filter-pill"
+                :class="{ 'filter-pill--on': !editingFilter.boothModes?.length }"
+                @click="store.setFilterBoothModes(editingFilter.id, [])"
+              >
+                All types
+              </button>
+              <button
+                v-for="mode in (['enclose', 'newspaper', 'receipt', 'polaroid'] as const)"
+                :key="mode"
+                type="button"
+                class="filter-pill"
+                :class="{ 'filter-pill--on': editingFilter.boothModes?.includes(mode) }"
+                @click="
+                  (() => {
+                    const cur = editingFilter.boothModes ?? [];
+                    const next = cur.includes(mode)
+                      ? cur.filter((m) => m !== mode)
+                      : [...cur, mode];
+                    store.setFilterBoothModes(editingFilter.id, next);
+                  })()
+                "
+              >
+                {{ mode.charAt(0).toUpperCase() + mode.slice(1) }}
+              </button>
+            </div>
+          </div>
         </div>
         <div v-if="editingFilter" class="filter-adjust">
           <MediaOverlayList
@@ -4027,6 +4058,37 @@ function templatePriceLabel(id: string): string {
               @keydown.enter.prevent="($event.target as HTMLInputElement).blur()"
             />
           </label>
+          <div class="filter-adjust-row filter-adjust-row--available">
+            <span>Available for</span>
+            <div class="filter-available-pills">
+              <button
+                type="button"
+                class="filter-pill"
+                :class="{ 'filter-pill--on': !editingFilter.boothModes?.length }"
+                @click="store.setFilterBoothModes(editingFilter.id, [])"
+              >
+                All types
+              </button>
+              <button
+                v-for="mode in (['enclose', 'newspaper', 'receipt', 'polaroid'] as const)"
+                :key="mode"
+                type="button"
+                class="filter-pill"
+                :class="{ 'filter-pill--on': editingFilter.boothModes?.includes(mode) }"
+                @click="
+                  (() => {
+                    const cur = editingFilter.boothModes ?? [];
+                    const next = cur.includes(mode)
+                      ? cur.filter((m) => m !== mode)
+                      : [...cur, mode];
+                    store.setFilterBoothModes(editingFilter.id, next);
+                  })()
+                "
+              >
+                {{ mode.charAt(0).toUpperCase() + mode.slice(1) }}
+              </button>
+            </div>
+          </div>
         </div>
       </aside>
       </div>
@@ -4444,7 +4506,22 @@ function templatePriceLabel(id: string): string {
                 ref="layoutEditorRef"
                 v-model="newTemplateCells"
                 :photo-count="shotPlan.shots"
-                :frame-image-url="newTemplateBackgroundUrl ? undefined : newTemplateFrameImageUrl || undefined"
+                :frame-image-url="
+                  newTemplateBackgroundUrl
+                    ? undefined
+                    : newTemplateFrameImageUrl ||
+                      fixedPolaroidFrameUrl({
+                        boothModes: newTemplateBoothModes,
+                        layout:
+                          newTemplatePaperOrientation === 'landscape'
+                            ? 'horizontal'
+                            : 'vertical',
+                        paperSize: newTemplatePaperSize,
+                        paperWidthIn: newTemplatePaperWidthIn,
+                        paperHeightIn: newTemplatePaperHeightIn,
+                      }) ||
+                      undefined
+                "
                 :sheet-background-url="newTemplateBackgroundUrl || undefined"
                 :paper-size="newTemplatePaperSize"
                 :paper-width-in="newTemplatePaperWidthIn"
@@ -7902,5 +7979,44 @@ html[data-orientation="portrait"] .add-template-modal {
 
 .upload-card--frame-svg {
   min-height: 100px;
+}
+.filter-adjust-row--available {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.45rem;
+}
+
+.filter-available-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.filter-pill {
+  padding: 0.38rem 0.85rem;
+  border-radius: 999px;
+  border: 1px solid rgba(61, 43, 31, 0.35);
+  background: #faf4e8;
+  color: #3d2b1f;
+  font-family: var(--font-display, Georgia, serif);
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.filter-pill:hover {
+  background: #efe3cc;
+}
+
+.filter-pill--on {
+  background: #3d2b1f;
+  border-color: #3d2b1f;
+  color: #fff8e7;
+}
+
+.filter-pill--on:hover {
+  background: #2c1e15;
 }
 </style>

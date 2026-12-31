@@ -28,7 +28,7 @@ function onInput(event: Event) {
       inputmode="email"
       autocomplete="email"
       spellcheck="false"
-      placeholder="Enter your email (optional)"
+      placeholder="Enter your email to receive your digital photos."
       aria-label="Email (optional)"
       :value="paymentStore.guestEmail"
       @input="onInput"

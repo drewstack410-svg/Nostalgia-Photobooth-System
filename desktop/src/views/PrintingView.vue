@@ -28,6 +28,7 @@ import {
   prepareFrameDataUrl,
   flattenPngDataUrlToWhite,
 } from "@/utils/pngAlpha";
+import { effectiveTemplateFrameUrl } from "@/utils/polaroidFrame";
 import { makeGalleryShortCode } from "@/utils/gallerySession";
 import { cellCaptureIndex, templateShotCount } from "@/utils/photoLayoutFile";
 import { drawLookMedia } from "@/utils/applyCaptureLook";
@@ -130,10 +131,10 @@ const sheetPhotos = computed(() =>
 /** A reprint of a saved strip file, which has no template to draw. */
 const stripUrl = ref("");
 const DEVELOP_MOVE_DELAY_MS = 500; // the page is still fading in
-const DEVELOP_MOVE_MS = 5000;
+const DEVELOP_MOVE_MS = 8500;
 const DEVELOP_FADE_MS = 4000;
 const DEVELOP_HOLD_MS = 900;
-const FEED_MS = 4500;
+const FEED_MS = 7500;
 const hardwareDone = ref(false);
 const developed = ref(false);
 const feeding = ref(false);
@@ -443,7 +444,7 @@ async function orderedHighlightStripPicture(
     .filter(Boolean);
   if (!stills.length) return frameDataUrl;
   let overlayDataUrl: string | undefined;
-  const pngFrame = t?.frameImageUrl;
+  const pngFrame = effectiveTemplateFrameUrl(t);
   if (pngFrame) {
     overlayDataUrl = await prepareFrameDataUrl(pngFrame);
   }
@@ -823,15 +824,16 @@ async function createCompositeImage(
 
     // ── Finalize: draw frame overlay last (on top), then export
     const finalize = (loadedImages: HTMLImageElement[]) => {
-      console.log(`[Composite] finalize() called with ${loadedImages.length} images, frameImageUrl=${template.frameImageUrl || 'none'}`);
-      if (template.frameImageUrl && !template.sheetBackgroundUrl) {
+      const resolvedFrameUrl = effectiveTemplateFrameUrl(template);
+      console.log(`[Composite] finalize() called with ${loadedImages.length} images, frameImageUrl=${resolvedFrameUrl || 'none'}`);
+      if (resolvedFrameUrl && !template.sheetBackgroundUrl) {
         void (async () => {
           let frameCanvas: HTMLCanvasElement;
           try {
-            frameCanvas = await prepareFrameCanvas(template.frameImageUrl as string);
+            frameCanvas = await prepareFrameCanvas(resolvedFrameUrl);
           } catch (e) {
             console.error(
-              `[Composite] Frame image failed to load: ${template.frameImageUrl}`,
+              `[Composite] Frame image failed to load: ${resolvedFrameUrl}`,
               e,
             );
             for (const printArea of printAreas) {
@@ -850,7 +852,7 @@ async function createCompositeImage(
               Math.max(1, template.frameRows ?? 0) *
               Math.max(1, template.frameCols ?? 0);
             frameWindowRects = await getFrameWindows(
-              template.frameImageUrl as string,
+              resolvedFrameUrl,
               expected > 1 ? expected : undefined,
             );
           } catch (e) {
@@ -2466,7 +2468,7 @@ onUnmounted(() => {
 /* Falling animation: strip drops into the slot, loops for ~10s then
    stops. It rests at a slight clockwise tilt (v2 design). */
 .falling-photo-strip {
-  animation: fall-into-slot 0.7s cubic-bezier(0.34, 1.2, 0.64, 1) 14 forwards;
+  animation: fall-into-slot 1.8s cubic-bezier(0.22, 1, 0.36, 1) 6 forwards;
   transform: translateY(-100%) rotate(10deg);
 }
 

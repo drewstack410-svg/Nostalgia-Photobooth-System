@@ -685,11 +685,7 @@ onBeforeUnmount(() => {
           : boxStyle(item.id)
       "
       @click="pick(item.id, $event)"
-      @pointerdown="
-        screenId === 'newspaperTemplates' && item.id === 'dock'
-          ? undefined
-          : beginDrag($event, item.id, 'move')
-      "
+      @pointerdown="beginDrag($event, item.id, 'move')"
       @dblclick="
         item.kind === 'text'
           ? startTextEdit(
@@ -960,7 +956,7 @@ onBeforeUnmount(() => {
               Filter
             </span>
           </div>
-          <div class="shoot-mirror">
+          <div v-if="screenId !== 'polaroid'" class="shoot-mirror">
             <span
               class="shoot-mirror-track"
               :class="{ active: store.mirrorMode }"
@@ -2355,5 +2351,15 @@ onBeforeUnmount(() => {
 
 .choose-preview-mock--sheet :deep(.tlp--blank .tlp-cell--empty) {
   background: #fdfdfb;
+}
+.kiosk-item--button :deep(.kiosk-btn-art) {
+  display: block;
+}
+
+.kiosk-item--button:has(.kiosk-btn-art) > * {
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 0 !important;
 }
 </style>

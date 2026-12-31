@@ -24,6 +24,18 @@ const store = usePhotoboothStore();
 const paymentStore = usePaymentStore();
 const { laidOut, boxStyle, textOf, textStyle, buttonLabel, buttonLook, buttonArt } =
   useKioskScreen(props.screenId);
+
+function scaledTextStyle(itemId: string) {
+  const base = textStyle(itemId);
+  if (!base) return undefined;
+  const designW = props.screenId === "newspaperQr" ? 1080 : 1920;
+  const rawSize = typeof base.fontSize === "string" ? parseFloat(base.fontSize) : NaN;
+  if (!Number.isFinite(rawSize)) return base;
+  return {
+    ...base,
+    fontSize: `calc(${rawSize} * 100cqw / ${designW})`,
+  };
+}
 const qrDataUrl = ref("");
 const isGenerating = ref(true);
 const qrTargetUrl = ref("");
@@ -244,7 +256,7 @@ onUnmounted(() => {
     <div class="qr-content">
       <h1
         class="qr-title"
-        :style="laidOut ? { ...boxStyle('title'), ...textStyle('title') } : undefined"
+        :style="laidOut ? { ...boxStyle('title'), ...scaledTextStyle('title') } : undefined"
       >
         <template v-if="laidOut">{{ textOf("title").content }}</template>
         <template v-else>SCAN THIS QR CODE<br />TO GET YOUR DIGITAL COPIES</template>
@@ -272,7 +284,7 @@ onUnmounted(() => {
 
       <div
         class="qr-footer"
-        :style="laidOut ? { ...boxStyle('thankYou'), ...textStyle('thankYou') } : undefined"
+        :style="laidOut ? { ...boxStyle('thankYou'), ...scaledTextStyle('thankYou') } : undefined"
       >
         {{ laidOut ? textOf("thankYou").content : "THANK YOU!" }}
       </div>
@@ -322,32 +334,45 @@ onUnmounted(() => {
   position: relative;
 }
 
-.kiosk-laid-out .qr-content {
+.qr-scan-screen.kiosk-laid-out {
+  display: block;
+  container-type: size;
+}
+
+.qr-scan-screen.kiosk-laid-out .qr-content {
   display: contents;
 }
 
-.kiosk-laid-out .qr-title {
+.qr-scan-screen.kiosk-laid-out .qr-title {
   white-space: pre-wrap;
   position: absolute;
   margin: 0;
   pointer-events: none;
 }
 
-.kiosk-laid-out .qr-placeholder,
-.kiosk-laid-out .qr-footer,
-.kiosk-laid-out .done-btn {
+.qr-scan-screen.kiosk-laid-out .qr-placeholder,
+.qr-scan-screen.kiosk-laid-out .qr-footer,
+.qr-scan-screen.kiosk-laid-out .done-btn {
   position: absolute;
   margin: 0;
 }
 
-.kiosk-laid-out .qr-placeholder {
-  width: auto;
-  height: auto;
+.qr-scan-screen.kiosk-laid-out .done-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  line-height: 1;
 }
 
-.kiosk-laid-out .qr-box {
-  width: 100%;
+.qr-scan-screen.kiosk-laid-out .qr-box {
   height: 100%;
+  width: auto;
+  max-width: 100%;
+  max-height: 100%;
+  aspect-ratio: 1;
+  min-width: 120px;
+  min-height: 120px;
 }
 
 .qr-content {
@@ -367,6 +392,8 @@ onUnmounted(() => {
 
 /* Title Text — upright bold grotesque, two lines, hard <br /> break. */
 .qr-title {
+  position: relative;
+  flex-shrink: 0;
   font-family: Arial, Helvetica, "Segoe UI", sans-serif;
   font-size: calc(var(--panel-h) * 0.0568); /* cap height 40.5 / 991 */
   font-weight: 700;
@@ -382,6 +409,8 @@ onUnmounted(() => {
 /* QR Placeholder Container. The margin is the design's title→frame
    gap, measured between the element boxes rather than the ink. */
 .qr-placeholder {
+  position: relative;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -431,6 +460,8 @@ onUnmounted(() => {
 
 /* Footer Text */
 .qr-footer {
+  position: relative;
+  flex-shrink: 0;
   font-family: Arial, Helvetica, "Segoe UI", sans-serif;
   font-size: calc(var(--panel-h) * 0.1212); /* cap height 86.5 / 991 */
   font-weight: 700;
@@ -502,6 +533,18 @@ onUnmounted(() => {
   color: var(--color-brown-dark);
   text-align: center;
   line-height: 1.4;
+}
+
+.qr-scan-screen.kiosk-laid-out .qr-placeholder {
+  margin-top: 0;
+}
+
+.qr-scan-screen.kiosk-laid-out .qr-box {
+  height: 100%;
+  width: auto;
+  max-width: 100%;
+  max-height: 100%;
+  aspect-ratio: 1;
 }
 
 /* Same placement as PrintingView so it clears the corner ornament. */

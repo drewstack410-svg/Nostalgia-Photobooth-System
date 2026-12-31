@@ -244,6 +244,31 @@ function save() {
   closeForm();
 }
 
+async function printCodes(codes: string[]) {
+  if (!codes.length) return;
+  const win = window.open("", "_blank", "width=480,height=640");
+  if (!win) return;
+  const rows = codes
+    .map(
+      (c) =>
+        `<div style="padding:12px 16px;border:1px dashed #3d2b1f;margin-bottom:10px;border-radius:8px;font-family:monospace;font-size:20px;font-weight:700;text-align:center;letter-spacing:2px;">${c}</div>`,
+    )
+    .join("");
+  win.document.write(
+    `<!doctype html><html><head><title>Vouchers</title></head><body style="font-family:Georgia,serif;padding:24px;color:#3d2b1f;"><h2 style="margin-top:0;text-align:center;">Voucher Codes</h2>${rows}</body></html>`,
+  );
+  win.document.close();
+  win.focus();
+  win.print();
+}
+
+function printSelected() {
+  const codes = visible.value
+    .filter((v) => selectedSet.value.has(v.id))
+    .map((v) => v.code);
+  printCodes(codes);
+}
+
 async function copyCreated() {
   try {
     await navigator.clipboard.writeText(createdCodes.value.join("\n"));
@@ -385,6 +410,14 @@ async function removeSelected() {
         <button
           v-if="selectedCount"
           type="button"
+          class="vch-btn"
+          @click="printSelected"
+        >
+          Print {{ selectedCount }}
+        </button>
+        <button
+          v-if="selectedCount"
+          type="button"
           class="vch-btn vch-btn--danger"
           @click="removeSelected"
         >
@@ -453,6 +486,18 @@ async function removeSelected() {
             <button
               type="button"
               class="vch-icon"
+              title="Print"
+              aria-label="Print voucher"
+              @click="printCodes([v.code])"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path d="M6 9V4h12v5M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" stroke-linejoin="round" />
+                <rect x="6" y="14" width="12" height="6" rx="1" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="vch-icon"
               title="Edit"
               aria-label="Edit voucher"
               @click="fillForm(v)"
@@ -515,6 +560,9 @@ async function removeSelected() {
             <div class="vch-form__foot">
               <button type="button" class="vch-btn" @click="copyCreated">
                 {{ copiedBatch ? "Copied" : "Copy all" }}
+              </button>
+              <button type="button" class="vch-btn" @click="printCodes(createdCodes)">
+                Print
               </button>
               <button type="button" class="vch-btn vch-btn--primary" @click="closeForm">
                 Done

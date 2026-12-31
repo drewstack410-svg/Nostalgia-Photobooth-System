@@ -1158,7 +1158,13 @@ onUnmounted(() => {
     </header>
     <p v-if="templates.length === 0" class="portrait-empty">No templates available.</p>
     <PrintingView v-if="printJob" embedded @printed="onHardwarePrinted" />
-    <QRScanView v-if="showQr" inline class="portrait-qr-stage" @finished="returnToShooting" />
+    <QRScanView
+      v-if="showQr"
+      inline
+      screen-id="newspaperQr"
+      class="portrait-qr-stage"
+      @finished="returnToShooting"
+    />
     <div
       v-else-if="templates.length > 0"
       class="paper-pick"
@@ -1280,13 +1286,13 @@ onUnmounted(() => {
         }"
       >
       <GuestEmailField
-        v-if="!shooting"
+        v-if="!shooting && !(store.paymentEnabled && canShoot)"
         compact
         :style="laidOut ? boxStyle('emailField') : undefined"
       />
       <p
         v-if="store.paymentEnabled && canShoot && !shooting && !reviewing"
-        class="portrait-dock__retake-note"
+        class="portrait-dock__retake-note portrait-dock__retake-note--paid"
       >
         Payment received. Tap Start to continue.
       </p>
@@ -1345,25 +1351,24 @@ onUnmounted(() => {
       <p v-if="wrappingUp || feeding" class="portrait-dock__retake-note">
         All done. Your template is printing.
       </p>
-      <p v-else-if="countdownValue > 0" class="portrait-dock__retake-note">
-        Strike a pose.
+      <p v-else-if="countdownValue > 0" class="portrait-dock__retake-note portrait-dock__retake-note--pose">
+        STRIKE A POSE!
       </p>
       <div v-else-if="reviewing" class="portrait-dock__retake-note">
-        <p>Keep this shot? Tap Retake to shoot it again.</p>
+        <p>Keep this shot? Tap Retake to shoot it again. ({{ store.retakesLeft }}/{{ store.retakesPerSession }} left)</p>
         <p v-if="reviewSeconds > 0" class="portrait-dock__retake-count">{{ reviewSeconds }}</p>
+        <button
+          v-if="!feeding"
+          type="button"
+          class="portrait-dock__retake-btn"
+          @click="requestRetake"
+        >
+          Retake ({{ store.retakesLeft }}/{{ store.retakesPerSession }})
+        </button>
       </div>
       </div>
       <button
-        v-if="reviewing && !feeding"
-        type="button"
-        class="portrait-dock__shoot portrait-dock__retake"
-        :style="laidOut ? buttonLook('selectBtn') : undefined"
-        @click="requestRetake"
-      >
-        Retake
-      </button>
-      <button
-        v-else-if="!feeding && !wrappingUp"
+        v-if="!shooting && !feeding && !wrappingUp"
         type="button"
         class="portrait-dock__shoot"
         :style="laidOut ? buttonLook('selectBtn') : undefined"
@@ -1399,12 +1404,6 @@ onUnmounted(() => {
 
 .portrait-dock-bg {
   position: absolute;
-  left: 0 !important;
-  right: 0 !important;
-  bottom: 0 !important;
-  top: 84% !important;
-  width: 100% !important;
-  height: 16% !important;
   pointer-events: none;
   background: linear-gradient(180deg, var(--color-wood) 0%, var(--color-wood-dark) 100%);
   box-shadow: inset 0 1px 0 rgba(0, 0, 0, 0.35);
@@ -1419,9 +1418,15 @@ onUnmounted(() => {
 .portrait-template.kiosk-laid-out .portrait-dock__retake-note {
   position: absolute;
   left: 4%;
-  right: 28%;
-  bottom: 1.4rem;
-  z-index: 8;
+  right: 4%;
+  top: 84%;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  z-index: 30;
 }
 
 .portrait-template.kiosk-laid-out .portrait-dock__pay {
@@ -1893,13 +1898,54 @@ onUnmounted(() => {
   cursor: default;
 }
 
-.portrait-dock__retake {
-  background: #fff8ec;
+.portrait-dock__retake-btn {
+  margin-top: 0.45rem;
+  padding: 0.55rem 1.8rem;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #d97706 0%, #b45309 100%);
+  color: #fff;
+  border: 2px solid #fff8e7;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+}
+
+.portrait-dock__retake-btn:active {
+  transform: scale(0.97);
+}
+
+.portrait-template.kiosk-laid-out .portrait-dock__retake-note--paid {
+  left: 4%;
+  right: 32%;
+  align-items: flex-start;
+  text-align: left;
+}
+
+.portrait-dock__retake-note--paid {
+  align-items: flex-start;
+  text-align: left;
+}
+
+.portrait-dock__retake-note--pose {
+  font-size: 1.65rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #fff8e7;
 }
 
 .portrait-dock__retake-note {
   grid-area: voucher;
   flex: 1 1 auto;
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
   margin: 0;
   padding: 0 0.4rem;
   font-family: var(--font-display);

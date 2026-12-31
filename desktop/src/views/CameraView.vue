@@ -215,14 +215,7 @@ const polaroidMessage = computed(() => {
   return "";
 });
 
-const activeFilterOptions = computed(() => {
-  const mode = useGalleryEventsStore().captureBoothMode;
-  const bwAllowed = mode === "newspaper" || mode === "receipt";
-  return store.guestFilters.filter(
-    (f) =>
-      bwAllowed || (f.effectType !== "bw" && f.id !== "default-bw"),
-  );
-});
+const activeFilterOptions = computed(() => store.guestFilters);
 
 /**
  * Per-filter colour "tone" class for the camera filter buttons, so each
@@ -1805,20 +1798,30 @@ onUnmounted(() => {
         </div>
       </div>
       <div
-        v-if="newspaper && isCountingDown && countdownValue > 0"
+        v-if="newspaper && ((isCountingDown && countdownValue > 0) || isCapturing)"
         class="paper-countdown"
       >
-        <div class="countdown-number">{{ countdownValue }}</div>
+        <div class="paper-strike-pose">STRIKE A POSE!</div>
+        <div v-if="isCountingDown && countdownValue > 0" class="countdown-number">
+          {{ countdownValue }}
+        </div>
       </div>
       <div v-if="newspaper && showFlash" class="flash-overlay"></div>
       <div v-if="newspaper && isReviewing" class="paper-review">
+        <p class="paper-review__msg">
+          {{
+            store.retakesLeft > 0
+              ? "Not happy with this shot? Tap below to retake!"
+              : "Looking good! Getting ready for the next shot…"
+          }}
+        </p>
         <button
           v-if="newspaper && store.retakesLeft > 0"
           type="button"
           class="retake-btn"
           @click="requestRetake"
         >
-          Retake this shot
+          Retake this shot ({{ store.retakesLeft }}/{{ store.retakesPerSession }} left)
         </button>
       </div>
     </div>
@@ -2054,12 +2057,13 @@ onUnmounted(() => {
           v-if="
             polaroid
               ? !laidOut && polaroidCount
-              : isCountingDown && countdownValue > 0
+              : (isCountingDown && countdownValue > 0) || (newspaper && isCapturing)
           "
           class="countdown-overlay"
           :class="{ 'countdown-overlay--polaroid': polaroid }"
         >
-          <div class="countdown-number">
+          <div v-if="newspaper" class="paper-strike-pose">STRIKE A POSE!</div>
+          <div v-if="polaroid ? polaroidCount : countdownValue > 0" class="countdown-number">
             {{ polaroid ? polaroidCount : countdownValue }}
           </div>
         </div>
@@ -2095,6 +2099,13 @@ onUnmounted(() => {
         <div v-if="isReviewing && !polaroid" class="preview-countdown">
           <p class="preview-countdown-label">{{ freezeNextLabel }}</p>
           <div class="preview-countdown-number">{{ freezeCountdown }}</div>
+          <p v-if="newspaper" class="paper-review__msg">
+            {{
+              store.retakesLeft > 0
+                ? "Not happy with this shot? Tap below to retake!"
+                : "Looking good! Getting ready for the next shot…"
+            }}
+          </p>
           <button
             v-if="newspaper && store.retakesLeft > 0"
             type="button"
@@ -2104,7 +2115,7 @@ onUnmounted(() => {
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
               <path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v5h5" stroke-linecap="round" stroke-linejoin="round" />
             </svg>
-            Retake this shot
+            Retake this shot ({{ store.retakesLeft }}/{{ store.retakesPerSession }} left)
           </button>
         </div>
         </div>
@@ -2205,6 +2216,27 @@ onUnmounted(() => {
         class="polaroid-shoot-dot"
         :class="{ 'is-on': n <= currentPhotoNumber }"
       />
+    </div>
+
+    <div
+      v-if="polaroid && activeFilterOptions.length > 0"
+      class="polaroid-filter-bar"
+      :style="laidOut ? boxStyle('filters') : undefined"
+    >
+      <button
+        v-for="opt in activeFilterOptions"
+        :key="opt.id"
+        type="button"
+        class="polaroid-filter-btn"
+        :class="[
+          filterToneClass(opt),
+          { 'is-active': selectedFilterId === opt.id },
+        ]"
+        :disabled="isCountingDown || isCapturing || isReviewing"
+        @click="setFilter(opt)"
+      >
+        {{ opt.name }}
+      </button>
     </div>
 
     <template v-if="polaroid && laidOut">
@@ -2453,6 +2485,13 @@ onUnmounted(() => {
   background: var(--btn-face-from, #000);
   color: var(--btn-label-color, #fff);
   border: 2px solid var(--btn-bezel-from, #fff);
+  box-shadow: none;
+}
+
+.camera-screen.camera-screen--polaroid .start-btn:has(.kiosk-btn-art) {
+  border: none;
+  background: transparent;
+  padding: 0;
   box-shadow: none;
 }
 
@@ -3145,17 +3184,20 @@ onUnmounted(() => {
   margin-top: 0.6rem;
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
-  padding: 0.7rem 1.4rem;
-  border: 2px solid #f4e6c3;
+  gap: 0.6rem;
+  padding: 0.95rem 2.2rem;
+  border: 3px solid #fff8e7;
   border-radius: 999px;
-  background: rgba(28, 20, 14, 0.72);
+  background: linear-gradient(180deg, #d97706 0%, #b45309 100%);
   color: #fff;
   font-family: var(--font-display);
-  font-size: 1.15rem;
-  font-weight: 700;
-  letter-spacing: 0.03em;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.45);
+  font-size: 1.45rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  box-shadow:
+    0 6px 24px rgba(0, 0, 0, 0.55),
+    0 0 0 4px rgba(244, 230, 195, 0.35);
   cursor: pointer;
 }
 
@@ -3821,15 +3863,102 @@ html[data-orientation="portrait"]
 
 .paper-countdown {
   background: rgba(0, 0, 0, 0.45);
+  gap: 0.75rem;
+}
+
+.paper-strike-pose {
+  font-family: var(--font-display);
+  font-size: clamp(1.6rem, 4vw, 2.8rem);
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #fff8e7;
+  text-shadow:
+    0 3px 12px rgba(0, 0, 0, 0.9),
+    0 0 24px rgba(201, 162, 39, 0.65);
 }
 
 .paper-review {
   justify-content: flex-end;
   padding-bottom: 1.25rem;
+  gap: 0.45rem;
   background: linear-gradient(transparent, rgba(0, 0, 0, 0.35));
+}
+
+.paper-review__msg {
+  margin: 0;
+  padding: 0.35rem 0.9rem;
+  border-radius: 999px;
+  background: rgba(28, 20, 14, 0.78);
+  color: #fff8e7;
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-align: center;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.7);
 }
 
 .paper-review .retake-btn {
   pointer-events: auto;
+}
+.camera-screen.camera-screen--polaroid.kiosk-laid-out .polaroid-filter-bar {
+  bottom: auto;
+  transform: none;
+  max-width: none;
+}
+
+.polaroid-filter-bar {
+  position: absolute;
+  left: 50%;
+  bottom: 2rem;
+  transform: translateX(-50%);
+  z-index: 30;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0.9rem;
+  max-width: 90%;
+}
+
+.polaroid-filter-btn {
+  min-width: 104px;
+  padding: 0.45rem 1.25rem;
+  border: 2px solid transparent;
+  border-radius: 2px;
+  background: #9b856b;
+  color: #141414;
+  font-family: Arial, Helvetica, sans-serif;
+  font-size: 0.95rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease;
+}
+
+.polaroid-filter-btn.tone-bw {
+  background: #b5b5b5;
+}
+
+.polaroid-filter-btn.tone-original,
+.polaroid-filter-btn.tone-fujifilm {
+  background: #efd08a;
+}
+
+.polaroid-filter-btn.tone-sepia {
+  background: #9b856b;
+}
+
+.polaroid-filter-btn.is-active {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.5);
+  transform: translateY(-1px);
+}
+
+.polaroid-filter-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 </style>

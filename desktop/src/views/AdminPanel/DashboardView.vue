@@ -112,10 +112,10 @@ const filterLabel = computed(() => {
   else if (to) period = `Through ${formatRangeDay(to)}`;
   const pay =
     dashboard.tenderFilter === "cash"
-      ? "Cash"
+      ? "Bypass"
       : dashboard.tenderFilter === "qr"
         ? "QR"
-        : "Cash and QR";
+        : "Bypass and QR";
   return `${period} · ${pay}`;
 });
 
@@ -162,7 +162,7 @@ function applyPreset(id: RangePreset) {
 
 const TENDERS: { id: "all" | "cash" | "qr"; label: string }[] = [
   { id: "all", label: "All" },
-  { id: "cash", label: "Cash" },
+  { id: "cash", label: "Bypass" },
   { id: "qr", label: "QR" },
 ];
 
@@ -514,7 +514,7 @@ async function exportToExcel() {
   aoa.push([`Period: ${periodLabel}`, "", "", ""]);
   aoa.push(["Total pieces sold", dashboard.totalPiecesSold, "", ""]);
   aoa.push(["Total sales", summaryMoney(dashboard.totalSales), "", ""]);
-  aoa.push(["Cash", summaryMoney(dashboard.cashSales.total), "", ""]);
+  aoa.push(["Bypass", summaryMoney(dashboard.cashSales.total), "", ""]);
   aoa.push(["QR", summaryMoney(dashboard.qrSales.total), "", ""]);
   aoa.push(blank());
 
@@ -784,20 +784,30 @@ async function exportToExcel() {
           <span class="dash-kpi__value">{{ dashboard.totalPiecesSold }}</span>
         </div>
         <div class="dash-kpi">
-          <span class="dash-kpi__label">Cash · QR</span>
+          <span class="dash-kpi__label">Bypass</span>
           <span class="dash-kpi__value dash-kpi__value--sm">
             {{ formatMoney(dashboard.cashSales.total) }}
-            <span class="dash-kpi__sep">·</span>
-            {{ formatMoney(dashboard.qrSales.total) }}
-          </span>
-          <span class="dash-split" aria-hidden="true">
-            <span
-              class="dash-split__cash"
-              :style="{ width: cashShare == null ? '0%' : `${cashShare}%` }"
-            />
           </span>
           <span class="dash-kpi__sub">
-            {{ cashShare == null ? "No tagged payments" : `${cashShare}% cash` }}
+            {{ cashShare == null ? "No tagged payments" : `${cashShare}% of total` }}
+          </span>
+        </div>
+        <div class="dash-kpi">
+          <span class="dash-kpi__label">QR</span>
+          <span class="dash-kpi__value dash-kpi__value--sm">
+            {{ formatMoney(dashboard.qrSales.total) }}
+          </span>
+          <span class="dash-kpi__sub">
+            {{ cashShare == null ? "No tagged payments" : `${100 - cashShare}% of total` }}
+          </span>
+        </div>
+        <div class="dash-kpi">
+          <span class="dash-kpi__label">Voucher</span>
+          <span class="dash-kpi__value dash-kpi__value--sm">
+            {{ formatMoney((dashboard as any).voucherSales?.total ?? 0) }}
+          </span>
+          <span class="dash-kpi__sub">
+            Voucher sessions
           </span>
         </div>
         <div class="dash-kpi">

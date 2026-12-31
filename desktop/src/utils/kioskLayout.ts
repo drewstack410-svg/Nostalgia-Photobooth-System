@@ -773,7 +773,13 @@ export const KIOSK_SCREENS: KioskScreenDef[] = [
         id: "shots",
         label: "Shot dots",
         kind: "widget",
-        box: { x: 0.42, y: 0.905, w: 0.16, h: 0.042 },
+        box: { x: 0.42, y: 0.86, w: 0.16, h: 0.042 },
+      },
+      {
+        id: "filters",
+        label: "Filters",
+        kind: "widget",
+        box: { x: 0.28, y: 0.915, w: 0.44, h: 0.06 },
       },
       {
         id: "countdown",
@@ -1358,13 +1364,9 @@ export function normalizeKioskLayout(
   const buttons: Record<string, KioskButtonStyle> = {};
   for (const item of def.items) {
     const box = layout.items?.[item.id];
-    if (screenId === "newspaperTemplates" && item.id === "dock") {
-      items[item.id] = { x: 0, y: 0.84, w: 1, h: 0.16 };
-    } else {
-      items[item.id] = clampBox(
-        box && isBox(box) ? box : freshKioskBox(screenId, item),
-      );
-    }
+    items[item.id] = clampBox(
+      box && isBox(box) ? box : freshKioskBox(screenId, item),
+    );
     if (item.text) {
       texts[item.id] = parseTextStyle(layout.texts?.[item.id] ?? item.text);
     }

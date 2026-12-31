@@ -2582,11 +2582,37 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     else localStorage.removeItem(STORAGE_KEY_CAMERA_FRAME_SVG);
   }
 
-  function setCustomLogo(dataUrl: string) {
+  const customLogosByMode = ref<Record<string, string | null>>({});
+
+  function getCustomLogoForMode(mode?: string): string | null {
+    if (mode && customLogosByMode.value[mode] !== undefined) {
+      return customLogosByMode.value[mode];
+    }
+    if (mode) {
+      const saved = localStorage.getItem(`${STORAGE_KEY_LOGO}-${mode}`);
+      if (saved) {
+        customLogosByMode.value[mode] = saved;
+        return saved;
+      }
+    }
+    return customLogoUrl.value;
+  }
+
+  function setCustomLogo(dataUrl: string, mode?: string) {
+    if (mode) {
+      customLogosByMode.value = { ...customLogosByMode.value, [mode]: dataUrl };
+      localStorage.setItem(`${STORAGE_KEY_LOGO}-${mode}`, dataUrl);
+      return;
+    }
     customLogoUrl.value = dataUrl;
     localStorage.setItem(STORAGE_KEY_LOGO, dataUrl);
   }
-  function clearCustomLogo() {
+  function clearCustomLogo(mode?: string) {
+    if (mode) {
+      customLogosByMode.value = { ...customLogosByMode.value, [mode]: null };
+      localStorage.removeItem(`${STORAGE_KEY_LOGO}-${mode}`);
+      return;
+    }
     customLogoUrl.value = null;
     localStorage.removeItem(STORAGE_KEY_LOGO);
   }
@@ -3130,6 +3156,13 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     if (f) {
       const fallback = f.effectType === "cube" ? "Custom LUT" : f.effectType;
       f.name = name.trim() || fallback;
+      saveFilters();
+    }
+  }
+  function setFilterBoothModes(id: string, modes: BoothMode[]) {
+    const f = filters.value.find((x) => x.id === id);
+    if (f) {
+      f.boothModes = modes.length ? [...modes] : undefined;
       saveFilters();
     }
   }
@@ -4371,6 +4404,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     // -----------------------------
     // Customize Actions
     // -----------------------------
+    getCustomLogoForMode,
     setCustomLogo,
     clearCustomLogo,
     setCustomStartButton,
@@ -4476,6 +4510,7 @@ export const usePhotoboothStore = defineStore("photobooth", () => {
     removeFilter,
     toggleFilterActive,
     updateFilterName,
+    setFilterBoothModes,
     setFilterGrain,
     setFilterOverlay,
     setFilterMediaOverlay,
