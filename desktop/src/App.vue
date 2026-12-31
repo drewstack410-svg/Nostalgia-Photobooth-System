@@ -19,7 +19,6 @@ import {
   queueBoothUploadStatus,
   syncBoothEvents,
 } from "@/services/boothCloud";
-import UploadProgressOverlay from "@/components/UploadProgressOverlay.vue";
 import { useCustomFonts } from "@/composables/useCustomFonts";
 import VintageTheme from "@/components/VintageTheme.vue";
 import ConfirmDialog from "@/components/ConfirmDialog.vue";
@@ -311,6 +310,7 @@ function onAdminXHotkey(e: KeyboardEvent) {
 let unsubscribeFHotkey: (() => void) | null = null;
 let unsubscribeXHotkey: (() => void) | null = null;
 let portraitMedia: MediaQueryList | null = null;
+let boothCloudRetryTimer: ReturnType<typeof setInterval> | null = null;
 
 onMounted(async () => {
   window.addEventListener("keydown", onGlobalHotkey);
@@ -329,6 +329,19 @@ onMounted(async () => {
       console.warn("[Booth] Could not save events to Firebase:", error);
     });
   });
+  boothCloudRetryTimer = setInterval(() => {
+    void initializeBoothCloud().then((cloud) => {
+      if (!cloud.initialized) return;
+      if (boothCloudRetryTimer) {
+        clearInterval(boothCloudRetryTimer);
+        boothCloudRetryTimer = null;
+      }
+      queueBoothUploadStatus(getUploadQueueStatus());
+      void syncBoothEvents(galleryEvents.events).catch((error) => {
+        console.warn("[Booth] Could not save events to Firebase:", error);
+      });
+    });
+  }, 15000);
   watch(
     () => galleryEvents.events,
     (events) => {
@@ -372,6 +385,10 @@ onUnmounted(() => {
   unsubscribeFHotkey = null;
   unsubscribeXHotkey?.();
   unsubscribeXHotkey = null;
+  if (boothCloudRetryTimer) {
+    clearInterval(boothCloudRetryTimer);
+    boothCloudRetryTimer = null;
+  }
 });
 </script>
 
@@ -402,7 +419,6 @@ onUnmounted(() => {
   <ConfirmDialog />
   <AdminPinDialog />
   <GlobalOnScreenKeyboard />
-  <UploadProgressOverlay />
 </template>
 
 <style scoped>

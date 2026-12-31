@@ -208,8 +208,11 @@ const polaroidCount = computed(() => {
 });
 const polaroidMessage = computed(() => {
   if (isReviewing.value) return freezeNextLabel.value;
-  if (!isCountingDown.value && !isCapturing.value) return "";
-  return polaroidUi.textOf("holdStill").content;
+  if (isCapturing.value) return polaroidUi.textOf("holdStill").content;
+  if (isCountingDown.value && countdownValue.value > 0 && countdownValue.value <= 3) {
+    return polaroidUi.textOf("holdStill").content;
+  }
+  return "";
 });
 
 const activeFilterOptions = computed(() => {
@@ -1151,6 +1154,7 @@ async function runCountdownAndCapture() {
   // a capture is extra and must not shorten this.
   const seconds = store.shootingFirstCountdownSeconds;
 
+  countdownValue.value = seconds;
   isCountingDown.value = true;
   armHighlightRecording(seconds);
 

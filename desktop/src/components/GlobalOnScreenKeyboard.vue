@@ -329,9 +329,10 @@ onUnmounted(() => {
   right: 0;
   bottom: 0;
   z-index: 3200;
-  padding: 0.4rem 0.75rem 0.75rem;
-  background: rgba(245, 236, 220, 0.96);
-  box-shadow: 0 -8px 24px rgba(61, 43, 31, 0.18);
+  padding: 0.5rem 0.75rem 0.75rem;
+  background: #e5d8be;
+  border-top: 2px solid var(--color-brown-light, #8b7355);
+  box-shadow: 0 -8px 26px rgba(61, 43, 31, 0.24);
 }
 
 .global-osk-bar {
@@ -339,7 +340,7 @@ onUnmounted(() => {
   align-items: center;
   gap: 0.6rem;
   max-width: 1100px;
-  margin: 0 auto;
+  margin: 0 auto 0.25rem;
 }
 
 .global-osk-preview {
@@ -348,10 +349,11 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 0.6rem;
-  padding: 0.35rem 0.4rem 0.35rem 0.75rem;
-  border: 2px solid var(--color-brown-dark);
-  border-radius: 10px;
-  background: #fff;
+  padding: 0.35rem 0.6rem 0.35rem 0.85rem;
+  border: 1.5px solid var(--color-brown-light, #8b7355);
+  border-radius: 12px;
+  background: var(--color-cream, #fbf2de);
+  box-shadow: 0 2px 0 rgba(92, 64, 51, 0.2);
 }
 
 .global-osk-preview__label {
@@ -360,12 +362,12 @@ onUnmounted(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: var(--font-display);
+  font-family: var(--font-display, "Playfair Display", Georgia, serif);
   font-size: 0.78rem;
   font-weight: 700;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: var(--color-brown);
+  color: var(--color-brown, #5c4033);
 }
 
 .global-osk-preview__value {
@@ -374,11 +376,11 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   overflow: hidden;
-  font-family: var(--font-body);
-  font-size: 1.2rem;
+  font-family: var(--font-body, "Cormorant Garamond", Georgia, serif);
+  font-size: 1.25rem;
   font-weight: 600;
   line-height: 1.6;
-  color: var(--color-brown-dark);
+  color: var(--color-brown-dark, #3d2b1f);
   white-space: pre;
 }
 
@@ -392,7 +394,7 @@ onUnmounted(() => {
 .global-osk-preview__hint {
   overflow: hidden;
   text-overflow: ellipsis;
-  color: rgba(92, 64, 51, 0.45);
+  color: rgba(92, 64, 51, 0.48);
 }
 
 .global-osk-preview__caret {
@@ -400,7 +402,7 @@ onUnmounted(() => {
   width: 2px;
   height: 1.3em;
   margin-left: 1px;
-  background: var(--color-brown-dark);
+  background: var(--color-brown-dark, #3d2b1f);
   animation: osk-caret 1s steps(1) infinite;
 }
 
@@ -413,19 +415,34 @@ onUnmounted(() => {
 .global-osk :deep(.keyboard-container) {
   max-width: 1100px;
   margin: 0 auto;
-  padding: 0.5rem 0 0;
+  padding: 0;
+}
+
+.global-osk :deep(.keyboard) {
+  padding: 0.45rem 0 0;
+  border-radius: 0;
+  background: transparent;
 }
 
 .global-osk-close {
   flex: 0 0 auto;
-  width: 40px;
-  height: 40px;
-  border: 2px solid var(--color-brown-light);
-  border-radius: 8px;
-  background: white;
-  color: var(--color-brown-dark);
+  width: 42px;
+  height: 42px;
+  border: 1.5px solid var(--color-brown-light, #8b7355);
+  border-radius: 12px;
+  background: var(--color-cream, #fbf2de);
+  box-shadow: 0 2px 0 rgba(92, 64, 51, 0.24);
+  color: var(--color-brown-dark, #3d2b1f);
   font-size: 1.4rem;
   line-height: 1;
   cursor: pointer;
+}
+
+.global-osk-close:hover {
+  background: #fff9ec;
+}
+
+.global-osk-close:active {
+  background: var(--color-cream-dark, #bfb49d);
 }
 </style>
